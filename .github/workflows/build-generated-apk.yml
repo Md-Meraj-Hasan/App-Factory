@@ -91,6 +91,7 @@ jobs:
             fi
 
             echo "Build failed. Sending source files and diagnostics to Nice App Factory AI Repair..."
+            export BUILD_LOG="/tmp/gradle-build-$attempt.log"
             node - <<'NODE'
           const fs = require('fs');
           const path = require('path');
@@ -127,6 +128,7 @@ jobs:
             fi
             node - <<'NODE'
           const fs = require('fs');
+          const path = require('path');
           const data = JSON.parse(fs.readFileSync('/tmp/repair-response.json','utf8'));
           console.log('AI diagnosis:', data.diagnosis || 'No diagnosis supplied');
           const patches = Array.isArray(data.patches) ? data.patches : [];
