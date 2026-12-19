@@ -2,7 +2,6 @@
   "appId": "com.niceappfactory.studio",
   "appName": "Nice App Factory",
   "webDir": "dist",
-  "bundledWebRuntime": false,
   "server": {
     "androidScheme": "https"
   },
