@@ -10,6 +10,7 @@ import {
   LayoutGrid,
   Menu,
   Moon,
+  RefreshCw,
   ShieldCheck,
   Sparkles,
   Sun,
@@ -21,6 +22,7 @@ import { AndroidProject, ModuleId } from './types/factory';
 import { DEFAULT_PROJECTS } from './data/defaultProjects';
 import { exportAndroidProjectZip } from './services/androidGenerator';
 import { ArchitectView } from './components/factory/ArchitectView';
+import { ChangesRebuildView } from './components/factory/ChangesRebuildView';
 import { DesignerView } from './components/factory/DesignerView';
 import { CodeStudioView } from './components/factory/CodeStudioView';
 import { DatabaseView } from './components/factory/DatabaseView';
@@ -35,6 +37,7 @@ const STORAGE_KEY_THEME = 'nice_app_factory_theme_v1';
 
 const NAV_ITEMS: { id: ModuleId; label: string; icon: React.ComponentType<{ className?: string }> }[] = [
   { id: 'architect', label: 'AI Architect', icon: Sparkles },
+  { id: 'changes', label: 'Change & Rebuild', icon: RefreshCw },
   { id: 'designer', label: 'GUI Designer', icon: LayoutGrid },
   { id: 'code', label: 'Code Studio', icon: Code2 },
   { id: 'database', label: 'Database Studio', icon: Database },
@@ -51,7 +54,10 @@ function loadInitialProjects(): AndroidProject[] {
     if (raw) {
       const parsed = JSON.parse(raw);
       if (Array.isArray(parsed) && parsed.length > 0 && parsed[0].id) {
-        return parsed;
+        return parsed.map((p: AndroidProject) => ({
+          ...p,
+          revisions: Array.isArray(p.revisions) ? p.revisions : [],
+        }));
       }
     }
   } catch {
@@ -164,6 +170,7 @@ export default function App() {
       workflows: [],
       fileOverrides: {},
       snapshots: [],
+      revisions: [],
       updatedAt: new Date().toISOString(),
     };
     setProjects((prev) => [created, ...prev]);
@@ -336,6 +343,15 @@ export default function App() {
               project={activeProject}
               onUpdateProject={handleUpdateProject}
               onNavigate={setActiveModule}
+              onExportAndroidZip={handleExportAndroidZip}
+              onDownloadRepoZip={handleDownloadRepoZip}
+              onNotify={notify}
+            />
+          )}
+          {activeModule === 'changes' && (
+            <ChangesRebuildView
+              project={activeProject}
+              onUpdateProject={handleUpdateProject}
               onExportAndroidZip={handleExportAndroidZip}
               onDownloadRepoZip={handleDownloadRepoZip}
               onNotify={notify}

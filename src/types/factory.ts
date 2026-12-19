@@ -1,5 +1,6 @@
 export type ModuleId =
   | 'architect'
+  | 'changes'
   | 'designer'
   | 'code'
   | 'database'
@@ -93,6 +94,27 @@ export interface BuildConfig {
   keystoreAlias: string;
 }
 
+export interface RevisionEntry {
+  id: string;
+  versionCode: number;
+  versionName: string;
+  timestamp: string;
+  prompt: string;
+  summary: string;
+  changedAreas: string[];
+  snapshotSpec: {
+    name: string;
+    packageName: string;
+    summary: string;
+    primaryColor: string;
+    features: string[];
+    plugins: PluginId[];
+    screens: ScreenSpec[];
+    tables: DbTable[];
+    workflows: WorkflowRule[];
+  };
+}
+
 export interface AndroidProject {
   id: string;
   name: string;
@@ -112,6 +134,7 @@ export interface AndroidProject {
   buildConfig: BuildConfig;
   fileOverrides: Record<string, string>;
   snapshots: FileSnapshot[];
+  revisions: RevisionEntry[];
   updatedAt: string;
 }
 

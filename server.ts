@@ -275,6 +275,157 @@ Requested design change: "${prompt}"`,
     }
   });
 
+  // AI Iterative Change & Rebuild: Modify existing Android project according to user request
+  app.post('/api/ai/modify', async (req, res) => {
+    try {
+      const changeRequest =
+        typeof req.body?.changeRequest === 'string' ? req.body.changeRequest.trim() : '';
+      const currentProject = req.body?.currentProject;
+
+      if (!changeRequest) {
+        res.status(400).json({ error: 'Please describe what change you want to make in your app.' });
+        return;
+      }
+      if (!currentProject || typeof currentProject !== 'object') {
+        res.status(400).json({ error: 'Current project specification is required.' });
+        return;
+      }
+
+      const ai = getGeminiClient();
+      const interaction = await ai.interactions.create({
+        model: 'gemini-helium',
+        store: false,
+        system_instruction: `You are the Iterative Change & Rebuild Engine inside Nice App Factory.
+You receive an existing Native Android project specification and a user's change request in Hindi, Hinglish, or English.
+Apply ONLY the requested changes while carefully preserving all existing unrelated screens, components, database tables, plugins, and workflows.
+Allowed component types: toolbar, text, button, input, card, image, list, tabs.
+Allowed plugin IDs: media3, camerax, gps, bluetooth, room, notifications, biometrics, sensors.
+Write a clear changeSummary explaining exactly what changed so the user can review it before generating the new APK version.`,
+        input: `Current Project Specification:
+${JSON.stringify({
+  name: currentProject.name,
+  packageName: currentProject.packageName,
+  summary: currentProject.summary,
+  primaryColor: currentProject.primaryColor,
+  features: currentProject.features,
+  plugins: currentProject.plugins,
+  screens: currentProject.screens,
+  tables: currentProject.tables,
+  workflows: currentProject.workflows,
+})}
+
+User Change Request:
+"${changeRequest}"`,
+        response_format: {
+          type: 'text',
+          mime_type: 'application/json',
+          schema: {
+            type: 'object',
+            properties: {
+              changeSummary: { type: 'string' },
+              changedAreas: { type: 'array', items: { type: 'string' } },
+              spec: {
+                type: 'object',
+                properties: {
+                  name: { type: 'string' },
+                  packageName: { type: 'string' },
+                  summary: { type: 'string' },
+                  primaryColor: { type: 'string' },
+                  features: { type: 'array', items: { type: 'string' } },
+                  plugins: { type: 'array', items: { type: 'string' } },
+                  screens: {
+                    type: 'array',
+                    items: {
+                      type: 'object',
+                      properties: {
+                        name: { type: 'string' },
+                        layoutName: { type: 'string' },
+                        description: { type: 'string' },
+                        components: {
+                          type: 'array',
+                          items: {
+                            type: 'object',
+                            properties: {
+                              type: { type: 'string' },
+                              viewId: { type: 'string' },
+                              label: { type: 'string' },
+                              hint: { type: 'string' },
+                              widthMode: { type: 'string' },
+                            },
+                            required: ['type', 'viewId', 'label', 'widthMode'],
+                          },
+                        },
+                      },
+                      required: ['name', 'layoutName', 'description', 'components'],
+                    },
+                  },
+                  tables: {
+                    type: 'array',
+                    items: {
+                      type: 'object',
+                      properties: {
+                        name: { type: 'string' },
+                        tableName: { type: 'string' },
+                        columns: {
+                          type: 'array',
+                          items: {
+                            type: 'object',
+                            properties: {
+                              name: { type: 'string' },
+                              type: { type: 'string' },
+                              isPrimary: { type: 'boolean' },
+                              nullable: { type: 'boolean' },
+                            },
+                            required: ['name', 'type', 'isPrimary', 'nullable'],
+                          },
+                        },
+                      },
+                      required: ['name', 'tableName', 'columns'],
+                    },
+                  },
+                  workflows: {
+                    type: 'array',
+                    items: {
+                      type: 'object',
+                      properties: {
+                        trigger: { type: 'string' },
+                        action: { type: 'string' },
+                        targetScreen: { type: 'string' },
+                        usesPlugin: { type: 'string' },
+                      },
+                      required: ['trigger', 'action', 'targetScreen'],
+                    },
+                  },
+                },
+                required: [
+                  'name',
+                  'packageName',
+                  'summary',
+                  'primaryColor',
+                  'features',
+                  'plugins',
+                  'screens',
+                  'tables',
+                  'workflows',
+                ],
+              },
+            },
+            required: ['changeSummary', 'changedAreas', 'spec'],
+          },
+        },
+      });
+
+      const rawText = interaction.output_text?.trim();
+      if (!rawText) {
+        throw new Error('Empty modification response from Gemini.');
+      }
+      res.json(JSON.parse(rawText));
+    } catch (err) {
+      const mapped = extractGeminiError(err);
+      res.status(mapped.status).json({ error: mapped.message });
+    }
+  });
+
   // AI Automatic Error Repair: Diagnose real build log and produce targeted source patch
   app.post('/api/ai/repair', async (req, res) => {
     try {
