@@ -11,6 +11,9 @@ import {
   STATE_COOKIE_NAME,
   consumeOAuthState,
   createOAuthState,
+  createNativeOAuthTicket,
+  consumeNativeOAuthTicket,
+  isNativeOAuthState,
   deleteGithubSession,
   getGithubSession,
   getRedirectUri,
@@ -921,7 +924,7 @@ ${fileContent || '(No file content attached)'}`,
   }
 
   // 1. OAuth popup URL endpoint (returns GitHub authorize URL directly)
-  app.get('/api/auth/url', (_req, res) => {
+  app.get('/api/auth/url', (req, res) => {
     const clientId = (process.env['GITHUB_CLIENT_ID'] || '').trim();
     if (!clientId) {
       res.status(503).json({
@@ -930,11 +933,14 @@ ${fileContent || '(No file content attached)'}`,
       });
       return;
     }
-    const { state, nonce } = createOAuthState();
-    res.cookie(STATE_COOKIE_NAME, nonce, {
-      ...STATE_COOKIE_BASE,
-      maxAge: 10 * 60 * 1000,
-    });
+    const nativeClient = req.query['platform'] === 'native';
+    const { state, nonce } = createOAuthState(nativeClient);
+    if (!nativeClient) {
+      res.cookie(STATE_COOKIE_NAME, nonce, {
+        ...STATE_COOKIE_BASE,
+        maxAge: 10 * 60 * 1000,
+      });
+    }
     const params = new URLSearchParams({
       client_id: clientId,
       redirect_uri: getRedirectUri('/auth/callback'),
@@ -951,10 +957,11 @@ ${fileContent || '(No file content attached)'}`,
     const code = typeof req.query['code'] === 'string' ? req.query['code'] : undefined;
     const state = typeof req.query['state'] === 'string' ? req.query['state'] : undefined;
     const stateNonce = req.cookies?.[STATE_COOKIE_NAME] as string | undefined;
+    const nativeClient = isNativeOAuthState(state);
 
     res.clearCookie(STATE_COOKIE_NAME, STATE_COOKIE_BASE);
 
-    if (error || !code || !consumeOAuthState(state, stateNonce)) {
+    if (error || !code || !consumeOAuthState(state, stateNonce, nativeClient)) {
       res
         .status(400)
         .type('html')
@@ -1008,6 +1015,15 @@ ${fileContent || '(No file content attached)'}`,
         selectedRepo: null,
       });
 
+      if (nativeClient) {
+        const ticket = createNativeOAuthTicket({
+          accessToken: tokenData.access_token,
+          login,
+          avatarUrl: userData.avatar_url || '',
+        });
+        res.redirect(302, `com.niceappfactory.studio://oauth/callback?ticket=${encodeURIComponent(ticket)}`);
+        return;
+      }
       res.cookie(SESSION_COOKIE_NAME, sessionId, {
         ...BASE_COOKIE_OPTIONS,
         maxAge: 7 * 24 * 60 * 60 * 1000,
@@ -1021,6 +1037,23 @@ ${fileContent || '(No file content attached)'}`,
         .type('html')
         .send(renderOAuthCallbackHtml(false, 'GitHub sign-in failed. Please try again.'));
     }
+  });
+
+  // Native Android OAuth handoff: exchange a short-lived, single-use ticket inside the WebView.
+  app.post('/api/auth/native-exchange', (req, res) => {
+    const ticket = typeof req.body?.ticket === 'string' ? req.body.ticket : '';
+    const nativeSession = consumeNativeOAuthTicket(ticket);
+    if (!nativeSession) {
+      res.status(401).json({ error: 'GitHub sign-in ticket expired or was already used. Please connect again.' });
+      return;
+    }
+    const sessionId = crypto.randomBytes(32).toString('hex');
+    saveGithubSession(sessionId, nativeSession);
+    res.cookie(SESSION_COOKIE_NAME, sessionId, {
+      ...BASE_COOKIE_OPTIONS,
+      maxAge: 7 * 24 * 60 * 60 * 1000,
+    });
+    res.json({ ok: true, user: { login: nativeSession.login, avatarUrl: nativeSession.avatarUrl } });
   });
 
   app.get('/api/auth/status', (req, res) => {
