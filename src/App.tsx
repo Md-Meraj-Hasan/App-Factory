@@ -34,6 +34,7 @@ import { ArchitectView } from './components/factory/ArchitectView';
 import { ChangesRebuildView } from './components/factory/ChangesRebuildView';
 import { DesignerView } from './components/factory/DesignerView';
 import { CodeStudioView } from './components/factory/CodeStudioView';
+import { CodeWorkspaceView } from './components/factory/CodeWorkspaceView';
 import { DatabaseView } from './components/factory/DatabaseView';
 import { LogicPluginsView } from './components/factory/LogicPluginsView';
 import { BuildEngineView } from './components/factory/BuildEngineView';
@@ -52,7 +53,8 @@ const NAV_ITEMS: { id: ModuleId; label: string; icon: React.ComponentType<{ clas
   { id: 'architect', label: 'App Spec', icon: Sparkles },
   { id: 'changes', label: 'Change & Rebuild', icon: RefreshCw },
   { id: 'designer', label: 'GUI Designer', icon: LayoutGrid },
-  { id: 'code', label: 'Code Studio', icon: Code2 },
+  { id: 'code', label: 'Android Code Studio', icon: Code2 },
+  { id: 'workspace', label: 'Programming Workspace', icon: Code2 },
   { id: 'database', label: 'Database Studio', icon: Database },
   { id: 'logic', label: 'Logic & Plugins', icon: Workflow },
   { id: 'build', label: 'Build Engine', icon: Cpu },
@@ -614,6 +616,7 @@ export default function App() {
             ) : (
               renderNeedsProject()
             ))}
+          {activeModule === 'workspace' && <CodeWorkspaceView onNotify={notify} />}
           {activeModule === 'database' &&
             (activeProject ? (
               <DatabaseView
