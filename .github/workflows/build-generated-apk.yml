@@ -97,14 +97,18 @@ jobs:
           const path = require('path');
           const root = process.env.PROJECT_PATH;
           const files = {};
+          let totalBytes = 0;
+          const maxBytes = 2500000;
           const allowed = /\.(kt|java|kts|gradle|xml|properties)$/;
           function walk(dir) {
             for (const item of fs.readdirSync(dir, {withFileTypes:true})) {
               if (['build','.gradle','.git'].includes(item.name)) continue;
               const full = path.join(dir,item.name);
               if (item.isDirectory()) walk(full);
-              else if (allowed.test(item.name) && fs.statSync(full).size < 180000) {
-                files[full.replace(/\\/g,'/')] = fs.readFileSync(full,'utf8');
+              else if (allowed.test(item.name) && fs.statSync(full).size < 180000 && totalBytes + fs.statSync(full).size < maxBytes) {
+                const content = fs.readFileSync(full,'utf8');
+                files[full.replace(/\\/g,'/')] = content;
+                totalBytes += Buffer.byteLength(content,'utf8');
               }
             }
           }
