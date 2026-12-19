@@ -681,7 +681,7 @@ public class MobileBuilderPlugin extends Plugin {
                 String rel = item.getString("path", "");
                 String content = item.getString("content", "");
                 if (rel == null || rel.trim().isEmpty() || rel.startsWith("/")
-                        || rel.contains("..") || rel.contains("\\\\") || rel.length() > 500) {
+                        || rel.contains("..") || rel.contains("\\") || rel.length() > 500) {
                     continue;
                 }
                 String[] parts = rel.split("/");
