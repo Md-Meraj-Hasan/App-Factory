@@ -166,12 +166,22 @@ export async function postAiJson<T>(endpoint: string, body: unknown): Promise<Ap
     }
 
     if (!res.ok) {
-      // If server explicitly reports missing GEMINI_API_KEY (503), surface it on web
-      // rather than silently masking server misconfiguration.
+      const errorMsg = String(parsed?.error || `Request failed (${res.status}).`);
+      if (
+        res.status === 503 &&
+        endpoint.startsWith('/api/ai/') &&
+        errorMsg.includes('GEMINI_API_KEY')
+      ) {
+        return {
+          ok: false,
+          fallbackToLocal: true,
+          reason: 'GEMINI_API_KEY is not configured on the server; using built-in generator.',
+        };
+      }
       return {
         ok: false,
         fallbackToLocal: false,
-        error: parsed?.error || `Request failed (${res.status}).`,
+        error: errorMsg,
       };
     }
 

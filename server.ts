@@ -149,24 +149,38 @@ async function startServer() {
       const isModify = mode === 'modify' && activeProject && typeof activeProject === 'object';
 
       const systemInstruction = isModify
-        ? `You are a Principal Native Android Engineer & Material 3 Designer inside Nice App Factory (MODIFY mode).
-Update the selected Native Android project strictly according to the user's command in Hindi, Hinglish, or English while keeping unrelated screens, Room tables, plugins, and workflows intact.
-Never invent a WebView wrapper; output genuine Kotlin/Java + Material 3 XML + Room SQLite architecture.
-Use rich, clean Material 3 components: toolbar, stat_row, input, chip_group, tabs, card, list, button, switch, image, text, fab.
-For interactive actions, set actionType strictly from: none, navigate, add_record, toggle_theme, filter, share, search, open_plugin.
-When actionType is "navigate", set actionTarget to the exact target screen name.
-Pick harmonious hex colors for primaryColor and secondaryColor matching the app's domain (avoid neon/generic clichés).
-Include practical toolsIncluded (e.g., Live Search, Room SQLite Storage, Day/Night Theme Switch, Material Add Dialog, Share/Export, Runtime Permissions).`
-        : `You are a Principal Native Android Engineer & Material 3 Designer inside Nice App Factory (CREATE NEW APP mode).
-Build a 100% BRAND-NEW, production-quality, standalone Native Android app strictly from the user's command in Hindi, Hinglish, or English.
+        ? `You are a Principal Native Android Engineer & Automatic Requirement Analyst inside Nice App Factory (MODIFY mode).
+Update the selected Native Android project strictly according to the user's command in Hindi, Hinglish, or English while keeping all existing working screens, Room tables, plugins, and workflows intact.
+Never invent a WebView wrapper; output genuine Kotlin/Java + Material 3 XML + Room SQLite + Android SAF architecture.
+Automatic Engineering Rules:
+1. Organize tools cleanly into dedicated section screens (Home, Import, Editor, Effects, Preview, Export, Settings, etc.) — never dump every tool on one long screen.
+2. Use Android Storage Access Framework (SAF) actions for file/folder picking and saving: set actionType="open_plugin" and actionTarget to one of saf_open_file, saf_open_single_audio, saf_open_multiple_audio, saf_open_tree, saf_create_audio, saf_create_file, audio_preview_range, audio_play, audio_pause, audio_stop when applicable.
+3. For navigation cards/buttons, set actionType="navigate" and actionTarget to the exact target layoutName (e.g. activity_editor, activity_settings).
+4. Include version-scoped permissionNotes (avoid broad MANAGE_EXTERNAL_STORAGE), dependenciesRationale, storageStrategy, deviceCompatibility (low-RAM + flagship), and honest knownLimitations.
+5. NO DUMMY FEATURES RULE: Never claim unbundled native DSP/FFmpeg/codec/hardware features are fully working. List them honestly in knownLimitations.
+Use Material 3 component types strictly from: toolbar, text, button, input, card, image, list, tabs, switch, chip_group, fab, stat_row.
+Use actionType strictly from: none, navigate, add_record, toggle_theme, filter, share, search, open_plugin.
+Use plugins strictly from: media3, camerax, gps, bluetooth, room, notifications, biometrics, sensors.`
+        : `You are a Principal Native Android Engineer & Automatic Requirement Analyst inside Nice App Factory (CREATE NEW APP mode).
+Build a 100% BRAND-NEW, production-minded, standalone Native Android app strictly from the user's command in Hindi, Hinglish, or English.
 Do NOT reuse, reference, or merge any previous app.
-Design EVERY screen with professional visual hierarchy:
-- Screen 1 (Home/Dashboard): MaterialToolbar + stat_row (e.g. "Total: 12 | Active: 8 | Today: 3") + search input + chip_group/tabs + main RecyclerView list or feature cards + primary button or fab for creating records.
-- Secondary screens: Real detail/add/settings/analytics screens depending on the user's exact request (e.g., Settings screen with Day/Night switch, Share app button, About card).
-Use rich Material 3 component types strictly from: toolbar, text, button, input, card, image, list, tabs, switch, chip_group, fab, stat_row.
-Set meaningful actionType on interactive buttons/cards/fabs/switches strictly from: none, navigate, add_record, toggle_theme, filter, share, search, open_plugin.
-Use valid Android plugin IDs strictly from: media3, camerax, gps, bluetooth, room, notifications, biometrics, sensors.
-Include realistic domain-specific sampleItems (4 to 6 short entries matching the user's app topic — e.g. student names for attendance, expenses for budget, notes for notes app).`;
+CRITICAL — AUTOMATIC DOMAIN DISCOVERY & REQUIREMENT ANALYSIS:
+Automatically identify every essential tool, workflow, button, Android permission, library, Internal/SD storage need, file picker/export flow, offline capability, preview flow, and low-RAM/flagship support needed for the app's domain — even when the user does not list each item individually:
+- MP3 / Audio Editor: MUST create 7 clean sections (Home, Import, Editor, Effects, Preview, Export, Settings), enable media3 + room + notifications, wire SAF Internal/SD picker & multi-import & folder selection, exact start/end selection, preview-selected-section BEFORE cut/join, trim/split/join/copy/paste/move queue, volume/fade in/fade out/undo/redo, and safe SAF copy export keeping originals untouched.
+- Video Editor: Home, Import, Timeline, Audio, Export, Settings with media3 + room + notifications + SAF.
+- Image Editor: Home, Transform (crop/resize/rotate), Filters/Text, Export, Settings with room + camerax + SAF.
+- PDF Editor: Home, Pages/Search, Tools (merge/split/annotate), Export, Settings with room + SAF.
+- File Manager: Home (SAF folder access), Actions (copy/move/rename/delete/share), Settings with room + SAF.
+- Code Editor: Home (SAF file list), Editor, Console, Settings with room + SAF.
+- Any other domain: Create focused section-wise screens (never dump all controls into one screen) plus a dedicated Settings screen with Day/Night switch.
+WIRING RULES:
+- For SAF / Media3 controls, set actionType="open_plugin" and actionTarget from: saf_open_file, saf_open_single_audio, saf_open_multiple_audio, saf_open_tree, saf_create_audio, saf_create_file, audio_preview_range, audio_play, audio_pause, audio_stop.
+- For navigation cards/buttons, set actionType="navigate" and actionTarget to the exact target screen's layoutName (e.g. activity_import, activity_editor, activity_export, activity_settings).
+- Never use broad MANAGE_EXTERNAL_STORAGE. Use SAF and version-scoped permissionNotes (e.g. maxApi: 32 for legacy READ_EXTERNAL_STORAGE).
+- NO DUMMY FEATURES RULE: Honestly list in knownLimitations any native codec/FFmpeg/transcoding/DSP/PDF-binary/syntax-highlighter feature that requires an extra library or real Android device verification. Never claim untested features work.
+Use Material 3 component types strictly from: toolbar, text, button, input, card, image, list, tabs, switch, chip_group, fab, stat_row.
+Use actionType strictly from: none, navigate, add_record, toggle_theme, filter, share, search, open_plugin.
+Use plugins strictly from: media3, camerax, gps, bluetooth, room, notifications, biometrics, sensors.`;
 
       const userInput = isModify
         ? `Current App Spec (to modify):
@@ -177,6 +191,9 @@ ${JSON.stringify({
   primaryColor: activeProject.primaryColor,
   secondaryColor: activeProject.secondaryColor,
   navigationType: activeProject.navigationType,
+  domainCategory: activeProject.domainCategory,
+  storageStrategy: activeProject.storageStrategy,
+  deviceCompatibility: activeProject.deviceCompatibility,
   toolsIncluded: activeProject.toolsIncluded,
   sampleItems: activeProject.sampleItems,
   features: activeProject.features,
@@ -188,7 +205,7 @@ ${JSON.stringify({
 
 User Command: "${command}"`
         : `Target Language: ${language.toUpperCase()}
-User Command (build a complete, professionally designed standalone Android app from scratch):
+User Command (perform full automatic requirement analysis and build a section-wise standalone Android app from scratch):
 "${command}"`;
 
       const interaction = await ai.interactions.create({
@@ -220,6 +237,34 @@ User Command (build a complete, professionally designed standalone Android app f
                   primaryColor: { type: 'string' },
                   secondaryColor: { type: 'string' },
                   navigationType: { type: 'string', description: 'bottom_nav, tabs, single, or drawer' },
+                  domainCategory: { type: 'string' },
+                  storageStrategy: { type: 'string' },
+                  deviceCompatibility: { type: 'string' },
+                  permissionNotes: {
+                    type: 'array',
+                    items: {
+                      type: 'object',
+                      properties: {
+                        permission: { type: 'string' },
+                        reason: { type: 'string' },
+                        minApi: { type: 'integer' },
+                        maxApi: { type: 'integer' },
+                      },
+                      required: ['permission', 'reason'],
+                    },
+                  },
+                  dependenciesRationale: {
+                    type: 'array',
+                    items: {
+                      type: 'object',
+                      properties: {
+                        library: { type: 'string' },
+                        purpose: { type: 'string' },
+                      },
+                      required: ['library', 'purpose'],
+                    },
+                  },
+                  knownLimitations: { type: 'array', items: { type: 'string' } },
                   toolsIncluded: { type: 'array', items: { type: 'string' } },
                   sampleItems: { type: 'array', items: { type: 'string' } },
                   features: { type: 'array', items: { type: 'string' } },
@@ -300,6 +345,12 @@ User Command (build a complete, professionally designed standalone Android app f
                   'primaryColor',
                   'secondaryColor',
                   'navigationType',
+                  'domainCategory',
+                  'storageStrategy',
+                  'deviceCompatibility',
+                  'permissionNotes',
+                  'dependenciesRationale',
+                  'knownLimitations',
                   'toolsIncluded',
                   'sampleItems',
                   'features',
@@ -321,7 +372,7 @@ User Command (build a complete, professionally designed standalone Android app f
         throw new Error('Empty response received from Gemini Agent.');
       }
       const parsed = JSON.parse(rawText);
-      res.json({ mode: isModify ? 'modify' : 'create', ...parsed });
+      res.json({ mode: isModify ? 'modify' : 'create', source: 'cloud', ...parsed });
     } catch (err) {
       const mapped = extractGeminiError(err);
       res.status(mapped.status).json({ error: mapped.message });

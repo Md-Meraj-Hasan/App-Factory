@@ -133,6 +133,26 @@ export interface RevisionEntry {
   };
 }
 
+export interface PermissionNote {
+  permission: string;
+  reason: string;
+  minApi?: number;
+  maxApi?: number;
+}
+
+export interface DependencyRationale {
+  library: string;
+  purpose: string;
+}
+
+export interface QualityCheckItem {
+  id: string;
+  area: string;
+  check: string;
+  status: 'passed' | 'pending' | 'warning';
+  detail: string;
+}
+
 export interface AndroidProject {
   id: string;
   name: string;
@@ -144,6 +164,13 @@ export interface AndroidProject {
   primaryColor: string;
   secondaryColor?: string;
   navigationType?: 'bottom_nav' | 'tabs' | 'single' | 'drawer';
+  domainCategory?: string;
+  storageStrategy?: string;
+  deviceCompatibility?: string;
+  permissionNotes?: PermissionNote[];
+  dependenciesRationale?: DependencyRationale[];
+  knownLimitations?: string[];
+  testChecklist?: QualityCheckItem[];
   toolsIncluded?: string[];
   sampleItems?: string[];
   planApproved: boolean;

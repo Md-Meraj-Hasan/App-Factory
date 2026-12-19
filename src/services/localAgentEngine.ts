@@ -3,6 +3,8 @@ import {
   CodeLanguage,
   ComponentAction,
   ComponentType,
+  DependencyRationale,
+  PermissionNote,
   PluginId,
   RepairProposal,
 } from '../types/factory';
@@ -20,6 +22,12 @@ export interface AgentApiPayload {
     primaryColor: string;
     secondaryColor?: string;
     navigationType?: 'bottom_nav' | 'tabs' | 'single' | 'drawer';
+    domainCategory?: string;
+    storageStrategy?: string;
+    deviceCompatibility?: string;
+    permissionNotes?: PermissionNote[];
+    dependenciesRationale?: DependencyRationale[];
+    knownLimitations?: string[];
     toolsIncluded?: string[];
     sampleItems?: string[];
     features: string[];
@@ -51,6 +59,32 @@ export interface AgentApiPayload {
       usesPlugin?: string;
     }[];
   };
+}
+
+type ScreenDraft = AgentApiPayload['spec']['screens'][number];
+type TableDraft = AgentApiPayload['spec']['tables'][number];
+type WorkflowDraft = AgentApiPayload['spec']['workflows'][number];
+
+interface DomainBlueprint {
+  category: string;
+  name: string;
+  summary: string;
+  primaryColor: string;
+  secondaryColor: string;
+  navigationType: 'bottom_nav' | 'tabs' | 'drawer';
+  plugins: PluginId[];
+  storageStrategy: string;
+  deviceCompatibility: string;
+  toolsIncluded: string[];
+  sampleItems: string[];
+  features: string[];
+  permissionNotes: PermissionNote[];
+  dependenciesRationale: DependencyRationale[];
+  knownLimitations: string[];
+  architectureNotes: string[];
+  screens: ScreenDraft[];
+  tables: TableDraft[];
+  workflows: WorkflowDraft[];
 }
 
 function toSafeSlug(input: string, maxLen = 22): string {
@@ -113,20 +147,707 @@ function extractRequestedFeatures(command: string): string[] {
   }
 
   if (numbered.length >= 2) {
-    return numbered.slice(0, 14);
+    return numbered.slice(0, 18);
   }
 
-  // Try comma / "aur" / "and" splitting for single-line prompts
   const segments = normalized
     .split(/(?:,|;|\band\b|\baur\b)/i)
     .map((s) => s.trim())
     .filter((s) => s.length >= 4 && s.length <= 120);
 
   if (segments.length >= 2) {
-    return segments.slice(0, 10);
+    return segments.slice(0, 12);
   }
 
   return [normalized.slice(0, 120)];
+}
+
+function buildAudioEditorBlueprint(isPlayerOnly: boolean): DomainBlueprint {
+  const appName = isPlayerOnly ? 'Offline Media Player' : 'MP3 Editor Studio';
+  const screens: ScreenDraft[] = [
+    {
+      name: 'Home',
+      layoutName: 'activity_main',
+      description: 'Clean overview with recent audio projects, quick actions, and section navigation.',
+      components: [
+        { type: 'toolbar', viewId: 'topAppBar', label: appName, widthMode: 'match_parent', actionType: 'none' },
+        { type: 'stat_row', viewId: 'homeStats', label: 'Recent: 0 | Projects: 0 | Storage: SAF', widthMode: 'match_parent', actionType: 'none' },
+        { type: 'button', viewId: 'btnNewProject', label: 'Pick Audio File (Internal / SD)', widthMode: 'match_parent', actionType: 'open_plugin', actionTarget: 'saf_open_single_audio' },
+        { type: 'card', viewId: 'navImportCard', label: 'Import & Folders', hint: 'Multi-select audio files & browse SAF folders', widthMode: 'match_parent', actionType: 'navigate', actionTarget: 'activity_import' },
+        { type: 'card', viewId: 'navEditorCard', label: 'Audio Editor', hint: 'Waveform range, trim, split, join & preview cut', widthMode: 'match_parent', actionType: 'navigate', actionTarget: 'activity_editor' },
+        { type: 'card', viewId: 'navEffectsCard', label: 'Effects & Mix', hint: 'Volume gain, fade in/out & undo/redo history', widthMode: 'match_parent', actionType: 'navigate', actionTarget: 'activity_effects' },
+        { type: 'card', viewId: 'navPreviewCard', label: 'Preview Playback', hint: 'Compare original vs edited audio before export', widthMode: 'match_parent', actionType: 'navigate', actionTarget: 'activity_preview' },
+        { type: 'card', viewId: 'navExportCard', label: 'Export & Save', hint: 'Custom SAF folder, format, bitrate & keep original safe', widthMode: 'match_parent', actionType: 'navigate', actionTarget: 'activity_export' },
+        { type: 'card', viewId: 'navSettingsCard', label: 'Settings', hint: 'Day/Night theme, storage access & permissions', widthMode: 'match_parent', actionType: 'navigate', actionTarget: 'activity_settings' },
+        { type: 'list', viewId: 'recentProjectsList', label: 'Recent audio files & projects', widthMode: 'match_parent', actionType: 'none' },
+      ],
+    },
+    {
+      name: 'Import',
+      layoutName: 'activity_import',
+      description: 'Internal storage & SD card SAF audio picker, multi-import, and folder browser.',
+      components: [
+        { type: 'toolbar', viewId: 'importToolbar', label: 'Import Audio', widthMode: 'match_parent', actionType: 'none' },
+        { type: 'button', viewId: 'btnPickSingleAudio', label: 'Pick MP3 / WAV File', widthMode: 'match_parent', actionType: 'open_plugin', actionTarget: 'saf_open_single_audio' },
+        { type: 'button', viewId: 'btnPickMultipleAudio', label: 'Import Multiple Audio Files', widthMode: 'match_parent', actionType: 'open_plugin', actionTarget: 'saf_open_multiple_audio' },
+        { type: 'button', viewId: 'btnPickAudioFolder', label: 'Select Internal / SD Card Folder', widthMode: 'match_parent', actionType: 'open_plugin', actionTarget: 'saf_open_tree' },
+        { type: 'input', viewId: 'searchAudioInput', label: 'Search imported audio', hint: 'Filter by name, format, or folder', widthMode: 'match_parent', actionType: 'search' },
+        { type: 'chip_group', viewId: 'formatFilterChips', label: 'All | MP3 | WAV | Recent', widthMode: 'match_parent', actionType: 'filter' },
+        { type: 'list', viewId: 'importedFilesList', label: 'Imported audio files (Name, Size, Duration)', widthMode: 'match_parent', actionType: 'none' },
+      ],
+    },
+    {
+      name: 'Editor',
+      layoutName: 'activity_editor',
+      description: 'Range selection, preview-before-cut playback, trim, split, join, copy, paste & move.',
+      components: [
+        { type: 'toolbar', viewId: 'editorToolbar', label: 'Audio Editor', widthMode: 'match_parent', actionType: 'none' },
+        { type: 'stat_row', viewId: 'editorTimingRow', label: 'Start: 00:00 | End: 00:30 | Zoom: 1x', widthMode: 'match_parent', actionType: 'none' },
+        { type: 'image', viewId: 'waveformCanvasSlot', label: 'Audio Waveform Preview Area', widthMode: 'match_parent', actionType: 'none' },
+        { type: 'input', viewId: 'inputStartMs', label: 'Start Time (mm:ss or ms)', hint: 'e.g. 00:10', widthMode: 'match_parent', actionType: 'none' },
+        { type: 'input', viewId: 'inputEndMs', label: 'End Time (mm:ss or ms)', hint: 'e.g. 00:45', widthMode: 'match_parent', actionType: 'none' },
+        { type: 'button', viewId: 'btnPreviewSelected', label: 'Preview Selected Section', widthMode: 'match_parent', actionType: 'open_plugin', actionTarget: 'audio_preview_range' },
+        { type: 'chip_group', viewId: 'editorActionChips', label: 'Trim | Split | Join | Copy | Paste | Move', widthMode: 'match_parent', actionType: 'filter' },
+        { type: 'button', viewId: 'btnSaveCutPlan', label: 'Save Cut / Join Queue Entry', widthMode: 'match_parent', actionType: 'add_record' },
+        { type: 'list', viewId: 'editClipsQueue', label: 'Edit timeline & queued clips', widthMode: 'match_parent', actionType: 'none' },
+      ],
+    },
+    {
+      name: 'Effects',
+      layoutName: 'activity_effects',
+      description: 'Volume gain, fade in, fade out, undo/redo checkpoints, and presets.',
+      components: [
+        { type: 'toolbar', viewId: 'effectsToolbar', label: 'Effects & Mix', widthMode: 'match_parent', actionType: 'none' },
+        { type: 'input', viewId: 'inputVolumePercent', label: 'Volume Level (0 - 200%)', hint: '100', widthMode: 'match_parent', actionType: 'none' },
+        { type: 'input', viewId: 'inputFadeInSec', label: 'Fade In Duration (seconds)', hint: '2.0', widthMode: 'match_parent', actionType: 'none' },
+        { type: 'input', viewId: 'inputFadeOutSec', label: 'Fade Out Duration (seconds)', hint: '2.0', widthMode: 'match_parent', actionType: 'none' },
+        { type: 'chip_group', viewId: 'effectPresets', label: 'Normal | Voice Boost | Soft Fade | Ringtone', widthMode: 'match_parent', actionType: 'filter' },
+        { type: 'button', viewId: 'btnApplyEffect', label: 'Save Effect Step (Undoable)', widthMode: 'match_parent', actionType: 'add_record' },
+        { type: 'list', viewId: 'undoHistoryList', label: 'Undo / Redo history stack', widthMode: 'match_parent', actionType: 'none' },
+      ],
+    },
+    {
+      name: 'Preview',
+      layoutName: 'activity_preview',
+      description: 'Play, pause, stop, seek, and compare original vs edited audio before saving.',
+      components: [
+        { type: 'toolbar', viewId: 'previewToolbar', label: 'Preview Playback', widthMode: 'match_parent', actionType: 'none' },
+        { type: 'stat_row', viewId: 'playbackStatusRow', label: 'Source: Original | Mode: Preview | Status: Ready', widthMode: 'match_parent', actionType: 'none' },
+        { type: 'chip_group', viewId: 'compareChips', label: 'Original Audio | Selected Cut | Join Preview', widthMode: 'match_parent', actionType: 'filter' },
+        { type: 'button', viewId: 'btnPlayPreview', label: 'Play / Resume Audio', widthMode: 'match_parent', actionType: 'open_plugin', actionTarget: 'audio_play' },
+        { type: 'button', viewId: 'btnPausePreview', label: 'Pause Playback', widthMode: 'match_parent', actionType: 'open_plugin', actionTarget: 'audio_pause' },
+        { type: 'button', viewId: 'btnStopPreview', label: 'Stop & Reset Position', widthMode: 'match_parent', actionType: 'open_plugin', actionTarget: 'audio_stop' },
+        { type: 'list', viewId: 'previewQueueList', label: 'Playback & comparison items', widthMode: 'match_parent', actionType: 'none' },
+      ],
+    },
+    {
+      name: 'Export',
+      layoutName: 'activity_export',
+      description: 'Save to Internal Storage or SD Card via SAF CreateDocument / OpenDocumentTree without overwriting originals.',
+      components: [
+        { type: 'toolbar', viewId: 'exportToolbar', label: 'Export & Save', widthMode: 'match_parent', actionType: 'none' },
+        { type: 'input', viewId: 'inputOutputName', label: 'Output File Name', hint: 'edited_track_v1.mp3', widthMode: 'match_parent', actionType: 'none' },
+        { type: 'chip_group', viewId: 'exportFormatChips', label: 'MP3 | WAV | M4A | Copy Original', widthMode: 'match_parent', actionType: 'filter' },
+        { type: 'chip_group', viewId: 'exportQualityChips', label: '128 kbps | 192 kbps | 320 kbps', widthMode: 'match_parent', actionType: 'filter' },
+        { type: 'button', viewId: 'btnChooseExportFolder', label: 'Choose Output Folder (Internal / SD)', widthMode: 'match_parent', actionType: 'open_plugin', actionTarget: 'saf_open_tree' },
+        { type: 'button', viewId: 'btnExportAudio', label: 'Export / Save Copy (SAF)', widthMode: 'match_parent', actionType: 'open_plugin', actionTarget: 'saf_create_audio' },
+        { type: 'button', viewId: 'btnShareAudio', label: 'Share Audio Info / File', widthMode: 'match_parent', actionType: 'share' },
+        { type: 'list', viewId: 'exportedHistoryList', label: 'Export history', widthMode: 'match_parent', actionType: 'none' },
+      ],
+    },
+    {
+      name: 'Settings',
+      layoutName: 'activity_settings',
+      description: 'Theme toggle, persistent SAF folder permissions, and app diagnostics.',
+      components: [
+        { type: 'toolbar', viewId: 'settingsToolbar', label: 'Settings', widthMode: 'match_parent', actionType: 'none' },
+        { type: 'switch', viewId: 'switchDarkMode', label: 'Night Mode / Dark Theme', widthMode: 'match_parent', actionType: 'toggle_theme' },
+        { type: 'button', viewId: 'btnManageStorageFolder', label: 'Grant / Update SAF Storage Folder', widthMode: 'match_parent', actionType: 'open_plugin', actionTarget: 'saf_open_tree' },
+        { type: 'card', viewId: 'cardStoragePolicy', label: 'Original File Safety', hint: 'Originals are never overwritten; exports always create a new copy via SAF.', widthMode: 'match_parent', actionType: 'none' },
+        { type: 'card', viewId: 'cardPermissionsInfo', label: 'Version-Scoped Permissions', hint: 'Android 13+: READ_MEDIA_AUDIO & POST_NOTIFICATIONS. Older: maxSdkVersion=32.', widthMode: 'match_parent', actionType: 'none' },
+      ],
+    },
+  ];
+
+  return {
+    category: 'audio-editor',
+    name: appName,
+    summary:
+      'Section-wise Android Audio Editor & Media3 player with SAF Internal/SD storage picker, preview-before-cut playback, Room project queue, and safe copy export.',
+    primaryColor: '#0F766E',
+    secondaryColor: '#1E293B',
+    navigationType: 'bottom_nav',
+    plugins: ['media3', 'room', 'notifications'],
+    storageStrategy:
+      'Uses Android Storage Access Framework (ACTION_OPEN_DOCUMENT, ACTION_OPEN_DOCUMENT_TREE, ACTION_CREATE_DOCUMENT) with takePersistableUriPermission so users pick Internal Storage or SD Card safely across Android 7–15 without broad MANAGE_EXTERNAL_STORAGE permission.',
+    deviceCompatibility:
+      'Android 7.0+ (minSdk 24, targetSdk 35). Streaming ExoPlayer playback and chunked 64 KB SAF stream copying keep memory low on 2–3 GB RAM phones and smooth on flagship devices.',
+    toolsIncluded: [
+      'Internal & SD Card SAF Audio Picker',
+      'Multi-Audio Import & Folder Browser',
+      'Media3 ExoPlayer Play / Pause / Stop / Preview Range',
+      'Start / End Selection & Cut / Join Queue',
+      'Effects Parameters & Undo / Redo Stack',
+      'Original vs Edited Preview Section',
+      'SAF Export Copy (Keeps Original Safe)',
+      'Day / Night Material 3 Theme',
+      'Room SQLite Project & History Database',
+      'Version-Scoped Permission Helper',
+    ],
+    sampleItems: [
+      'Podcast Episode Draft · MP3',
+      'Voice Memo Trim · WAV',
+      'Ringtone Cut Queue · MP3',
+      'Joined Audio Project · M4A',
+    ],
+    features: [
+      '7 clean sections: Home, Import, Editor, Effects, Preview, Export, Settings',
+      'Internal Storage and SD Card file selection via Android SAF',
+      'Multiple audio files import with metadata reading (name, size)',
+      'Preview selected start/end range via Media3 ExoPlayer before cutting or joining',
+      'Play, pause, stop, volume adjustment, and persistent project history',
+      'Safe export via SAF CreateDocument preserving original audio untouched',
+      'Day/Night theme and responsive Material 3 layouts for small and large screens',
+    ],
+    permissionNotes: [
+      {
+        permission: 'android.permission.READ_MEDIA_AUDIO',
+        reason: 'Allows browsing local MP3/WAV/M4A audio files on Android 13+ alongside SAF.',
+        minApi: 33,
+      },
+      {
+        permission: 'android.permission.READ_EXTERNAL_STORAGE',
+        reason: 'Legacy audio file read access for Android 7–12 only (scoped with maxSdkVersion=32).',
+        minApi: 24,
+        maxApi: 32,
+      },
+      {
+        permission: 'android.permission.POST_NOTIFICATIONS',
+        reason: 'Shows playback/export status notifications on Android 13+.',
+        minApi: 33,
+      },
+      {
+        permission: 'android.permission.FOREGROUND_SERVICE',
+        reason: 'Supports continuous audio playback when app is minimized.',
+      },
+      {
+        permission: 'android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK',
+        reason: 'Required on Android 14+ for Media3 PlaybackService.',
+        minApi: 34,
+      },
+    ],
+    dependenciesRationale: [
+      { library: 'androidx.media3:media3-exoplayer:1.4.1', purpose: 'Smooth streaming playback, seeking, volume control, and range preview for large audio files.' },
+      { library: 'androidx.media3:media3-session:1.4.1', purpose: 'MediaSessionService background playback & system media controls.' },
+      { library: 'androidx.room:room-runtime:2.6.1', purpose: 'Offline SQLite storage for recent files, edit queues, undo history, and export logs.' },
+      { library: 'com.google.android.material:material:1.12.0', purpose: 'Responsive Day/Night Material 3 cards, chips, inputs, and touch-friendly controls.' },
+      { library: 'junit:junit:4.13.2', purpose: 'Automated unit tests executed during Gradle testDebugUnitTest.' },
+    ],
+    knownLimitations: [
+      'True MP3/WAV/M4A binary encoding, fade-in/out DSP rendering, and cross-format transcoding are NOT bundled by default — add Media3 Transformer or FFmpegKit (with license review) before shipping full audio re-encoding.',
+      'Real-time zoomed PCM waveform visualization requires a native audio decoder / amplitude extractor hooked to waveformCanvasSlot.',
+      'Export currently copies/writes the selected source stream safely via SAF CreateDocument; physical SD card write, background notification controls, and large-file latency must be verified on an actual Android device.',
+    ],
+    architectureNotes: [
+      'Includes real SafStorageManager.kt for Internal/SD Document picking, OpenableColumns metadata, persistable URI grants, and chunked stream copying.',
+      'Includes real AudioPlaybackHelper.kt and service/PlaybackService.kt powered by Media3 ExoPlayer.',
+      'Includes real PermissionHelper.kt handling API 33+ granular permissions and rationale dialogs.',
+      'Includes AppVerificationTest.kt JUnit suite checking time-range parsing and project integrity.',
+    ],
+    screens,
+    tables: [
+      {
+        name: 'AudioJobRecord',
+        tableName: 'audio_jobs',
+        columns: [
+          { name: 'id', type: 'Long', isPrimary: true, nullable: false },
+          { name: 'title', type: 'String', isPrimary: false, nullable: false },
+          { name: 'sourceUri', type: 'String', isPrimary: false, nullable: false },
+          { name: 'format', type: 'String', isPrimary: false, nullable: false },
+          { name: 'sizeBytes', type: 'Long', isPrimary: false, nullable: false },
+          { name: 'startMs', type: 'Long', isPrimary: false, nullable: false },
+          { name: 'endMs', type: 'Long', isPrimary: false, nullable: false },
+          { name: 'operation', type: 'String', isPrimary: false, nullable: false },
+          { name: 'createdAt', type: 'Long', isPrimary: false, nullable: false },
+        ],
+      },
+    ],
+    workflows: [
+      { trigger: 'Tap Pick Audio File / Import Multiple', action: 'Launch SAF OpenDocument / OpenMultipleDocuments and persist read URI grant.', targetScreen: 'Import', usesPlugin: 'saf' },
+      { trigger: 'Tap Preview Selected Section', action: 'Parse start/end ms and play selected range in Media3 ExoPlayer before cutting.', targetScreen: 'Editor', usesPlugin: 'media3' },
+      { trigger: 'Tap Save Cut / Join Queue Entry', action: 'Store edit parameters and undo checkpoint in Room SQLite.', targetScreen: 'Editor', usesPlugin: 'room' },
+      { trigger: 'Tap Export / Save Copy (SAF)', action: 'Open SAF CreateDocument to write output copy without touching the original file.', targetScreen: 'Export', usesPlugin: 'saf' },
+      { trigger: 'Toggle Night Mode', action: 'Switch AppCompatDelegate Day/Night theme immediately.', targetScreen: 'Settings' },
+    ],
+  };
+}
+
+function buildGenericDomainBlueprint(
+  kind: 'video' | 'image' | 'pdf' | 'file-manager' | 'code-editor'
+): DomainBlueprint {
+  if (kind === 'video') {
+    return {
+      category: 'video-editor',
+      name: 'Video Editor Studio',
+      summary: 'Section-wise Android Video Editor project with SAF video import, Media3 preview, trim/merge queue, audio track notes, and safe export.',
+      primaryColor: '#0E7490',
+      secondaryColor: '#1E293B',
+      navigationType: 'bottom_nav',
+      plugins: ['media3', 'room', 'notifications'],
+      storageStrategy: 'Android SAF OpenDocument / OpenDocumentTree / CreateDocument for large video files on Internal Storage & SD Card.',
+      deviceCompatibility: 'Android 7.0+ (minSdk 24, targetSdk 35). Uses streaming Media3 playback to prevent OOM on low-RAM phones.',
+      toolsIncluded: ['Video Picker (SAF)', 'Media3 Preview', 'Trim & Split Queue', 'Merge Clips List', 'Audio Track Settings', 'SAF Export Copy', 'Day/Night Theme'],
+      sampleItems: ['Reel Draft · MP4', 'Travel Clip Trim · MP4', 'Merged Highlight · 1080p'],
+      features: ['Section-wise layout: Home, Import, Timeline, Audio, Preview, Export, Settings', 'Preview range before trim/merge', 'SAF safe export keeping originals untouched', 'Room SQLite project queue'],
+      permissionNotes: [
+        { permission: 'android.permission.READ_MEDIA_AUDIO', reason: 'Read background audio tracks on Android 13+.', minApi: 33 },
+        { permission: 'android.permission.READ_EXTERNAL_STORAGE', reason: 'Legacy media read on Android 7–12.', minApi: 24, maxApi: 32 },
+        { permission: 'android.permission.POST_NOTIFICATIONS', reason: 'Export progress notifications on Android 13+.', minApi: 33 },
+      ],
+      dependenciesRationale: [
+        { library: 'androidx.media3:media3-exoplayer:1.4.1', purpose: 'Video/audio stream preview and range seeking.' },
+        { library: 'androidx.room:room-runtime:2.6.1', purpose: 'Stores timeline projects and clip edit queues offline.' },
+        { library: 'junit:junit:4.13.2', purpose: 'Gradle unit testing.' },
+      ],
+      knownLimitations: [
+        'Actual video transcoding, clip concatenation, and audio muxing require adding Media3 Transformer or FFmpegKit and testing on physical hardware.',
+        'Frame-by-frame thumbnail timeline rendering is not bundled in the initial starter.',
+      ],
+      architectureNotes: ['Includes SafStorageManager.kt, AudioPlaybackHelper.kt, PermissionHelper.kt, and AppVerificationTest.kt.'],
+      screens: [
+        {
+          name: 'Home', layoutName: 'activity_main', description: 'Main video workspace.',
+          components: [
+            { type: 'toolbar', viewId: 'topAppBar', label: 'Video Editor Studio', widthMode: 'match_parent', actionType: 'none' },
+            { type: 'stat_row', viewId: 'statsRow', label: 'Drafts: 0 | Clips: 0 | Storage: SAF', widthMode: 'match_parent', actionType: 'none' },
+            { type: 'button', viewId: 'btnPickVideo', label: 'Import Video (SAF)', widthMode: 'match_parent', actionType: 'open_plugin', actionTarget: 'saf_open_file' },
+            { type: 'card', viewId: 'cardTimeline', label: 'Timeline & Trim', hint: 'Start/end range, trim, split & merge queue', widthMode: 'match_parent', actionType: 'navigate', actionTarget: 'activity_timeline' },
+            { type: 'card', viewId: 'cardAudio', label: 'Audio Track', hint: 'Attach background music or mute', widthMode: 'match_parent', actionType: 'navigate', actionTarget: 'activity_audio' },
+            { type: 'card', viewId: 'cardExport', label: 'Export & Save', hint: 'Resolution, folder & safe copy export', widthMode: 'match_parent', actionType: 'navigate', actionTarget: 'activity_export' },
+            { type: 'card', viewId: 'cardSettings', label: 'Settings', hint: 'Theme & SAF permissions', widthMode: 'match_parent', actionType: 'navigate', actionTarget: 'activity_settings' },
+            { type: 'list', viewId: 'recentVideosList', label: 'Recent video projects', widthMode: 'match_parent', actionType: 'none' },
+          ],
+        },
+        {
+          name: 'Timeline', layoutName: 'activity_timeline', description: 'Video trim & merge range queue.',
+          components: [
+            { type: 'toolbar', viewId: 'timelineToolbar', label: 'Timeline & Trim', widthMode: 'match_parent', actionType: 'none' },
+            { type: 'input', viewId: 'inputTrimStart', label: 'Start Time (mm:ss)', hint: '00:05', widthMode: 'match_parent', actionType: 'none' },
+            { type: 'input', viewId: 'inputTrimEnd', label: 'End Time (mm:ss)', hint: '00:45', widthMode: 'match_parent', actionType: 'none' },
+            { type: 'button', viewId: 'btnPreviewClip', label: 'Preview Selected Range', widthMode: 'match_parent', actionType: 'open_plugin', actionTarget: 'audio_preview_range' },
+            { type: 'button', viewId: 'btnQueueTrim', label: 'Save Trim / Split Step', widthMode: 'match_parent', actionType: 'add_record' },
+            { type: 'list', viewId: 'clipsQueueList', label: 'Queued clips', widthMode: 'match_parent', actionType: 'none' },
+          ],
+        },
+        {
+          name: 'Audio', layoutName: 'activity_audio', description: 'Audio track selection & volume.',
+          components: [
+            { type: 'toolbar', viewId: 'audioToolbar', label: 'Audio Track', widthMode: 'match_parent', actionType: 'none' },
+            { type: 'button', viewId: 'btnPickTrack', label: 'Pick Background Audio (SAF)', widthMode: 'match_parent', actionType: 'open_plugin', actionTarget: 'saf_open_single_audio' },
+            { type: 'input', viewId: 'inputTrackVolume', label: 'Track Volume (%)', hint: '80', widthMode: 'match_parent', actionType: 'none' },
+            { type: 'button', viewId: 'btnSaveTrack', label: 'Save Audio Track Setting', widthMode: 'match_parent', actionType: 'add_record' },
+            { type: 'list', viewId: 'audioTracksList', label: 'Selected tracks', widthMode: 'match_parent', actionType: 'none' },
+          ],
+        },
+        {
+          name: 'Export', layoutName: 'activity_export', description: 'Choose output folder and save copy.',
+          components: [
+            { type: 'toolbar', viewId: 'exportToolbar', label: 'Export Video', widthMode: 'match_parent', actionType: 'none' },
+            { type: 'chip_group', viewId: 'qualityChips', label: '720p | 1080p | Copy Source', widthMode: 'match_parent', actionType: 'filter' },
+            { type: 'button', viewId: 'btnExportFolder', label: 'Choose Output Folder (SAF)', widthMode: 'match_parent', actionType: 'open_plugin', actionTarget: 'saf_open_tree' },
+            { type: 'button', viewId: 'btnSaveExport', label: 'Save Copy via SAF', widthMode: 'match_parent', actionType: 'open_plugin', actionTarget: 'saf_create_file' },
+            { type: 'button', viewId: 'btnShareVideo', label: 'Share Summary', widthMode: 'match_parent', actionType: 'share' },
+          ],
+        },
+        {
+          name: 'Settings', layoutName: 'activity_settings', description: 'Theme and storage preferences.',
+          components: [
+            { type: 'toolbar', viewId: 'settingsToolbar', label: 'Settings', widthMode: 'match_parent', actionType: 'none' },
+            { type: 'switch', viewId: 'switchDarkMode', label: 'Night Mode / Dark Theme', widthMode: 'match_parent', actionType: 'toggle_theme' },
+            { type: 'card', viewId: 'cardSafInfo', label: 'SAF Storage', hint: 'No broad storage permissions required on Android 13+.', widthMode: 'match_parent', actionType: 'none' },
+          ],
+        },
+      ],
+      tables: [
+        {
+          name: 'VideoProjectRecord',
+          tableName: 'video_projects',
+          columns: [
+            { name: 'id', type: 'Long', isPrimary: true, nullable: false },
+            { name: 'title', type: 'String', isPrimary: false, nullable: false },
+            { name: 'sourceUri', type: 'String', isPrimary: false, nullable: false },
+            { name: 'startMs', type: 'Long', isPrimary: false, nullable: false },
+            { name: 'endMs', type: 'Long', isPrimary: false, nullable: false },
+            { name: 'createdAt', type: 'Long', isPrimary: false, nullable: false },
+          ],
+        },
+      ],
+      workflows: [
+        { trigger: 'Tap Import Video (SAF)', action: 'Open SAF document picker with persistable read permission.', targetScreen: 'Home', usesPlugin: 'saf' },
+        { trigger: 'Tap Save Copy via SAF', action: 'Write output video safely without overwriting original.', targetScreen: 'Export', usesPlugin: 'saf' },
+      ],
+    };
+  }
+
+  if (kind === 'image') {
+    return {
+      category: 'image-editor',
+      name: 'Image Editor Studio',
+      summary: 'Section-wise Android Image Editor with SAF photo picker, crop/resize/rotate controls, filter presets, text overlay queue, and safe save.',
+      primaryColor: '#1D4ED8',
+      secondaryColor: '#334155',
+      navigationType: 'bottom_nav',
+      plugins: ['room', 'camerax'],
+      storageStrategy: 'SAF OpenDocument for image import and CreateDocument for PNG/JPEG export without overwriting original photos.',
+      deviceCompatibility: 'Android 7.0+ (minSdk 24, targetSdk 35). Use BitmapFactory inSampleSize decoding to avoid OOM on low-RAM phones.',
+      toolsIncluded: ['Image Picker (SAF)', 'Camera Capture', 'Crop / Resize / Rotate', 'Filters', 'Text Overlay', 'Safe Export Copy', 'Day/Night Theme'],
+      sampleItems: ['Portrait Edit · JPG', 'Thumbnail Crop · PNG', 'Resized Export · 1080w'],
+      features: ['Organized sections: Home, Tools, Filters, Text, Export, Settings', 'SAF photo picker & safe export', 'CameraX permission integration', 'Room edit history'],
+      permissionNotes: [
+        { permission: 'android.permission.CAMERA', reason: 'Optional camera capture when adding new photos directly.', minApi: 24 },
+      ],
+      dependenciesRationale: [
+        { library: 'androidx.camera:camera-core:1.3.4', purpose: 'Optional photo capture inside the app.' },
+        { library: 'androidx.room:room-runtime:2.6.1', purpose: 'Saves edit history and export logs offline.' },
+        { library: 'junit:junit:4.13.2', purpose: 'Automated Gradle unit testing.' },
+      ],
+      knownLimitations: [
+        'Interactive gesture crop view, live OpenGL/ColorMatrix filter previews, and canvas text drawing require adding a dedicated Android image-processing view (e.g., uCrop or custom Canvas) and device verification.',
+      ],
+      architectureNotes: ['Includes SafStorageManager.kt, PermissionHelper.kt, and AppVerificationTest.kt.'],
+      screens: [
+        {
+          name: 'Home', layoutName: 'activity_main', description: 'Image library and quick entry.',
+          components: [
+            { type: 'toolbar', viewId: 'topAppBar', label: 'Image Editor Studio', widthMode: 'match_parent', actionType: 'none' },
+            { type: 'button', viewId: 'btnPickImage', label: 'Pick Image (SAF)', widthMode: 'match_parent', actionType: 'open_plugin', actionTarget: 'saf_open_file' },
+            { type: 'card', viewId: 'cardTransform', label: 'Crop / Resize / Rotate', hint: 'Dimensions, ratio & orientation', widthMode: 'match_parent', actionType: 'navigate', actionTarget: 'activity_transform' },
+            { type: 'card', viewId: 'cardFilters', label: 'Filters & Adjustments', hint: 'Brightness, contrast & presets', widthMode: 'match_parent', actionType: 'navigate', actionTarget: 'activity_filters' },
+            { type: 'card', viewId: 'cardExport', label: 'Save & Export', hint: 'Format, quality & SAF destination', widthMode: 'match_parent', actionType: 'navigate', actionTarget: 'activity_export' },
+            { type: 'card', viewId: 'cardSettings', label: 'Settings', hint: 'Theme & permissions', widthMode: 'match_parent', actionType: 'navigate', actionTarget: 'activity_settings' },
+            { type: 'list', viewId: 'recentImagesList', label: 'Recent edits', widthMode: 'match_parent', actionType: 'none' },
+          ],
+        },
+        {
+          name: 'Transform', layoutName: 'activity_transform', description: 'Crop, resize and rotate controls.',
+          components: [
+            { type: 'toolbar', viewId: 'transformToolbar', label: 'Crop & Resize', widthMode: 'match_parent', actionType: 'none' },
+            { type: 'image', viewId: 'previewImage', label: 'Selected image preview', widthMode: 'match_parent', actionType: 'none' },
+            { type: 'chip_group', viewId: 'ratioChips', label: 'Free | 1:1 | 4:5 | 16:9 | Rotate 90', widthMode: 'match_parent', actionType: 'filter' },
+            { type: 'input', viewId: 'inputTargetWidth', label: 'Target Width (px)', hint: '1080', widthMode: 'match_parent', actionType: 'none' },
+            { type: 'button', viewId: 'btnApplyTransform', label: 'Save Transform Step', widthMode: 'match_parent', actionType: 'add_record' },
+          ],
+        },
+        {
+          name: 'Filters', layoutName: 'activity_filters', description: 'Filter presets and text overlay settings.',
+          components: [
+            { type: 'toolbar', viewId: 'filtersToolbar', label: 'Filters & Text', widthMode: 'match_parent', actionType: 'none' },
+            { type: 'chip_group', viewId: 'filterPresetChips', label: 'Original | Warm | Cool | Mono | Vivid', widthMode: 'match_parent', actionType: 'filter' },
+            { type: 'input', viewId: 'inputTextOverlay', label: 'Caption / Watermark Text', hint: 'Add text overlay', widthMode: 'match_parent', actionType: 'none' },
+            { type: 'button', viewId: 'btnSaveFilter', label: 'Save Filter / Text Step', widthMode: 'match_parent', actionType: 'add_record' },
+          ],
+        },
+        {
+          name: 'Export', layoutName: 'activity_export', description: 'Export image copy safely via SAF.',
+          components: [
+            { type: 'toolbar', viewId: 'exportToolbar', label: 'Export Image', widthMode: 'match_parent', actionType: 'none' },
+            { type: 'chip_group', viewId: 'formatChips', label: 'JPEG | PNG | WEBP', widthMode: 'match_parent', actionType: 'filter' },
+            { type: 'button', viewId: 'btnExportImage', label: 'Save Image Copy (SAF)', widthMode: 'match_parent', actionType: 'open_plugin', actionTarget: 'saf_create_file' },
+            { type: 'button', viewId: 'btnShareImage', label: 'Share Summary', widthMode: 'match_parent', actionType: 'share' },
+          ],
+        },
+        {
+          name: 'Settings', layoutName: 'activity_settings', description: 'Theme & app settings.',
+          components: [
+            { type: 'toolbar', viewId: 'settingsToolbar', label: 'Settings', widthMode: 'match_parent', actionType: 'none' },
+            { type: 'switch', viewId: 'switchDarkMode', label: 'Night Mode / Dark Theme', widthMode: 'match_parent', actionType: 'toggle_theme' },
+          ],
+        },
+      ],
+      tables: [
+        {
+          name: 'ImageEditRecord',
+          tableName: 'image_edits',
+          columns: [
+            { name: 'id', type: 'Long', isPrimary: true, nullable: false },
+            { name: 'title', type: 'String', isPrimary: false, nullable: false },
+            { name: 'operation', type: 'String', isPrimary: false, nullable: false },
+            { name: 'createdAt', type: 'Long', isPrimary: false, nullable: false },
+          ],
+        },
+      ],
+      workflows: [
+        { trigger: 'Tap Pick Image (SAF)', action: 'Open SAF document picker for images.', targetScreen: 'Home', usesPlugin: 'saf' },
+        { trigger: 'Tap Save Image Copy (SAF)', action: 'Create new output file keeping original safe.', targetScreen: 'Export', usesPlugin: 'saf' },
+      ],
+    };
+  }
+
+  if (kind === 'pdf') {
+    return {
+      category: 'pdf-editor',
+      name: 'PDF Toolkit Pro',
+      summary: 'Section-wise Android PDF Toolkit with SAF import, page navigation & search queue, merge/split/annotation options, and safe export.',
+      primaryColor: '#0F766E',
+      secondaryColor: '#334155',
+      navigationType: 'bottom_nav',
+      plugins: ['room'],
+      storageStrategy: 'Pure Android SAF (OpenDocument, OpenMultipleDocuments, CreateDocument) — zero broad storage permissions required on Android 7–15.',
+      deviceCompatibility: 'Android 7.0+ (minSdk 24, targetSdk 35). Native android.graphics.pdf.PdfRenderer renders pages safely with low memory overhead.',
+      toolsIncluded: ['PDF Picker (SAF)', 'Multi-PDF Import', 'Page Navigation & Zoom', 'Merge / Split Queue', 'Annotation Notes', 'SAF Export Copy', 'Day/Night Theme'],
+      sampleItems: ['Invoice Bundle · PDF', 'Scanned Contract · 4 pages', 'Study Notes · A4'],
+      features: ['Sections: Home, Import, Pages, Tools, Export, Settings', 'Zero broad storage perms via SAF', 'Room job & annotation history', 'Day/Night theme'],
+      permissionNotes: [],
+      dependenciesRationale: [
+        { library: 'androidx.room:room-runtime:2.6.1', purpose: 'Stores recent PDF documents, annotations, and job history offline.' },
+        { library: 'com.google.android.material:material:1.12.0', purpose: 'Material 3 Day/Night UI components.' },
+        { library: 'junit:junit:4.13.2', purpose: 'Gradle unit testing.' },
+      ],
+      knownLimitations: [
+        'Full PDF text extraction, embedded search indexing, ink annotations, and multi-PDF binary merging require adding PdfBox-Android or iText/MuPDF and verifying on an Android device.',
+      ],
+      architectureNotes: ['Includes SafStorageManager.kt, PermissionHelper.kt, and AppVerificationTest.kt.'],
+      screens: [
+        {
+          name: 'Home', layoutName: 'activity_main', description: 'Main PDF workspace.',
+          components: [
+            { type: 'toolbar', viewId: 'topAppBar', label: 'PDF Toolkit Pro', widthMode: 'match_parent', actionType: 'none' },
+            { type: 'button', viewId: 'btnOpenPdf', label: 'Import PDF File (SAF)', widthMode: 'match_parent', actionType: 'open_plugin', actionTarget: 'saf_open_file' },
+            { type: 'card', viewId: 'cardPages', label: 'Pages & Search', hint: 'Navigate pages, zoom & text notes', widthMode: 'match_parent', actionType: 'navigate', actionTarget: 'activity_pages' },
+            { type: 'card', viewId: 'cardTools', label: 'Merge / Split / Annotate', hint: 'Page ranges & PDF batch tasks', widthMode: 'match_parent', actionType: 'navigate', actionTarget: 'activity_tools' },
+            { type: 'card', viewId: 'cardExport', label: 'Export & Share', hint: 'Save copy via SAF without overwriting source', widthMode: 'match_parent', actionType: 'navigate', actionTarget: 'activity_export' },
+            { type: 'card', viewId: 'cardSettings', label: 'Settings', hint: 'Theme & SAF info', widthMode: 'match_parent', actionType: 'navigate', actionTarget: 'activity_settings' },
+            { type: 'list', viewId: 'recentPdfList', label: 'Recent PDF files', widthMode: 'match_parent', actionType: 'none' },
+          ],
+        },
+        {
+          name: 'Pages', layoutName: 'activity_pages', description: 'Page viewer & search.',
+          components: [
+            { type: 'toolbar', viewId: 'pagesToolbar', label: 'Pages & Zoom', widthMode: 'match_parent', actionType: 'none' },
+            { type: 'input', viewId: 'searchPdfInput', label: 'Search notes or page #', hint: 'Enter keyword or page', widthMode: 'match_parent', actionType: 'search' },
+            { type: 'image', viewId: 'pdfPreviewSurface', label: 'PDF Page Render Area', widthMode: 'match_parent', actionType: 'none' },
+            { type: 'list', viewId: 'pdfNotesList', label: 'Saved page notes', widthMode: 'match_parent', actionType: 'none' },
+          ],
+        },
+        {
+          name: 'Tools', layoutName: 'activity_tools', description: 'PDF merge, split & annotations.',
+          components: [
+            { type: 'toolbar', viewId: 'toolsToolbar', label: 'PDF Tools', widthMode: 'match_parent', actionType: 'none' },
+            { type: 'chip_group', viewId: 'pdfToolChips', label: 'Merge | Split | Rotate | Annotate | Compress', widthMode: 'match_parent', actionType: 'filter' },
+            { type: 'input', viewId: 'inputPageRange', label: 'Page Range', hint: 'e.g. 1-3, 5', widthMode: 'match_parent', actionType: 'none' },
+            { type: 'button', viewId: 'btnSavePdfJob', label: 'Queue PDF Task', widthMode: 'match_parent', actionType: 'add_record' },
+            { type: 'list', viewId: 'pdfJobsList', label: 'Queued tasks', widthMode: 'match_parent', actionType: 'none' },
+          ],
+        },
+        {
+          name: 'Export', layoutName: 'activity_export', description: 'Save PDF safely via SAF.',
+          components: [
+            { type: 'toolbar', viewId: 'exportToolbar', label: 'Export PDF', widthMode: 'match_parent', actionType: 'none' },
+            { type: 'button', viewId: 'btnExportPdf', label: 'Save PDF Copy (SAF)', widthMode: 'match_parent', actionType: 'open_plugin', actionTarget: 'saf_create_file' },
+            { type: 'button', viewId: 'btnSharePdf', label: 'Share Summary', widthMode: 'match_parent', actionType: 'share' },
+          ],
+        },
+        {
+          name: 'Settings', layoutName: 'activity_settings', description: 'Day/Night theme and storage policy.',
+          components: [
+            { type: 'toolbar', viewId: 'settingsToolbar', label: 'Settings', widthMode: 'match_parent', actionType: 'none' },
+            { type: 'switch', viewId: 'switchDarkMode', label: 'Night Mode / Dark Theme', widthMode: 'match_parent', actionType: 'toggle_theme' },
+          ],
+        },
+      ],
+      tables: [
+        {
+          name: 'PdfJobRecord',
+          tableName: 'pdf_jobs',
+          columns: [
+            { name: 'id', type: 'Long', isPrimary: true, nullable: false },
+            { name: 'title', type: 'String', isPrimary: false, nullable: false },
+            { name: 'pageRange', type: 'String', isPrimary: false, nullable: false },
+            { name: 'createdAt', type: 'Long', isPrimary: false, nullable: false },
+          ],
+        },
+      ],
+      workflows: [
+        { trigger: 'Tap Import PDF File (SAF)', action: 'Launch SAF document picker for PDFs.', targetScreen: 'Home', usesPlugin: 'saf' },
+        { trigger: 'Tap Save PDF Copy (SAF)', action: 'Export copy safely via SAF CreateDocument.', targetScreen: 'Export', usesPlugin: 'saf' },
+      ],
+    };
+  }
+
+  if (kind === 'file-manager') {
+    return {
+      category: 'file-manager',
+      name: 'Smart File Manager',
+      summary: 'Section-wise Android File Manager using SAF tree access for Internal Storage & SD Card browsing, recent files, search, copy/move/rename/delete metadata, and sharing.',
+      primaryColor: '#0D9488',
+      secondaryColor: '#1E293B',
+      navigationType: 'bottom_nav',
+      plugins: ['room'],
+      storageStrategy: 'Pure Android SAF OpenDocumentTree with takePersistableUriPermission for Internal Storage & SD Card folders across Android 7–15.',
+      deviceCompatibility: 'Android 7.0+ (minSdk 24, targetSdk 35).',
+      toolsIncluded: ['SAF Folder Browser', 'Internal & SD Card Tree Access', 'Search & Filter', 'Copy / Move / Rename Actions', 'Share File Intent', 'Recent Files History', 'Day/Night Theme'],
+      sampleItems: ['Downloads Folder', 'Documents Folder', 'Music Folder', 'SD Card Backup'],
+      features: ['Sections: Home, Browse, Recent, Actions, Settings', 'Zero MANAGE_EXTERNAL_STORAGE required', 'Persistent folder access across app restarts'],
+      permissionNotes: [],
+      dependenciesRationale: [
+        { library: 'androidx.room:room-runtime:2.6.1', purpose: 'Remembers bookmarked folders and recent file logs.' },
+        { library: 'junit:junit:4.13.2', purpose: 'Automated Gradle unit testing.' },
+      ],
+      knownLimitations: [
+        'Low-level system root paths (/data, /system) are intentionally inaccessible under Android Scoped Storage.',
+        'Bulk move/delete inside deep SAF trees requires adding androidx.documentfile:documentfile and verifying on physical SD cards.',
+      ],
+      architectureNotes: ['Includes SafStorageManager.kt, PermissionHelper.kt, and AppVerificationTest.kt.'],
+      screens: [
+        {
+          name: 'Home', layoutName: 'activity_main', description: 'Storage overview and bookmarked SAF folders.',
+          components: [
+            { type: 'toolbar', viewId: 'topAppBar', label: 'Smart File Manager', widthMode: 'match_parent', actionType: 'none' },
+            { type: 'button', viewId: 'btnAddFolder', label: 'Grant Folder Access (Internal / SD)', widthMode: 'match_parent', actionType: 'open_plugin', actionTarget: 'saf_open_tree' },
+            { type: 'button', viewId: 'btnOpenFile', label: 'Open Any File (SAF)', widthMode: 'match_parent', actionType: 'open_plugin', actionTarget: 'saf_open_file' },
+            { type: 'card', viewId: 'cardActions', label: 'File Actions', hint: 'Copy, move, rename & organize queue', widthMode: 'match_parent', actionType: 'navigate', actionTarget: 'activity_actions' },
+            { type: 'card', viewId: 'cardSettings', label: 'Settings', hint: 'Theme & permissions', widthMode: 'match_parent', actionType: 'navigate', actionTarget: 'activity_settings' },
+            { type: 'input', viewId: 'searchFilesInput', label: 'Search bookmarked items', hint: 'Type file or folder name', widthMode: 'match_parent', actionType: 'search' },
+            { type: 'list', viewId: 'bookmarkedFoldersList', label: 'Recent files & folders', widthMode: 'match_parent', actionType: 'none' },
+          ],
+        },
+        {
+          name: 'Actions', layoutName: 'activity_actions', description: 'Copy, move, rename, delete & share.',
+          components: [
+            { type: 'toolbar', viewId: 'actionsToolbar', label: 'File Actions', widthMode: 'match_parent', actionType: 'none' },
+            { type: 'chip_group', viewId: 'opChips', label: 'Copy | Move | Rename | Delete', widthMode: 'match_parent', actionType: 'filter' },
+            { type: 'button', viewId: 'btnCreateCopy', label: 'Save Copy via SAF', widthMode: 'match_parent', actionType: 'open_plugin', actionTarget: 'saf_create_file' },
+            { type: 'button', viewId: 'btnShareSummary', label: 'Share File Info', widthMode: 'match_parent', actionType: 'share' },
+          ],
+        },
+        {
+          name: 'Settings', layoutName: 'activity_settings', description: 'Theme & storage info.',
+          components: [
+            { type: 'toolbar', viewId: 'settingsToolbar', label: 'Settings', widthMode: 'match_parent', actionType: 'none' },
+            { type: 'switch', viewId: 'switchDarkMode', label: 'Night Mode / Dark Theme', widthMode: 'match_parent', actionType: 'toggle_theme' },
+          ],
+        },
+      ],
+      tables: [
+        {
+          name: 'FileBookmark',
+          tableName: 'file_bookmarks',
+          columns: [
+            { name: 'id', type: 'Long', isPrimary: true, nullable: false },
+            { name: 'title', type: 'String', isPrimary: false, nullable: false },
+            { name: 'uri', type: 'String', isPrimary: false, nullable: false },
+            { name: 'createdAt', type: 'Long', isPrimary: false, nullable: false },
+          ],
+        },
+      ],
+      workflows: [
+        { trigger: 'Tap Grant Folder Access', action: 'Persist SAF tree URI across restarts.', targetScreen: 'Home', usesPlugin: 'saf' },
+      ],
+    };
+  }
+
+  return {
+    category: 'code-editor',
+    name: 'Pocket Code Editor',
+    summary: 'Section-wise Android Code Editor with SAF file open/save, project file list, editor workspace, console log view, and Day/Night theme.',
+    primaryColor: '#4338CA',
+    secondaryColor: '#0F172A',
+    navigationType: 'bottom_nav',
+    plugins: ['room'],
+    storageStrategy: 'SAF OpenDocument / OpenDocumentTree / CreateDocument to edit and save source files directly on Internal Storage & SD Card.',
+    deviceCompatibility: 'Android 7.0+ (minSdk 24, targetSdk 35).',
+    toolsIncluded: ['SAF Code File Picker', 'File Manager History', 'Editor Workspace', 'Console View', 'Safe Save Copy', 'Day/Night Theme'],
+    sampleItems: ['MainActivity.kt', 'index.html', 'script.js', 'notes.json'],
+    features: ['Sections: Home, Files, Editor, Console, Settings', 'SAF safe file open/save', 'Room recent files database'],
+    permissionNotes: [],
+    dependenciesRationale: [
+      { library: 'androidx.room:room-runtime:2.6.1', purpose: 'Persists recent files and console snippets.' },
+      { library: 'junit:junit:4.13.2', purpose: 'Automated Gradle unit testing.' },
+    ],
+    knownLimitations: [
+      'Full syntax highlighting (e.g., Sora Editor / Tree-sitter) and on-device compiler/runtime execution are NOT bundled in this starter project.',
+    ],
+    architectureNotes: ['Includes SafStorageManager.kt, PermissionHelper.kt, and AppVerificationTest.kt.'],
+    screens: [
+      {
+        name: 'Home', layoutName: 'activity_main', description: 'Recent projects & quick file open.',
+        components: [
+          { type: 'toolbar', viewId: 'topAppBar', label: 'Pocket Code Editor', widthMode: 'match_parent', actionType: 'none' },
+          { type: 'button', viewId: 'btnOpenSource', label: 'Open Source File (SAF)', widthMode: 'match_parent', actionType: 'open_plugin', actionTarget: 'saf_open_file' },
+          { type: 'card', viewId: 'cardEditor', label: 'Editor', hint: 'Edit code & save copy', widthMode: 'match_parent', actionType: 'navigate', actionTarget: 'activity_editor' },
+          { type: 'card', viewId: 'cardConsole', label: 'Console & Output', hint: 'Logs and validation output', widthMode: 'match_parent', actionType: 'navigate', actionTarget: 'activity_console' },
+          { type: 'card', viewId: 'cardSettings', label: 'Settings', hint: 'Theme & font preferences', widthMode: 'match_parent', actionType: 'navigate', actionTarget: 'activity_settings' },
+          { type: 'list', viewId: 'recentCodeFiles', label: 'Recent files', widthMode: 'match_parent', actionType: 'none' },
+        ],
+      },
+      {
+        name: 'Editor', layoutName: 'activity_editor', description: 'Source editing area.',
+        components: [
+          { type: 'toolbar', viewId: 'editorToolbar', label: 'Code Editor', widthMode: 'match_parent', actionType: 'none' },
+          { type: 'input', viewId: 'codeInputArea', label: 'Code buffer', hint: 'Paste or edit source code', widthMode: 'match_parent', actionType: 'none' },
+          { type: 'button', viewId: 'btnSaveSource', label: 'Save File Copy (SAF)', widthMode: 'match_parent', actionType: 'open_plugin', actionTarget: 'saf_create_file' },
+          { type: 'button', viewId: 'btnShareCode', label: 'Share Snippet', widthMode: 'match_parent', actionType: 'share' },
+        ],
+      },
+      {
+        name: 'Console', layoutName: 'activity_console', description: 'Build & error log notes.',
+        components: [
+          { type: 'toolbar', viewId: 'consoleToolbar', label: 'Console', widthMode: 'match_parent', actionType: 'none' },
+          { type: 'button', viewId: 'btnAddLog', label: 'Add Diagnostic Note', widthMode: 'match_parent', actionType: 'add_record' },
+          { type: 'list', viewId: 'consoleLogsList', label: 'Console entries', widthMode: 'match_parent', actionType: 'none' },
+        ],
+      },
+      {
+        name: 'Settings', layoutName: 'activity_settings', description: 'Theme settings.',
+        components: [
+          { type: 'toolbar', viewId: 'settingsToolbar', label: 'Settings', widthMode: 'match_parent', actionType: 'none' },
+          { type: 'switch', viewId: 'switchDarkMode', label: 'Night Mode / Dark Theme', widthMode: 'match_parent', actionType: 'toggle_theme' },
+        ],
+      },
+    ],
+    tables: [
+      {
+        name: 'CodeFileRecord',
+        tableName: 'code_files',
+        columns: [
+          { name: 'id', type: 'Long', isPrimary: true, nullable: false },
+          { name: 'title', type: 'String', isPrimary: false, nullable: false },
+          { name: 'language', type: 'String', isPrimary: false, nullable: false },
+          { name: 'createdAt', type: 'Long', isPrimary: false, nullable: false },
+        ],
+      },
+    ],
+    workflows: [
+      { trigger: 'Tap Open Source File (SAF)', action: 'Open local source file safely.', targetScreen: 'Home', usesPlugin: 'saf' },
+    ],
+  };
+}
+
+function detectDomainBlueprint(command: string): DomainBlueprint | null {
+  const lower = command.toLowerCase();
+
+  if (/(mp3|audio|wav|song|voice|ringtone).*(cut|cutter|trim|join|joiner|joinner|merge|edit|editor|mixer)|((cut|cutter|trim|join|joiner|joinner|edit|editor).*(mp3|audio|wav|song|voice))/.test(lower)) {
+    return buildAudioEditorBlueprint(false);
+  }
+  if (/music|audio player|mp3 player|podcast/.test(lower)) {
+    return buildAudioEditorBlueprint(true);
+  }
+  if (/video.*(edit|editor|cut|trim|merge|maker)|reel maker/.test(lower)) {
+    return buildGenericDomainBlueprint('video');
+  }
+  if (/(image|photo|pic).*(edit|editor|crop|resize|filter)/.test(lower)) {
+    return buildGenericDomainBlueprint('image');
+  }
+  if (/pdf|merge.*pdf|split.*pdf|document.*tool/.test(lower)) {
+    return buildGenericDomainBlueprint('pdf');
+  }
+  if (/file manager|file explorer|folder browser|storage manager/.test(lower)) {
+    return buildGenericDomainBlueprint('file-manager');
+  }
+  if (/code editor|ide|syntax highlight|text editor.*code/.test(lower)) {
+    return buildGenericDomainBlueprint('code-editor');
+  }
+  return null;
 }
 
 function inferAppIdentity(command: string, features: string[]): {
@@ -136,6 +857,7 @@ function inferAppIdentity(command: string, features: string[]): {
   entityName: string;
   tableName: string;
   plugins: PluginId[];
+  category: string;
 } {
   const lower = command.toLowerCase();
   const plugins = new Set<PluginId>(['room']);
@@ -148,81 +870,24 @@ function inferAppIdentity(command: string, features: string[]): {
   if (/lock|pin|fingerprint|biometric|password|secure/.test(lower)) plugins.add('biometrics');
   if (/step|sensor|compass|gyro|accel/.test(lower)) plugins.add('sensors');
 
-  if (/pdf|merge|split|crop|page size|jpg|png/.test(lower)) {
-    return {
-      name: 'PDF Toolkit Pro',
-      primaryColor: '#0F766E',
-      secondaryColor: '#334155',
-      entityName: 'PdfJobRecord',
-      tableName: 'pdf_jobs',
-      plugins: Array.from(plugins),
-    };
-  }
   if (/attendance|present|absent|student|class|roll/.test(lower)) {
-    return {
-      name: 'Attendance Register',
-      primaryColor: '#0D9488',
-      secondaryColor: '#1E293B',
-      entityName: 'AttendanceEntry',
-      tableName: 'attendance_entries',
-      plugins: Array.from(plugins),
-    };
+    return { name: 'Attendance Register', primaryColor: '#0D9488', secondaryColor: '#1E293B', entityName: 'AttendanceEntry', tableName: 'attendance_entries', plugins: Array.from(plugins), category: 'productivity' };
   }
   if (/expense|income|budget|hisab|khata|money|wallet|billing|invoice/.test(lower)) {
-    return {
-      name: 'Smart Expense Tracker',
-      primaryColor: '#047857',
-      secondaryColor: '#334155',
-      entityName: 'TransactionRecord',
-      tableName: 'transactions',
-      plugins: Array.from(plugins),
-    };
+    return { name: 'Smart Expense Tracker', primaryColor: '#047857', secondaryColor: '#334155', entityName: 'TransactionRecord', tableName: 'transactions', plugins: Array.from(plugins), category: 'finance' };
   }
   if (/note|todo|task|diary|journal|checklist/.test(lower)) {
-    return {
-      name: 'Offline Notes Studio',
-      primaryColor: '#1D4ED8',
-      secondaryColor: '#334155',
-      entityName: 'NoteEntry',
-      tableName: 'notes',
-      plugins: Array.from(plugins),
-    };
+    return { name: 'Offline Notes Studio', primaryColor: '#1D4ED8', secondaryColor: '#334155', entityName: 'NoteEntry', tableName: 'notes', plugins: Array.from(plugins), category: 'productivity' };
   }
   if (/qr|barcode|scanner/.test(lower)) {
     plugins.add('camerax');
-    return {
-      name: 'QR Scanner Toolkit',
-      primaryColor: '#0E7490',
-      secondaryColor: '#1E293B',
-      entityName: 'ScanHistory',
-      tableName: 'scan_history',
-      plugins: Array.from(plugins),
-    };
-  }
-  if (/music|audio|player|mp3|podcast/.test(lower)) {
-    plugins.add('media3');
-    return {
-      name: 'Offline Media Player',
-      primaryColor: '#4F46E5',
-      secondaryColor: '#1E293B',
-      entityName: 'MediaTrack',
-      tableName: 'media_tracks',
-      plugins: Array.from(plugins),
-    };
+    return { name: 'QR Scanner Toolkit', primaryColor: '#0E7490', secondaryColor: '#1E293B', entityName: 'ScanHistory', tableName: 'scan_history', plugins: Array.from(plugins), category: 'utility' };
   }
   if (/habit|fitness|workout|health|water/.test(lower)) {
     plugins.add('notifications');
-    return {
-      name: 'Daily Habit Tracker',
-      primaryColor: '#0D9488',
-      secondaryColor: '#334155',
-      entityName: 'HabitLog',
-      tableName: 'habit_logs',
-      plugins: Array.from(plugins),
-    };
+    return { name: 'Daily Habit Tracker', primaryColor: '#0D9488', secondaryColor: '#334155', entityName: 'HabitLog', tableName: 'habit_logs', plugins: Array.from(plugins), category: 'health' };
   }
 
-  // Derive concise title from first meaningful words of prompt
   const cleaned = command
     .replace(/^(ek|make|create|build|banao|banaao|i want|please)\s+/i, '')
     .replace(/\b(app|apk|android|offline|simple|standalone|banao|banaao|jisme|ho|karo|with)\b/gi, ' ')
@@ -232,14 +897,14 @@ function inferAppIdentity(command: string, features: string[]): {
 
   const derived = titleCase(cleaned) || titleCase(features[0] || 'Custom Android App');
   const appName = derived.length > 28 ? `${derived.slice(0, 26).trim()}` : derived;
-  const entityName = `${toPascalCase(appName, 'App')}Record`;
   return {
     name: appName || 'Custom Android App',
     primaryColor: '#0D9488',
     secondaryColor: '#334155',
-    entityName,
+    entityName: `${toPascalCase(appName, 'App')}Record`,
     tableName: `${toSnakeCase(appName, 'app')}_records`,
     plugins: Array.from(plugins),
+    category: 'custom-utility',
   };
 }
 
@@ -249,214 +914,180 @@ export function buildLocalAgentResponse(
   language: CodeLanguage,
   activeProject: AndroidProject | null
 ): AgentApiPayload {
-  const features = extractRequestedFeatures(command);
-  const identity = inferAppIdentity(command, features);
+  const userFeatures = extractRequestedFeatures(command);
+  const blueprint = mode === 'create' ? detectDomainBlueprint(command) : null;
 
+  if (blueprint && mode === 'create') {
+    const packageName = `com.nicefactory.${toSafeSlug(blueprint.name)}`;
+    const mergedFeatures = Array.from(new Set([...blueprint.features, ...userFeatures])).slice(0, 20);
+    return {
+      source: 'local',
+      actionTaken: `Analyzed domain requirements and generated ${blueprint.name} (${language === 'kotlin' ? 'Kotlin' : 'Java'}) with ${blueprint.screens.length} organized sections.`,
+      agentSteps: [
+        `Auto-identified domain: ${blueprint.category} (${blueprint.screens.length} section-wise screens).`,
+        `Configured SAF Internal/SD storage strategy & version-scoped Android permissions.`,
+        `Wired real Material 3 navigation, Room SQLite (${blueprint.tables.length} table), and helper classes.`,
+        `Enabled ${blueprint.plugins.length} native plugin(s): ${blueprint.plugins.join(', ')}.`,
+        `Added JUnit verification test & honest known limitations report.`,
+      ],
+      spec: {
+        name: blueprint.name,
+        packageName,
+        summary: blueprint.summary,
+        minSdk: 24,
+        targetSdk: 35,
+        primaryColor: blueprint.primaryColor,
+        secondaryColor: blueprint.secondaryColor,
+        navigationType: blueprint.navigationType,
+        domainCategory: blueprint.category,
+        storageStrategy: blueprint.storageStrategy,
+        deviceCompatibility: blueprint.deviceCompatibility,
+        permissionNotes: blueprint.permissionNotes,
+        dependenciesRationale: blueprint.dependenciesRationale,
+        knownLimitations: blueprint.knownLimitations,
+        toolsIncluded: blueprint.toolsIncluded,
+        sampleItems: blueprint.sampleItems,
+        features: mergedFeatures,
+        architectureNotes: blueprint.architectureNotes,
+        plugins: blueprint.plugins,
+        screens: blueprint.screens,
+        tables: blueprint.tables,
+        workflows: blueprint.workflows,
+      },
+    };
+  }
+
+  const identity = inferAppIdentity(command, userFeatures);
   const isModify = mode === 'modify' && activeProject !== null;
   const appName = isModify ? activeProject.name : identity.name;
-  const packageName = isModify
-    ? activeProject.packageName
-    : `com.nicefactory.${toSafeSlug(appName)}`;
+  const packageName = isModify ? activeProject.packageName : `com.nicefactory.${toSafeSlug(appName)}`;
   const primaryColor = isModify ? activeProject.primaryColor : identity.primaryColor;
-  const secondaryColor = isModify
-    ? activeProject.secondaryColor || identity.secondaryColor
-    : identity.secondaryColor;
+  const secondaryColor = isModify ? activeProject.secondaryColor || identity.secondaryColor : identity.secondaryColor;
 
   const mergedTools = Array.from(
-    new Set([
-      ...(isModify ? activeProject.toolsIncluded || [] : []),
-      ...features.map((f) => f.slice(0, 60)),
-    ])
+    new Set([...(isModify ? activeProject.toolsIncluded || [] : []), ...userFeatures.map((f) => f.slice(0, 60))])
   ).slice(0, 16);
 
   const mergedFeatures = Array.from(
-    new Set([...(isModify ? activeProject.features || [] : []), ...features])
-  ).slice(0, 18);
+    new Set([...(isModify ? activeProject.features || [] : []), ...userFeatures])
+  ).slice(0, 20);
 
-  const plugins = Array.from(
-    new Set<PluginId>([
-      ...(isModify ? activeProject.plugins : []),
-      ...identity.plugins,
-    ])
-  );
+  const plugins = Array.from(new Set<PluginId>([...(isModify ? activeProject.plugins : []), ...identity.plugins]));
 
-  // Build home screen + up to 3 focused tool screens for multi-feature apps
-  const toolScreens = mergedTools.slice(0, 3).map((toolLabel, idx) => {
+  const toolScreens: ScreenDraft[] = mergedTools.slice(0, 3).map((toolLabel, idx) => {
     const cleanTitle = titleCase(toolLabel.replace(/\(.*?\)/g, '').trim()) || `Tool ${idx + 1}`;
-    const shortTitle = cleanTitle.slice(0, 26);
+    const shortTitle = cleanTitle.slice(0, 24);
     const layoutName = `activity_${toSnakeCase(shortTitle, `tool_${idx + 1}`)}`;
     return {
       name: shortTitle,
       layoutName,
-      description: `Dedicated workspace for: ${toolLabel}`,
+      description: `Dedicated section for: ${toolLabel}`,
       components: [
-        {
-          type: 'toolbar' as ComponentType,
-          viewId: `topBarTool${idx + 1}`,
-          label: shortTitle,
-          widthMode: 'match_parent' as const,
-          actionType: 'none' as ComponentAction,
-        },
-        {
-          type: 'card' as ComponentType,
-          viewId: `toolSummaryCard${idx + 1}`,
-          label: toolLabel,
-          widthMode: 'match_parent' as const,
-          actionType: 'none' as ComponentAction,
-        },
-        {
-          type: 'input' as ComponentType,
-          viewId: `toolInput${idx + 1}`,
-          label: 'Input options / range / query',
-          hint: 'Enter parameters or file range',
-          widthMode: 'match_parent' as const,
-          actionType: 'none' as ComponentAction,
-        },
-        {
-          type: 'chip_group' as ComponentType,
-          viewId: `toolOptions${idx + 1}`,
-          label: 'Quick Mode · Single File · Batch Mode',
-          widthMode: 'match_parent' as const,
-          actionType: 'filter' as ComponentAction,
-        },
-        {
-          type: 'button' as ComponentType,
-          viewId: `btnRunTool${idx + 1}`,
-          label: `Run ${shortTitle}`,
-          widthMode: 'match_parent' as const,
-          actionType: 'add_record' as ComponentAction,
-        },
-        {
-          type: 'list' as ComponentType,
-          viewId: `listToolHistory${idx + 1}`,
-          label: 'Recent outputs',
-          widthMode: 'match_parent' as const,
-          actionType: 'none' as ComponentAction,
-        },
+        { type: 'toolbar', viewId: `topBarTool${idx + 1}`, label: shortTitle, widthMode: 'match_parent', actionType: 'none' },
+        { type: 'card', viewId: `toolSummaryCard${idx + 1}`, label: toolLabel, hint: 'Configured for offline Material 3 execution', widthMode: 'match_parent', actionType: 'none' },
+        { type: 'input', viewId: `toolInput${idx + 1}`, label: 'Input / notes / parameters', hint: 'Enter details', widthMode: 'match_parent', actionType: 'none' },
+        { type: 'button', viewId: `btnRunTool${idx + 1}`, label: `Save ${shortTitle} Entry`, widthMode: 'match_parent', actionType: 'add_record' },
+        { type: 'list', viewId: `listToolHistory${idx + 1}`, label: 'Saved items', widthMode: 'match_parent', actionType: 'none' },
       ],
     };
   });
 
-  const mainScreen = {
-    name: `${appName} Home`,
-    layoutName: 'activity_main',
-    description: `Main Material 3 dashboard with all ${mergedTools.length} requested tools.`,
+  const settingsScreen: ScreenDraft = {
+    name: 'Settings',
+    layoutName: 'activity_settings',
+    description: 'Day/Night theme toggle and app info.',
     components: [
-      {
-        type: 'toolbar' as ComponentType,
-        viewId: 'topAppBar',
-        label: appName,
-        widthMode: 'match_parent' as const,
-        actionType: 'none' as ComponentAction,
-      },
-      {
-        type: 'stat_row' as ComponentType,
-        viewId: 'dashboardStats',
-        label: `${mergedTools.length} Tools · Offline Ready · ${language === 'kotlin' ? 'Kotlin' : 'Java'}`,
-        widthMode: 'match_parent' as const,
-        actionType: 'none' as ComponentAction,
-      },
-      {
-        type: 'input' as ComponentType,
-        viewId: 'searchToolsInput',
-        label: 'Search tools or records',
-        hint: 'Type to filter...',
-        widthMode: 'match_parent' as const,
-        actionType: 'search' as ComponentAction,
-      },
-      {
-        type: 'chip_group' as ComponentType,
-        viewId: 'toolFilterChips',
-        label: 'All · Favorites · Recent',
-        widthMode: 'match_parent' as const,
-        actionType: 'filter' as ComponentAction,
-      },
-      ...mergedTools.slice(0, 6).map((tool, i) => ({
+      { type: 'toolbar', viewId: 'settingsToolbar', label: 'Settings', widthMode: 'match_parent', actionType: 'none' },
+      { type: 'switch', viewId: 'switchDarkMode', label: 'Night Mode / Dark Theme', widthMode: 'match_parent', actionType: 'toggle_theme' },
+      { type: 'button', viewId: 'btnShareApp', label: 'Share App Info', widthMode: 'match_parent', actionType: 'share' },
+    ],
+  };
+
+  const mainScreen: ScreenDraft = {
+    name: 'Home',
+    layoutName: 'activity_main',
+    description: `Main section-wise dashboard for ${appName}.`,
+    components: [
+      { type: 'toolbar', viewId: 'topAppBar', label: appName, widthMode: 'match_parent', actionType: 'none' },
+      { type: 'stat_row', viewId: 'dashboardStats', label: `Tools: ${mergedTools.length} | Offline: Ready | API: 24-35`, widthMode: 'match_parent', actionType: 'none' },
+      { type: 'input', viewId: 'searchToolsInput', label: 'Search records or tools', hint: 'Type to filter...', widthMode: 'match_parent', actionType: 'search' },
+      ...mergedTools.slice(0, 5).map((tool, i) => ({
         type: 'card' as ComponentType,
         viewId: `toolCard${i + 1}`,
         label: tool,
+        hint: i < toolScreens.length ? 'Tap to open dedicated section' : 'Tap to add record',
         widthMode: 'match_parent' as const,
         actionType: (i < toolScreens.length ? 'navigate' : 'add_record') as ComponentAction,
         actionTarget: i < toolScreens.length ? toolScreens[i].layoutName : undefined,
       })),
-      {
-        type: 'switch' as ComponentType,
-        viewId: 'switchDarkMode',
-        label: 'Dark Theme',
-        widthMode: 'match_parent' as const,
-        actionType: 'toggle_theme' as ComponentAction,
-      },
-      {
-        type: 'list' as ComponentType,
-        viewId: 'recentRecordsList',
-        label: 'Saved history & records',
-        widthMode: 'match_parent' as const,
-        actionType: 'none' as ComponentAction,
-      },
-      {
-        type: 'fab' as ComponentType,
-        viewId: 'fabPrimaryAction',
-        label: 'New Action',
-        widthMode: 'wrap_content' as const,
-        actionType: 'add_record' as ComponentAction,
-      },
+      { type: 'card', viewId: 'navSettingsCard', label: 'Settings', hint: 'Day/Night theme & app info', widthMode: 'match_parent', actionType: 'navigate', actionTarget: 'activity_settings' },
+      { type: 'list', viewId: 'recentRecordsList', label: 'Saved history & records', widthMode: 'match_parent', actionType: 'none' },
+      { type: 'fab', viewId: 'fabPrimaryAction', label: 'Add Entry', widthMode: 'wrap_content', actionType: 'add_record' },
     ],
   };
 
-  const screens = [mainScreen, ...toolScreens];
-
-  const tables = [
+  const screens = [mainScreen, ...toolScreens, settingsScreen];
+  const tables: TableDraft[] = [
     {
       name: identity.entityName,
       tableName: identity.tableName,
       columns: [
-        { name: 'id', type: 'Long' as const, isPrimary: true, nullable: false },
-        { name: 'title', type: 'String' as const, isPrimary: false, nullable: false },
-        { name: 'toolName', type: 'String' as const, isPrimary: false, nullable: false },
-        { name: 'optionsJson', type: 'String' as const, isPrimary: false, nullable: true },
-        { name: 'createdAt', type: 'Long' as const, isPrimary: false, nullable: false },
+        { name: 'id', type: 'Long', isPrimary: true, nullable: false },
+        { name: 'title', type: 'String', isPrimary: false, nullable: false },
+        { name: 'toolName', type: 'String', isPrimary: false, nullable: false },
+        { name: 'createdAt', type: 'Long', isPrimary: false, nullable: false },
       ],
     },
   ];
-
-  const workflows = mergedTools.slice(0, 6).map((tool, idx) => ({
+  const workflows: WorkflowDraft[] = mergedTools.slice(0, 5).map((tool, idx) => ({
     trigger: `Tap "${tool.slice(0, 32)}"`,
-    action:
-      idx < toolScreens.length
-        ? `Open ${toolScreens[idx].name} screen and process user options locally.`
-        : `Launch tool action dialog and save output entry to Room SQLite.`,
-    targetScreen: idx < toolScreens.length ? toolScreens[idx].name : mainScreen.name,
-    usesPlugin: plugins.includes('camerax') && /scan|qr|jpg|png|crop/i.test(tool) ? 'camerax' : 'room',
+    action: idx < toolScreens.length ? `Navigate to ${toolScreens[idx].name} section.` : 'Open add dialog and store entry locally.',
+    targetScreen: idx < toolScreens.length ? toolScreens[idx].name : 'Home',
+    usesPlugin: 'room',
   }));
 
   return {
     source: 'local',
     actionTaken: isModify
-      ? `Updated ${appName} on-device with ${features.length} requested change(s).`
-      : `Generated standalone ${language === 'kotlin' ? 'Kotlin' : 'Java'} Android project on-device with ${mergedTools.length} requested tool(s).`,
+      ? `Updated ${appName} with ${userFeatures.length} requested change(s).`
+      : `Generated ${appName} (${language === 'kotlin' ? 'Kotlin' : 'Java'}) with ${screens.length} organized screens.`,
     agentSteps: [
-      `Parsed ${features.length} feature requirement(s) from your command.`,
-      `Configured package ${packageName} (${language === 'kotlin' ? 'Kotlin' : 'Java'} + Material 3 XML).`,
-      `Built ${screens.length} screen(s) and ${tables.length} Room SQLite table(s).`,
+      `Analyzed ${userFeatures.length} feature requirement(s) and assigned category "${identity.category}".`,
+      `Built ${screens.length} section-wise screen(s) with dedicated Settings screen.`,
+      `Configured Room SQLite schema (${tables.length} table) and Material 3 Day/Night theme.`,
       `Enabled ${plugins.length} native Android plugin(s): ${plugins.join(', ')}.`,
-      `Generated Gradle build config and GitHub Actions APK workflow.`,
+      `Added JUnit verification test & quality audit metadata.`,
     ],
     spec: {
       name: appName,
       packageName,
-      summary: `Standalone native Android app built from your command with ${mergedTools.length} requested tool(s).`,
+      summary: `Offline-first native Android app built with ${mergedTools.length} requested tool(s) and clean section navigation.`,
       minSdk: 24,
       targetSdk: 35,
       primaryColor,
       secondaryColor,
       navigationType: screens.length > 1 ? 'bottom_nav' : 'single',
+      domainCategory: identity.category,
+      storageStrategy: 'Room SQLite local database plus Android Storage Access Framework (SAF) helper for optional file imports/exports.',
+      deviceCompatibility: 'Android 7.0+ (minSdk 24, targetSdk 35). Lightweight ViewBinding layouts suitable for both budget and flagship phones.',
+      permissionNotes: plugins.includes('notifications')
+        ? [{ permission: 'android.permission.POST_NOTIFICATIONS', reason: 'Shows reminders/alerts on Android 13+.', minApi: 33 }]
+        : [],
+      dependenciesRationale: [
+        { library: 'androidx.room:room-runtime:2.6.1', purpose: 'Offline SQLite storage.' },
+        { library: 'com.google.android.material:material:1.12.0', purpose: 'Material 3 Day/Night UI.' },
+        { library: 'junit:junit:4.13.2', purpose: 'Gradle unit testing.' },
+      ],
+      knownLimitations: [
+        'Generated using the on-device fallback engine; configure GEMINI_API_KEY on your server for deeper custom AI architecture.',
+        'Domain-specific hardware features and runtime permissions must be tested on a real Android device.',
+      ],
       toolsIncluded: mergedTools,
       sampleItems: mergedTools.slice(0, 5),
       features: mergedFeatures,
       architectureNotes: [
-        'Generated locally on-device (offline APK mode) — no backend server required.',
-        'All requested features are wired as dedicated Material 3 cards, screens, and Room storage entries.',
-        'Ready to export as a GitHub Actions buildable Android project ZIP.',
+        'Section-wise screens keep the Home screen uncluttered.',
+        'Includes PermissionHelper.kt and AppVerificationTest.kt.',
       ],
       plugins,
       screens,
@@ -476,31 +1107,15 @@ export function buildLocalDesignResponse(
     primaryColor: existingPrimaryColor || '#0D9488',
     summary: `Updated ${screenName} layout on-device with ${items.length} requested element(s).`,
     components: [
-      {
-        type: 'toolbar' as ComponentType,
-        viewId: 'topAppBar',
-        label: screenName,
-        widthMode: 'match_parent' as const,
-      },
-      {
-        type: 'input' as ComponentType,
-        viewId: 'searchInput',
-        label: 'Search or enter value',
-        hint: 'Type here...',
-        widthMode: 'match_parent' as const,
-      },
+      { type: 'toolbar' as ComponentType, viewId: 'topAppBar', label: screenName, widthMode: 'match_parent' as const },
+      { type: 'input' as ComponentType, viewId: 'searchInput', label: 'Search or enter value', hint: 'Type here...', widthMode: 'match_parent' as const },
       ...items.map((item, i) => ({
         type: (i === items.length - 1 ? 'button' : 'card') as ComponentType,
         viewId: `itemView${i + 1}`,
         label: item.slice(0, 48),
         widthMode: 'match_parent' as const,
       })),
-      {
-        type: 'list' as ComponentType,
-        viewId: 'recordsList',
-        label: 'Saved items',
-        widthMode: 'match_parent' as const,
-      },
+      { type: 'list' as ComponentType, viewId: 'recordsList', label: 'Saved items', widthMode: 'match_parent' as const },
     ],
   };
 }
@@ -513,22 +1128,20 @@ export function buildLocalRepairResponse(
   const lower = errorLog.toLowerCase();
   let errorCategory = 'Gradle / Android Build Issue';
   let rootCause = 'Could not reach the cloud AI repair service while offline inside the APK.';
-  let verifyCommand = './gradlew assembleDebug --stacktrace';
+  const verifyCommand = './gradlew testDebugUnitTest assembleDebug --stacktrace';
   const recommendedSteps = [
-    'Verify JDK 21 and Android SDK 35/36 are installed in your CI workflow.',
+    'Verify JDK 17 and Android SDK 35 are installed in your CI workflow.',
     'Run Gradle with --stacktrace to confirm the exact failing module or import.',
   ];
 
   if (lower.includes("package 'tools'") || lower.includes('sdkmanager')) {
     errorCategory = 'Android SDK Setup';
     rootCause = 'Legacy Android SDK "tools" package was removed in newer command-line tools.';
-    recommendedSteps.unshift(
-      'Replace legacy "tools" with "platform-tools platforms;android-36 build-tools;36.0.0" in setup-android@v4.'
-    );
+    recommendedSteps.unshift('Replace legacy "tools" with "platform-tools platforms;android-35 build-tools;35.0.0" in setup-android@v4.');
   } else if (lower.includes('unresolved reference') || lower.includes('cannot find symbol')) {
     errorCategory = 'Missing Import or View ID';
     rootCause = 'A Kotlin/Java reference or XML view ID does not match the generated layout.';
-    recommendedSteps.unshift('Check that every findViewById ID exists inside the matching res/layout XML file.');
+    recommendedSteps.unshift('Check that every view ID exists inside the matching res/layout XML file.');
   }
 
   return {

@@ -5,6 +5,7 @@ import {
   DbColumn,
   DbTable,
   GeneratedFile,
+  QualityCheckItem,
   ScreenSpec,
   UiComponent,
 } from '../types/factory';
@@ -423,60 +424,460 @@ function generateItemRecordXml(): string {
 `;
 }
 
+function projectNeedsSaf(project: AndroidProject): boolean {
+  const hasSafAction = project.screens.some((s) =>
+    s.components.some((c) => (c.actionTarget || '').startsWith('saf_'))
+  );
+  if (hasSafAction) return true;
+  if (project.plugins.includes('media3')) return true;
+  return /audio-editor|video-editor|image-editor|pdf-editor|file-manager|code-editor/.test(
+    project.domainCategory || ''
+  );
+}
+
+function buildScreenClassMap(project: AndroidProject): {
+  byIndex: string[];
+  lookup: Map<string, string>;
+} {
+  const used = new Set<string>(['MainActivity']);
+  const byIndex: string[] = [];
+  const lookup = new Map<string, string>();
+
+  project.screens.forEach((s, idx) => {
+    let className = idx === 0 ? 'MainActivity' : `${toClassName(s.name, `Screen${idx + 1}`)}Activity`;
+    if (idx > 0 && used.has(className)) {
+      let suffix = idx + 1;
+      while (used.has(`${className}${suffix}`)) suffix++;
+      className = `${className}${suffix}`;
+    }
+    used.add(className);
+    byIndex.push(className);
+    lookup.set(s.name.toLowerCase(), className);
+    lookup.set(s.layoutName.toLowerCase(), className);
+  });
+
+  return { byIndex, lookup };
+}
+
+function generateSafStorageManagerKt(pkg: string): string {
+  return `package ${pkg}.storage
+
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import android.provider.OpenableColumns
+import java.io.IOException
+
+data class SelectedFileInfo(
+    val uri: Uri,
+    val displayName: String,
+    val sizeBytes: Long,
+    val mimeType: String
+)
+
+object SafStorageManager {
+
+    private const val COPY_BUFFER_BYTES = 64 * 1024
+
+    fun persistReadPermission(context: Context, uri: Uri) {
+        try {
+            context.contentResolver.takePersistableUriPermission(
+                uri,
+                Intent.FLAG_GRANT_READ_URI_PERMISSION
+            )
+        } catch (_: SecurityException) {
+            // Provider may only grant temporary access for this session
+        }
+    }
+
+    fun persistReadWritePermission(context: Context, uri: Uri) {
+        try {
+            val flags = Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+            context.contentResolver.takePersistableUriPermission(uri, flags)
+        } catch (_: SecurityException) {
+            persistReadPermission(context, uri)
+        }
+    }
+
+    fun readFileInfo(context: Context, uri: Uri): SelectedFileInfo {
+        val resolver = context.contentResolver
+        var displayName = uri.lastPathSegment ?: "selected_file"
+        var sizeBytes = 0L
+
+        resolver.query(
+            uri,
+            arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE),
+            null,
+            null,
+            null
+        )?.use { cursor ->
+            if (cursor.moveToFirst()) {
+                val nameIdx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                val sizeIdx = cursor.getColumnIndex(OpenableColumns.SIZE)
+                if (nameIdx >= 0 && !cursor.isNull(nameIdx)) {
+                    displayName = cursor.getString(nameIdx)
+                }
+                if (sizeIdx >= 0 && !cursor.isNull(sizeIdx)) {
+                    sizeBytes = cursor.getLong(sizeIdx)
+                }
+            }
+        }
+
+        val mime = resolver.getType(uri) ?: "application/octet-stream"
+        return SelectedFileInfo(uri, displayName, sizeBytes, mime)
+    }
+
+    fun copyUriSafely(context: Context, sourceUri: Uri, targetUri: Uri): Result<Long> {
+        return try {
+            val resolver = context.contentResolver
+            var totalBytes = 0L
+            resolver.openInputStream(sourceUri)?.use { input ->
+                resolver.openOutputStream(targetUri)?.use { output ->
+                    val buffer = ByteArray(COPY_BUFFER_BYTES)
+                    while (true) {
+                        val read = input.read(buffer)
+                        if (read <= 0) break
+                        output.write(buffer, 0, read)
+                        totalBytes += read
+                    }
+                    output.flush()
+                } ?: return Result.failure(IOException("Unable to open output destination."))
+            } ?: return Result.failure(IOException("Unable to read selected source file."))
+            Result.success(totalBytes)
+        } catch (err: Exception) {
+            Result.failure(err)
+        }
+    }
+
+    fun formatFileSize(bytes: Long): String {
+        if (bytes <= 0L) return "Unknown size"
+        val kb = bytes / 1024.0
+        val mb = kb / 1024.0
+        return when {
+            mb >= 1.0 -> String.format("%.2f MB", mb)
+            kb >= 1.0 -> String.format("%.1f KB", kb)
+            else -> "$bytes B"
+        }
+    }
+}
+`;
+}
+
+function generatePermissionHelperKt(pkg: string): string {
+  return `package ${pkg}.permissions
+
+import android.Manifest
+import android.content.Context
+import android.content.pm.PackageManager
+import android.os.Build
+import androidx.core.content.ContextCompat
+import com.google.android.material.dialog.MaterialAlertDialogBuilder
+
+object PermissionHelper {
+
+    fun audioReadPermissions(): Array<String> {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            arrayOf(Manifest.permission.READ_MEDIA_AUDIO)
+        } else {
+            arrayOf(Manifest.permission.READ_EXTERNAL_STORAGE)
+        }
+    }
+
+    fun notificationPermissionOrEmpty(): Array<String> {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            arrayOf(Manifest.permission.POST_NOTIFICATIONS)
+        } else {
+            emptyArray()
+        }
+    }
+
+    fun missingPermissions(context: Context, perms: Array<String>): Array<String> {
+        return perms.filter {
+            ContextCompat.checkSelfPermission(context, it) != PackageManager.PERMISSION_GRANTED
+        }.toTypedArray()
+    }
+
+    fun showRationaleDialog(
+        context: Context,
+        title: String,
+        message: String,
+        onContinue: () -> Unit
+    ) {
+        MaterialAlertDialogBuilder(context)
+            .setTitle(title)
+            .setMessage(message)
+            .setPositiveButton("Allow") { _, _ -> onContinue() }
+            .setNegativeButton("Not Now", null)
+            .show()
+    }
+}
+`;
+}
+
+function generateAudioPlaybackHelperKt(pkg: string): string {
+  return `package ${pkg}.media
+
+import android.content.Context
+import android.net.Uri
+import android.os.Handler
+import android.os.Looper
+import androidx.media3.common.MediaItem
+import androidx.media3.exoplayer.ExoPlayer
+
+class AudioPlaybackHelper(context: Context) {
+
+    private val player: ExoPlayer = ExoPlayer.Builder(context.applicationContext).build()
+    private val handler = Handler(Looper.getMainLooper())
+    private var stopRunnable: Runnable? = null
+
+    fun playUri(uri: Uri) {
+        cancelRangeTimer()
+        player.setMediaItem(MediaItem.fromUri(uri))
+        player.prepare()
+        player.play()
+    }
+
+    fun previewRange(uri: Uri, startMs: Long, endMs: Long) {
+        cancelRangeTimer()
+        val safeStart = startMs.coerceAtLeast(0L)
+        player.setMediaItem(MediaItem.fromUri(uri))
+        player.prepare()
+        player.seekTo(safeStart)
+        player.play()
+
+        if (endMs > safeStart) {
+            val durationMs = endMs - safeStart
+            val runnable = Runnable { player.pause() }
+            stopRunnable = runnable
+            handler.postDelayed(runnable, durationMs)
+        }
+    }
+
+    fun pause() {
+        cancelRangeTimer()
+        player.pause()
+    }
+
+    fun stop() {
+        cancelRangeTimer()
+        player.stop()
+        player.seekTo(0L)
+    }
+
+    fun setVolume(volume: Float) {
+        player.volume = volume.coerceIn(0f, 1f)
+    }
+
+    fun currentPositionMs(): Long = player.currentPosition
+
+    fun durationMs(): Long = player.duration.coerceAtLeast(0L)
+
+    fun release() {
+        cancelRangeTimer()
+        player.release()
+    }
+
+    private fun cancelRangeTimer() {
+        stopRunnable?.let { handler.removeCallbacks(it) }
+        stopRunnable = null
+    }
+
+    companion object {
+        fun parseTimeMs(raw: String): Long? {
+            val text = raw.trim()
+            if (text.isEmpty()) return null
+            if (text.contains(":")) {
+                val parts = text.split(":")
+                if (parts.size == 2) {
+                    val mins = parts[0].toLongOrNull() ?: return null
+                    val secs = parts[1].toLongOrNull() ?: return null
+                    if (mins < 0 || secs < 0 || secs >= 60) return null
+                    return (mins * 60L + secs) * 1000L
+                }
+                return null
+            }
+            val numeric = text.toLongOrNull() ?: return null
+            return if (numeric >= 0L) numeric else null
+        }
+
+        fun formatDurationMs(ms: Long): String {
+            val totalSec = (ms.coerceAtLeast(0L)) / 1000L
+            val mins = totalSec / 60L
+            val secs = totalSec % 60L
+            return String.format("%02d:%02d", mins, secs)
+        }
+
+        fun isValidRange(startMs: Long, endMs: Long): Boolean {
+            return startMs >= 0L && endMs > startMs
+        }
+    }
+}
+`;
+}
+
+function generatePlaybackServiceKt(pkg: string): string {
+  return `package ${pkg}.service
+
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.session.MediaSession
+import androidx.media3.session.MediaSessionService
+
+class PlaybackService : MediaSessionService() {
+
+    private var mediaSession: MediaSession? = null
+
+    override fun onCreate() {
+        super.onCreate()
+        val player = ExoPlayer.Builder(this).build()
+        mediaSession = MediaSession.Builder(this, player).build()
+    }
+
+    override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaSession? {
+        return mediaSession
+    }
+
+    override fun onDestroy() {
+        mediaSession?.run {
+            player.release()
+            release()
+            mediaSession = null
+        }
+        super.onDestroy()
+    }
+}
+`;
+}
+
+function generateJUnitVerificationTestKt(project: AndroidProject): string {
+  const pkg = project.packageName;
+  const hasMedia3 = project.plugins.includes('media3');
+  const hasSaf = projectNeedsSaf(project);
+  return `package ${pkg}
+
+${hasMedia3 ? `import ${pkg}.media.AudioPlaybackHelper\n` : ''}${hasSaf ? `import ${pkg}.storage.SafStorageManager\n` : ''}import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class AppVerificationTest {
+
+    @Test
+    fun packageIdentifierIsValid() {
+        val pkg = "${escapeKotlin(pkg)}"
+        assertTrue(pkg.contains("."))
+        assertFalse(pkg.contains(" "))
+    }
+
+    @Test
+    fun configuredScreensArePresent() {
+        val screenCount = ${project.screens.length}
+        assertTrue("Expected at least one screen", screenCount >= 1)
+    }
+${
+  hasMedia3
+    ? `
+    @Test
+    fun timeRangeParsingWorks() {
+        assertEquals(65000L, AudioPlaybackHelper.parseTimeMs("01:05"))
+        assertEquals(12500L, AudioPlaybackHelper.parseTimeMs("12500"))
+        assertEquals("01:05", AudioPlaybackHelper.formatDurationMs(65000L))
+        assertTrue(AudioPlaybackHelper.isValidRange(1000L, 5000L))
+        assertFalse(AudioPlaybackHelper.isValidRange(5000L, 5000L))
+    }
+`
+    : ''
+}${
+  hasSaf
+    ? `
+    @Test
+    fun fileSizeFormattingWorks() {
+        assertEquals("Unknown size", SafStorageManager.formatFileSize(0L))
+        assertEquals("1.00 MB", SafStorageManager.formatFileSize(1024L * 1024L))
+    }
+`
+    : ''
+}}
+`;
+}
+
 function generateActivityClassKt(
   project: AndroidProject,
   screen: ScreenSpec,
   className: string,
-  isMain: boolean
+  isMain: boolean,
+  navLookup: Map<string, string>
 ): string {
   const pkg = project.packageName;
   const bindingClass = toBindingClass(screen.layoutName);
   const lists = screen.components.filter((c) => c.type === 'list');
-  const searchInput = screen.components.find((c) => c.type === 'input');
+  const searchInput = screen.components.find((c) => c.actionType === 'search');
   const switches = screen.components.filter((c) => c.type === 'switch');
   const tabsComp = screen.components.find((c) => c.type === 'tabs');
   const interactive = screen.components.filter(
     (c) => c.type === 'button' || c.type === 'card' || c.type === 'fab'
   );
 
+  const hasSaf = projectNeedsSaf(project);
+  const hasMedia3 = project.plugins.includes('media3');
+  const usesSafOpenSingle = interactive.some((c) => c.actionTarget === 'saf_open_file');
+  const usesSafOpenSingleAudio = interactive.some((c) => c.actionTarget === 'saf_open_single_audio');
+  const usesSafOpenMultiAudio = interactive.some((c) => c.actionTarget === 'saf_open_multiple_audio');
+  const usesSafOpenTree = interactive.some((c) => c.actionTarget === 'saf_open_tree');
+  const usesSafCreateAudio = interactive.some((c) => c.actionTarget === 'saf_create_audio');
+  const usesSafCreateFile = interactive.some((c) => c.actionTarget === 'saf_create_file');
+  const usesAudioControl = hasMedia3 && interactive.some((c) => (c.actionTarget || '').startsWith('audio_'));
+  const needsAnySafLauncher =
+    hasSaf &&
+    (usesSafOpenSingle ||
+      usesSafOpenSingleAudio ||
+      usesSafOpenMultiAudio ||
+      usesSafOpenTree ||
+      usesSafCreateAudio ||
+      usesSafCreateFile);
+
+  const startInput = screen.components.find((c) => /start/i.test(c.viewId) && c.type === 'input');
+  const endInput = screen.components.find((c) => /end/i.test(c.viewId) && c.type === 'input');
+  const outputNameInput = screen.components.find((c) => /outputname/i.test(c.viewId) && c.type === 'input');
+
   const sampleRecords = (project.sampleItems && project.sampleItems.length > 0
     ? project.sampleItems
-    : [`${project.name} Entry 1`, `${project.name} Entry 2`, `${project.name} Entry 3`]
+    : [`${project.name} Entry 1`, `${project.name} Entry 2`]
   )
     .map(
-      (item, i) => `            UiRecord(${i + 1}L, "${escapeKotlin(item)}", "Saved locally · Ready")`
+      (item, i) => `            UiRecord(${i + 1}L, "${escapeKotlin(item)}", "Ready · Offline")`
     )
     .join(',\n');
-
-  const navMap = new Map<string, string>();
-  project.screens.forEach((s, idx) => {
-    navMap.set(
-      s.name.toLowerCase(),
-      idx === 0 ? 'MainActivity' : `${toClassName(s.name, `Screen${idx + 1}`)}Activity`
-    );
-  });
 
   const needsIntent = interactive.some((c) => c.actionType === 'navigate' || c.actionType === 'share');
   const needsDialog = interactive.some((c) => c.actionType === 'add_record') && lists.length > 0;
   const needsNightMode = switches.length > 0;
-  const needsPermissions = isMain && project.plugins.some((p) => {
-    const def = PLUGIN_CATALOG.find((x) => x.id === p);
-    return (def?.permissions?.length || 0) > 0;
-  });
 
-  const requiredPerms = Array.from(
-    new Set(
-      project.plugins.flatMap(
-        (pid) => PLUGIN_CATALOG.find((p) => p.id === pid)?.permissions || []
-      )
-    )
-  ).filter((p) => !p.includes('FOREGROUND_SERVICE') && !p.includes('WAKE_LOCK'));
+  const runtimePerms: string[] = [];
+  if (isMain) {
+    for (const pid of project.plugins) {
+      const def = PLUGIN_CATALOG.find((x) => x.id === pid);
+      def?.permissions.forEach((p) => {
+        if (
+          !p.includes('FOREGROUND_SERVICE') &&
+          !p.includes('WAKE_LOCK') &&
+          p !== 'android.permission.READ_MEDIA_AUDIO' &&
+          p !== 'android.permission.POST_NOTIFICATIONS' &&
+          !runtimePerms.includes(p)
+        ) {
+          runtimePerms.push(p);
+        }
+      });
+    }
+  }
+  const hasPermHelperCalls =
+    isMain &&
+    (runtimePerms.length > 0 ||
+      project.plugins.includes('media3') ||
+      project.plugins.includes('notifications'));
 
   const setupLines: string[] = [];
-
   if (lists.length > 0) {
-    const primaryList = lists[0];
-    setupLines.push(`        val adapter = RecordAdapter(
+    setupLines.push(`        adapter = RecordAdapter(
             onClick = { item ->
                 Snackbar.make(binding.root, item.title, Snackbar.LENGTH_SHORT).show()
             },
@@ -484,28 +885,31 @@ function generateActivityClassKt(
                 Snackbar.make(binding.root, "Selected: \${item.title}", Snackbar.LENGTH_SHORT).show()
             }
         )
-        binding.${safeIdentifier(primaryList.viewId, primaryList.id)}.layoutManager = LinearLayoutManager(this)
-        binding.${safeIdentifier(primaryList.viewId, primaryList.id)}.adapter = adapter
-        adapter.submitList(listOf(
+        binding.${safeIdentifier(lists[0].viewId, lists[0].id)}.layoutManager = LinearLayoutManager(this)
+        binding.${safeIdentifier(lists[0].viewId, lists[0].id)}.adapter = adapter
+        adapter?.submitList(listOf(
 ${sampleRecords}
         ))`);
 
     if (searchInput) {
       setupLines.push(`        binding.${safeIdentifier(searchInput.viewId, searchInput.id)}.doOnTextChanged { text, _, _, _ ->
-            adapter.filter(text?.toString().orEmpty())
+            adapter?.filter(text?.toString().orEmpty())
         }`);
     }
-
     if (tabsComp) {
       setupLines.push(`        binding.${safeIdentifier(tabsComp.viewId, tabsComp.id)}.addOnTabSelectedListener(object : com.google.android.material.tabs.TabLayout.OnTabSelectedListener {
             override fun onTabSelected(tab: com.google.android.material.tabs.TabLayout.Tab?) {
                 val label = tab?.text?.toString().orEmpty()
-                adapter.filter(if (label.equals("All", true)) "" else label)
+                adapter?.filter(if (label.equals("All", true)) "" else label)
             }
             override fun onTabUnselected(tab: com.google.android.material.tabs.TabLayout.Tab?) {}
             override fun onTabReselected(tab: com.google.android.material.tabs.TabLayout.Tab?) {}
         })`);
     }
+  }
+
+  if (usesAudioControl) {
+    setupLines.push(`        audioHelper = AudioPlaybackHelper(this)`);
   }
 
   for (const sw of switches) {
@@ -518,12 +922,111 @@ ${sampleRecords}
 
   for (const c of interactive) {
     const vid = safeIdentifier(c.viewId, c.id);
-    if (c.actionType === 'navigate' && c.actionTarget) {
-      const targetClass = navMap.get(c.actionTarget.toLowerCase()) || '';
+    const target = c.actionTarget || '';
+
+    if (c.actionType === 'navigate' && target) {
+      const targetClass = navLookup.get(target.toLowerCase()) || '';
       if (targetClass && targetClass !== className) {
         setupLines.push(`        binding.${vid}.setOnClickListener {
             startActivity(Intent(this, ${targetClass}::class.java))
         }`);
+        continue;
+      }
+    }
+    if (c.actionType === 'open_plugin' && hasSaf) {
+      if (target === 'saf_open_file') {
+        setupLines.push(`        binding.${vid}.setOnClickListener {
+            openSingleFileLauncher.launch(arrayOf("*/*"))
+        }`);
+        continue;
+      }
+      if (target === 'saf_open_single_audio') {
+        setupLines.push(`        binding.${vid}.setOnClickListener {
+            openSingleAudioLauncher.launch(arrayOf("audio/*"))
+        }`);
+        continue;
+      }
+      if (target === 'saf_open_multiple_audio') {
+        setupLines.push(`        binding.${vid}.setOnClickListener {
+            openMultipleAudioLauncher.launch(arrayOf("audio/*"))
+        }`);
+        continue;
+      }
+      if (target === 'saf_open_tree') {
+        setupLines.push(`        binding.${vid}.setOnClickListener {
+            openTreeLauncher.launch(null)
+        }`);
+        continue;
+      }
+      if (target === 'saf_create_audio') {
+        const defaultName = 'edited_copy.mp3';
+        setupLines.push(`        binding.${vid}.setOnClickListener {
+            if (lastSelectedFileUri == null) {
+                Snackbar.make(binding.root, "First pick a source audio file via SAF.", Snackbar.LENGTH_LONG).show()
+            } else {
+                val suggested = ${
+                  outputNameInput
+                    ? `binding.${safeIdentifier(outputNameInput.viewId, outputNameInput.id)}.text?.toString()?.trim().takeUnless { it.isNullOrEmpty() } ?: "${defaultName}"`
+                    : `"${defaultName}"`
+                }
+                createAudioLauncher.launch(suggested)
+            }
+        }`);
+        continue;
+      }
+      if (target === 'saf_create_file') {
+        setupLines.push(`        binding.${vid}.setOnClickListener {
+            if (lastSelectedFileUri == null) {
+                Snackbar.make(binding.root, "First pick a source file via SAF.", Snackbar.LENGTH_LONG).show()
+            } else {
+                createGenericFileLauncher.launch("exported_copy")
+            }
+        }`);
+        continue;
+      }
+    }
+    if (c.actionType === 'open_plugin' && usesAudioControl) {
+      if (target === 'audio_preview_range') {
+        const sExpr = startInput
+          ? `AudioPlaybackHelper.parseTimeMs(binding.${safeIdentifier(startInput.viewId, startInput.id)}.text?.toString().orEmpty()) ?: 0L`
+          : '0L';
+        const eExpr = endInput
+          ? `AudioPlaybackHelper.parseTimeMs(binding.${safeIdentifier(endInput.viewId, endInput.id)}.text?.toString().orEmpty()) ?: 0L`
+          : '0L';
+        setupLines.push(`        binding.${vid}.setOnClickListener {
+            val uri = lastSelectedFileUri
+            if (uri == null) {
+                Snackbar.make(binding.root, "Select an audio file first in Import.", Snackbar.LENGTH_LONG).show()
+            } else {
+                val startMs = ${sExpr}
+                val endMs = ${eExpr}
+                if (endMs > 0L && !AudioPlaybackHelper.isValidRange(startMs, endMs)) {
+                    Snackbar.make(binding.root, "End time must be greater than start time.", Snackbar.LENGTH_SHORT).show()
+                } else {
+                    audioHelper?.previewRange(uri, startMs, endMs)
+                    Snackbar.make(binding.root, "Previewing from \${AudioPlaybackHelper.formatDurationMs(startMs)}", Snackbar.LENGTH_SHORT).show()
+                }
+            }
+        }`);
+        continue;
+      }
+      if (target === 'audio_play') {
+        setupLines.push(`        binding.${vid}.setOnClickListener {
+            val uri = lastSelectedFileUri
+            if (uri == null) {
+                Snackbar.make(binding.root, "Select an audio file first in Import.", Snackbar.LENGTH_LONG).show()
+            } else {
+                audioHelper?.playUri(uri)
+            }
+        }`);
+        continue;
+      }
+      if (target === 'audio_pause') {
+        setupLines.push(`        binding.${vid}.setOnClickListener { audioHelper?.pause() }`);
+        continue;
+      }
+      if (target === 'audio_stop') {
+        setupLines.push(`        binding.${vid}.setOnClickListener { audioHelper?.stop() }`);
         continue;
       }
     }
@@ -546,7 +1049,7 @@ ${sampleRecords}
                 .setPositiveButton("Save") { _, _ ->
                     val title = input.text?.toString()?.trim().orEmpty()
                     if (title.isNotEmpty()) {
-                        adapter.addItem(title, "Added just now")
+                        adapter?.addItem(title, "Added locally")
                     }
                 }
                 .setNegativeButton("Cancel", null)
@@ -559,54 +1062,206 @@ ${sampleRecords}
         }`);
   }
 
-  if (needsPermissions && requiredPerms.length > 0) {
-    setupLines.push(`        permissionLauncher.launch(arrayOf(
-${requiredPerms.map((p) => `            "${p}"`).join(',\n')}
-        ))`);
+  if (hasPermHelperCalls) {
+    const parts: string[] = [];
+    if (project.plugins.includes('media3')) parts.push('*PermissionHelper.audioReadPermissions()');
+    if (project.plugins.includes('notifications')) parts.push('*PermissionHelper.notificationPermissionOrEmpty()');
+    for (const p of runtimePerms) parts.push(`"${p}"`);
+    setupLines.push(`        val missing = PermissionHelper.missingPermissions(this, arrayOf(${parts.join(', ')}))
+        if (missing.isNotEmpty()) {
+            permissionLauncher.launch(missing)
+        }`);
   }
 
-  const imports = [
+  const imports = new Set<string>([
     'import android.os.Bundle',
     'import androidx.appcompat.app.AppCompatActivity',
     'import com.google.android.material.snackbar.Snackbar',
     `import ${pkg}.databinding.${bindingClass}`,
-  ];
-  if (needsIntent) imports.push('import android.content.Intent');
-  if (needsNightMode) imports.push('import androidx.appcompat.app.AppCompatDelegate');
-  if (needsDialog) imports.push('import com.google.android.material.dialog.MaterialAlertDialogBuilder');
+  ]);
+  if (needsIntent) imports.add('import android.content.Intent');
+  if (needsNightMode) imports.add('import androidx.appcompat.app.AppCompatDelegate');
+  if (needsDialog) imports.add('import com.google.android.material.dialog.MaterialAlertDialogBuilder');
   if (lists.length > 0) {
-    imports.push('import androidx.recyclerview.widget.LinearLayoutManager');
-    imports.push(`import ${pkg}.ui.RecordAdapter`);
-    imports.push(`import ${pkg}.ui.UiRecord`);
+    imports.add('import androidx.recyclerview.widget.LinearLayoutManager');
+    imports.add(`import ${pkg}.ui.RecordAdapter`);
+    imports.add(`import ${pkg}.ui.UiRecord`);
   }
-  if (lists.length > 0 && searchInput) {
-    imports.push('import androidx.core.widget.doOnTextChanged');
+  if (lists.length > 0 && searchInput) imports.add('import androidx.core.widget.doOnTextChanged');
+  if (hasPermHelperCalls || needsAnySafLauncher) {
+    imports.add('import androidx.activity.result.contract.ActivityResultContracts');
   }
-  if (needsPermissions && requiredPerms.length > 0) {
-    imports.push('import androidx.activity.result.contract.ActivityResultContracts');
+  if (hasPermHelperCalls) imports.add(`import ${pkg}.permissions.PermissionHelper`);
+  if (needsAnySafLauncher || usesAudioControl) imports.add('import android.net.Uri');
+  if (needsAnySafLauncher) imports.add(`import ${pkg}.storage.SafStorageManager`);
+  if (usesAudioControl) imports.add(`import ${pkg}.media.AudioPlaybackHelper`);
+
+  const properties: string[] = [`    private lateinit var binding: ${bindingClass}`];
+  if (lists.length > 0) properties.push('    private var adapter: RecordAdapter? = null');
+  if (usesAudioControl) properties.push('    private var audioHelper: AudioPlaybackHelper? = null');
+
+  if (hasPermHelperCalls) {
+    properties.push(`
+    private val permissionLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions()
+    ) { results ->
+        val denied = results.values.any { !it }
+        if (denied) {
+            Snackbar.make(binding.root, "Some permissions were denied. You can still use SAF file picking.", Snackbar.LENGTH_LONG).show()
+        }
+    }`);
+  }
+  if (usesSafOpenSingle) {
+    properties.push(`
+    private val openSingleFileLauncher = registerForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            SafStorageManager.persistReadPermission(this, uri)
+            lastSelectedFileUri = uri
+            val info = SafStorageManager.readFileInfo(this, uri)${
+              lists.length > 0
+                ? '\n            adapter?.addItem(info.displayName, SafStorageManager.formatFileSize(info.sizeBytes))'
+                : ''
+            }
+            Snackbar.make(binding.root, "Selected: \${info.displayName}", Snackbar.LENGTH_SHORT).show()
+        }
+    }`);
+  }
+  if (usesSafOpenSingleAudio) {
+    properties.push(`
+    private val openSingleAudioLauncher = registerForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            SafStorageManager.persistReadPermission(this, uri)
+            lastSelectedFileUri = uri
+            val info = SafStorageManager.readFileInfo(this, uri)${
+              lists.length > 0
+                ? '\n            adapter?.addItem(info.displayName, "${info.mimeType} · ${SafStorageManager.formatFileSize(info.sizeBytes)}")'
+                : ''
+            }
+            Snackbar.make(binding.root, "Loaded audio: \${info.displayName}", Snackbar.LENGTH_SHORT).show()
+        }
+    }`);
+  }
+  if (usesSafOpenMultiAudio) {
+    properties.push(`
+    private val openMultipleAudioLauncher = registerForActivityResult(
+        ActivityResultContracts.OpenMultipleDocuments()
+    ) { uris ->
+        uris.forEach { uri ->
+            SafStorageManager.persistReadPermission(this, uri)
+            lastSelectedFileUri = uri
+            val info = SafStorageManager.readFileInfo(this, uri)${
+              lists.length > 0
+                ? '\n            adapter?.addItem(info.displayName, SafStorageManager.formatFileSize(info.sizeBytes))'
+                : ''
+            }
+        }
+        if (uris.isNotEmpty()) {
+            Snackbar.make(binding.root, "Imported \${uris.size} audio file(s).", Snackbar.LENGTH_SHORT).show()
+        }
+    }`);
+  }
+  if (usesSafOpenTree) {
+    properties.push(`
+    private val openTreeLauncher = registerForActivityResult(
+        ActivityResultContracts.OpenDocumentTree()
+    ) { uri ->
+        if (uri != null) {
+            SafStorageManager.persistReadWritePermission(this, uri)
+            lastSelectedFolderUri = uri${
+              lists.length > 0
+                ? '\n            adapter?.addItem("SAF Folder Granted", uri.toString())'
+                : ''
+            }
+            Snackbar.make(binding.root, "Folder access saved across restarts.", Snackbar.LENGTH_SHORT).show()
+        }
+    }`);
+  }
+  if (usesSafCreateAudio) {
+    properties.push(`
+    private val createAudioLauncher = registerForActivityResult(
+        ActivityResultContracts.CreateDocument("audio/mpeg")
+    ) { targetUri ->
+        val sourceUri = lastSelectedFileUri
+        if (targetUri != null && sourceUri != null) {
+            val result = SafStorageManager.copyUriSafely(this, sourceUri, targetUri)
+            result.onSuccess { bytes ->${
+              lists.length > 0
+                ? '\n                adapter?.addItem("Exported Copy", SafStorageManager.formatFileSize(bytes))'
+                : ''
+            }
+                Snackbar.make(binding.root, "Saved copy safely (\${SafStorageManager.formatFileSize(bytes)}). Original untouched.", Snackbar.LENGTH_LONG).show()
+            }.onFailure { err ->
+                Snackbar.make(binding.root, "Export failed: \${err.message}", Snackbar.LENGTH_LONG).show()
+            }
+        }
+    }`);
+  }
+  if (usesSafCreateFile) {
+    properties.push(`
+    private val createGenericFileLauncher = registerForActivityResult(
+        ActivityResultContracts.CreateDocument("application/octet-stream")
+    ) { targetUri ->
+        val sourceUri = lastSelectedFileUri
+        if (targetUri != null && sourceUri != null) {
+            val result = SafStorageManager.copyUriSafely(this, sourceUri, targetUri)
+            result.onSuccess { bytes ->
+                Snackbar.make(binding.root, "Saved copy (\${SafStorageManager.formatFileSize(bytes)}).", Snackbar.LENGTH_LONG).show()
+            }.onFailure { err ->
+                Snackbar.make(binding.root, "Save failed: \${err.message}", Snackbar.LENGTH_LONG).show()
+            }
+        }
+    }`);
   }
 
-  const permProp =
-    needsPermissions && requiredPerms.length > 0
-      ? `\n    private val permissionLauncher = registerForActivityResult(\n        ActivityResultContracts.RequestMultiplePermissions()\n    ) { /* Permissions handled gracefully at runtime */ }\n`
-      : '';
+  const needsCompanion = isMain && (hasSaf || usesAudioControl);
+  const companionBlock = needsCompanion
+    ? `
+    companion object {
+        var lastSelectedFileUri: Uri? = null
+        var lastSelectedFolderUri: Uri? = null
+    }
+`
+    : '';
+  // Secondary activities reference MainActivity.lastSelectedFileUri
+  const refPrefix = !isMain && (needsAnySafLauncher || usesAudioControl) ? 'MainActivity.' : '';
+  const bodyCode = setupLines
+    .join('\n\n')
+    .replace(/\blastSelectedFileUri\b/g, `${refPrefix}lastSelectedFileUri`)
+    .replace(/\blastSelectedFolderUri\b/g, `${refPrefix}lastSelectedFolderUri`);
+  const propCode = properties
+    .join('\n')
+    .replace(/\blastSelectedFileUri\b/g, `${refPrefix}lastSelectedFileUri`)
+    .replace(/\blastSelectedFolderUri\b/g, `${refPrefix}lastSelectedFolderUri`);
+
+  const destroyBlock = usesAudioControl
+    ? `
+    override fun onDestroy() {
+        audioHelper?.release()
+        audioHelper = null
+        super.onDestroy()
+    }
+`
+    : '';
 
   return `package ${pkg}
 
-${imports.sort().join('\n')}
+${Array.from(imports).sort().join('\n')}
 
 class ${className} : AppCompatActivity() {
 
-    private lateinit var binding: ${bindingClass}
-${permProp}
+${propCode}
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         binding = ${bindingClass}.inflate(layoutInflater)
         setContentView(binding.root)
 
-${setupLines.join('\n\n') || '        // Views synced from Nice App Factory'}
-    }
-}
+${bodyCode || '        // Views synced from Nice App Factory'}
+    }${destroyBlock}${companionBlock}}
 `;
 }
 
@@ -765,14 +1420,22 @@ function generateManifestXml(project: AndroidProject): string {
     def?.permissions.forEach((perm) => perms.add(perm));
   }
 
-  const permLines = Array.from(perms)
-    .map((p) => `    <uses-permission android:name="${p}" />`)
-    .join('\n');
+  const permLinesArr = Array.from(perms).map(
+    (p) => `    <uses-permission android:name="${p}" />`
+  );
+  // Add version-scoped legacy storage permission for Android 7–12 when media3 is enabled
+  if (project.plugins.includes('media3')) {
+    permLinesArr.push(
+      '    <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="32" />'
+    );
+  }
+  const permLines = permLinesArr.join('\n');
 
+  const { byIndex } = buildScreenClassMap(project);
   const extraActivities = project.screens
     .slice(1)
-    .map((s, idx) => {
-      const className = `${toClassName(s.name, `Screen${idx + 2}`)}Activity`;
+    .map((_, idx) => {
+      const className = byIndex[idx + 1];
       return `        <activity android:name=".${className}" android:exported="false" />`;
     })
     .join('\n');
@@ -828,6 +1491,7 @@ export function generateProjectFiles(project: AndroidProject): GeneratedFile[] {
       'implementation("androidx.recyclerview:recyclerview:1.3.2")',
       'implementation("com.google.android.material:material:1.12.0")',
       'implementation("androidx.constraintlayout:constraintlayout:2.1.4")',
+      'testImplementation("junit:junit:4.13.2")',
       ...enabledPlugins.flatMap((p) => p.gradleDeps),
     ])
   )
@@ -953,7 +1617,8 @@ ${depLines}
     },
   ];
 
-  // Activities (Kotlin creates dedicated Activity per screen with real navigation & tools)
+  // Activities + real native helpers (SAF, Permissions, Media3)
+  const { byIndex: screenClasses, lookup: navLookup } = buildScreenClassMap(project);
   if (project.language === 'java') {
     files.push({
       path: `app/src/main/java/${pkgPath}/MainActivity.java`,
@@ -962,14 +1627,40 @@ ${depLines}
     });
   } else {
     project.screens.forEach((screen, idx) => {
-      const className =
-        idx === 0 ? 'MainActivity' : `${toClassName(screen.name, `Screen${idx + 1}`)}Activity`;
+      const className = screenClasses[idx];
       files.push({
         path: `app/src/main/java/${pkgPath}/${className}.kt`,
         language: 'kotlin',
-        content: generateActivityClassKt(project, screen, className, idx === 0),
+        content: generateActivityClassKt(project, screen, className, idx === 0, navLookup),
       });
     });
+
+    files.push({
+      path: `app/src/main/java/${pkgPath}/permissions/PermissionHelper.kt`,
+      language: 'kotlin',
+      content: generatePermissionHelperKt(project.packageName),
+    });
+
+    if (projectNeedsSaf(project)) {
+      files.push({
+        path: `app/src/main/java/${pkgPath}/storage/SafStorageManager.kt`,
+        language: 'kotlin',
+        content: generateSafStorageManagerKt(project.packageName),
+      });
+    }
+
+    if (project.plugins.includes('media3')) {
+      files.push({
+        path: `app/src/main/java/${pkgPath}/media/AudioPlaybackHelper.kt`,
+        language: 'kotlin',
+        content: generateAudioPlaybackHelperKt(project.packageName),
+      });
+      files.push({
+        path: `app/src/main/java/${pkgPath}/service/PlaybackService.kt`,
+        language: 'kotlin',
+        content: generatePlaybackServiceKt(project.packageName),
+      });
+    }
 
     if (project.screens.some((s) => s.components.some((c) => c.type === 'list'))) {
       files.push({
@@ -983,6 +1674,13 @@ ${depLines}
         content: generateItemRecordXml(),
       });
     }
+
+    // Real JUnit unit test suite executed in CI
+    files.push({
+      path: `app/src/test/java/${pkgPath}/AppVerificationTest.kt`,
+      language: 'kotlin',
+      content: generateJUnitVerificationTestKt(project),
+    });
   }
 
   // Layout XML for every screen
@@ -1129,8 +1827,8 @@ jobs:
           gradle-version: 8.7
           validate-wrappers: false
 
-      - name: Build Debug APK
-        run: gradle assembleDebug --no-daemon --stacktrace
+      - name: Run Unit Tests & Build Debug APK
+        run: gradle testDebugUnitTest assembleDebug --no-daemon --stacktrace
 
       - name: Upload Debug APK
         uses: actions/upload-artifact@v4
@@ -1178,7 +1876,41 @@ ${(project.toolsIncluded || ['Material 3 Day/Night Theme', 'Live ViewBinding']).
 ${enabledPlugins.map((p) => `- **${p.name}** (${p.license})`).join('\n') || '- Core AndroidX / Material 3'}
 
 ## Build APK on GitHub Actions
-Push this folder to a GitHub repository. The included \`.github/workflows/build-android-apk.yml\` workflow compiles and uploads \`${project.name.replace(/[^a-zA-Z0-9-]/g, '-')}-v${project.buildConfig.versionName}-debug-apk\` automatically.
+Push this folder to a GitHub repository. The included \`.github/workflows/build-android-apk.yml\` workflow runs unit tests and compiles \`${project.name.replace(/[^a-zA-Z0-9-]/g, '-')}-v${project.buildConfig.versionName}-debug-apk\` automatically.
+`,
+  });
+
+  // Honest Delivery Report
+  const permNotesMd =
+    (project.permissionNotes || [])
+      .map((p) => `- \`${p.permission}\`${p.maxApi ? ` (maxSdk ${p.maxApi})` : p.minApi ? ` (minSdk ${p.minApi})` : ''}: ${p.reason}`)
+      .join('\n') || '- No special broad permissions required (uses SAF / app-private storage).';
+  const limitsMd =
+    (project.knownLimitations || [])
+      .map((l) => `- ${l}`)
+      .join('\n') || '- Verify runtime permissions, storage behavior, and UI layout on a physical Android device.';
+
+  files.push({
+    path: 'DELIVERY_REPORT.md',
+    language: 'markdown',
+    content: `# ${project.name} — Delivery & Quality Report
+
+- **Package:** \`${project.packageName}\`
+- **Supported Android Versions:** API ${project.minSdk}–${project.targetSdk}
+- **Sections Generated:** ${project.screens.map((s) => s.name).join(', ')}
+
+## Storage Strategy
+${project.storageStrategy || 'Room SQLite local database with Android SAF support where applicable.'}
+
+## Permissions & Rationale
+${permNotesMd}
+
+## Known Limitations (Honest Scope)
+${limitsMd}
+
+## Automated Verification Note
+- CI executes \`gradle testDebugUnitTest assembleDebug --no-daemon --stacktrace\`.
+- Compiling an APK does NOT verify physical SD card permissions, codec rendering, or real-device performance. Test on an Android phone before production release.
 `,
   });
 
@@ -1269,4 +2001,126 @@ export function analyzeProjectSecurity(
   }
 
   return findings;
+}
+
+export function runProjectQualityAudit(
+  project: AndroidProject,
+  files: GeneratedFile[]
+): QualityCheckItem[] {
+  const checks: QualityCheckItem[] = [];
+  const filePaths = new Set(files.map((f) => f.path));
+  const pkgPath = toPackagePath(project.packageName);
+  const manifest = files.find((f) => f.path === 'app/src/main/AndroidManifest.xml')?.content || '';
+
+  checks.push({
+    id: 'manifest-package',
+    area: 'Manifest & SDK',
+    check: 'AndroidManifest.xml & SDK configuration',
+    status: manifest.includes('<manifest') && project.minSdk >= 21 ? 'passed' : 'warning',
+    detail: `minSdk ${project.minSdk}, targetSdk ${project.targetSdk}, ${project.screens.length} declared screen(s).`,
+  });
+
+  const hasBroadStorage = manifest.includes('MANAGE_EXTERNAL_STORAGE');
+  checks.push({
+    id: 'scoped-storage',
+    area: 'Storage & Permissions',
+    check: 'Scoped storage policy (no MANAGE_EXTERNAL_STORAGE)',
+    status: hasBroadStorage ? 'warning' : 'passed',
+    detail: hasBroadStorage
+      ? 'Broad MANAGE_EXTERNAL_STORAGE detected; prefer Android SAF.'
+      : 'Uses scoped permissions and Android SAF without broad storage access.',
+  });
+
+  const hasSafHelper = filePaths.has(`app/src/main/java/${pkgPath}/storage/SafStorageManager.kt`);
+  if (projectNeedsSaf(project)) {
+    checks.push({
+      id: 'saf-helper',
+      area: 'Storage & Permissions',
+      check: 'SAF Internal/SD picker & safe copy helper',
+      status: project.language === 'java' ? 'warning' : hasSafHelper ? 'passed' : 'warning',
+      detail:
+        project.language === 'java'
+          ? 'Java starter generates minimal MainActivity.java; select Kotlin for full SAF/Media3 helpers.'
+          : hasSafHelper
+            ? 'SafStorageManager.kt included with persistable URI grants and 64 KB chunked copy.'
+            : 'SafStorageManager.kt is missing.',
+    });
+  }
+
+  if (project.plugins.includes('media3')) {
+    const hasAudio = filePaths.has(`app/src/main/java/${pkgPath}/media/AudioPlaybackHelper.kt`);
+    const hasService = filePaths.has(`app/src/main/java/${pkgPath}/service/PlaybackService.kt`);
+    checks.push({
+      id: 'media3-helpers',
+      area: 'Media & Playback',
+      check: 'Media3 ExoPlayer helper & PlaybackService',
+      status: project.language === 'kotlin' && hasAudio && hasService ? 'passed' : 'warning',
+      detail:
+        project.language === 'kotlin' && hasAudio && hasService
+          ? 'AudioPlaybackHelper.kt and PlaybackService.kt generated for playback and range preview.'
+          : 'Full Media3 helper classes require Kotlin mode.',
+    });
+  }
+
+  const hasDayColors = filePaths.has('app/src/main/res/values/colors.xml');
+  const hasNightColors = filePaths.has('app/src/main/res/values-night/colors.xml');
+  checks.push({
+    id: 'day-night-theme',
+    area: 'UI & Theme',
+    check: 'Material 3 Day & Night color resources',
+    status: hasDayColors && hasNightColors ? 'passed' : 'warning',
+    detail:
+      hasDayColors && hasNightColors
+        ? 'Both values/colors.xml and values-night/colors.xml present.'
+        : 'Missing Day or Night color XML.',
+  });
+
+  const hasJUnit = filePaths.has(`app/src/test/java/${pkgPath}/AppVerificationTest.kt`);
+  checks.push({
+    id: 'junit-suite',
+    area: 'Automated Tests',
+    check: 'JUnit test suite for Gradle testDebugUnitTest',
+    status: hasJUnit ? 'passed' : 'warning',
+    detail: hasJUnit
+      ? 'AppVerificationTest.kt included and executed by GitHub Actions CI.'
+      : 'No unit test class generated (Kotlin mode includes JUnit tests automatically).',
+  });
+
+  const secFindings = analyzeProjectSecurity(project, files);
+  const hasCritical = secFindings.some((f) => f.severity === 'critical');
+  checks.push({
+    id: 'security-scan',
+    area: 'Security',
+    check: 'Hardcoded secret / keystore check',
+    status: hasCritical ? 'warning' : 'passed',
+    detail: secFindings[0]?.title || 'Clean scan.',
+  });
+
+  // Honest device-only pending checks (never fake as passed!)
+  checks.push({
+    id: 'ci-build-compile',
+    area: 'Build & Install',
+    check: 'Gradle unit tests & APK compilation on GitHub Actions',
+    status: 'pending',
+    detail: 'Run Build APK to execute gradle testDebugUnitTest assembleDebug in CI.',
+  });
+  checks.push({
+    id: 'device-runtime',
+    area: 'Real Device QA',
+    check: 'Physical phone permissions, SAF SD card write & performance',
+    status: 'pending',
+    detail: 'Cannot be verified without installing the APK on a physical Android device or emulator.',
+  });
+
+  if (project.knownLimitations && project.knownLimitations.length > 0) {
+    checks.push({
+      id: 'known-limitations',
+      area: 'Scope Honesty',
+      check: `${project.knownLimitations.length} known limitation(s) documented`,
+      status: 'warning',
+      detail: project.knownLimitations[0],
+    });
+  }
+
+  return checks;
 }

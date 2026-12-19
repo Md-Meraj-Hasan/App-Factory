@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       project_path:
-        description: 'Relative path to the generated Android project'
+        description: 'Relative path to the generated Android project (e.g. generated-apps/pdf-toolkit-pro)'
         required: true
         type: string
       app_name:
@@ -17,20 +17,13 @@ on:
         default: '35'
         type: string
 
-permissions:
-  contents: write
-  actions: read
-
 jobs:
   compile-apk:
-    name: Compile APK with AI Build Recovery
+    name: Compile Installable Debug APK
     runs-on: ubuntu-latest
-    timeout-minutes: 45
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
 
       - name: Validate project path
         env:
@@ -40,7 +33,10 @@ jobs:
             echo "ERROR: Invalid project_path: $PROJECT_PATH"
             exit 1
           fi
-          test -f "$PROJECT_PATH/build.gradle.kts" || { echo "ERROR: build.gradle.kts not found"; exit 1; }
+          if [ ! -f "$PROJECT_PATH/build.gradle.kts" ]; then
+            echo "ERROR: build.gradle.kts not found in $PROJECT_PATH"
+            exit 1
+          fi
 
       - name: Setup JDK 17
         uses: actions/setup-java@v4
@@ -59,8 +55,11 @@ jobs:
         run: |
           yes | sdkmanager --licenses > /dev/null || true
           SDK_DIR="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
-          test -n "$SDK_DIR" || { echo "ERROR: Android SDK not found"; exit 1; }
-          echo "sdk.dir=$SDK_DIR" > "$PROJECT_PATH/local.properties"
+          if [ -z "$SDK_DIR" ]; then
+            echo "ERROR: ANDROID_HOME / ANDROID_SDK_ROOT not found"
+            exit 1
+          fi
+          echo "sdk.dir=${SDK_DIR}" > "${PROJECT_PATH}/local.properties"
 
       - name: Setup Gradle 8.7
         uses: gradle/actions/setup-gradle@v4
@@ -68,104 +67,9 @@ jobs:
           gradle-version: '8.7'
           validate-wrappers: false
 
-      - name: Build, diagnose, AI-repair and retry (maximum 3 repairs)
-        env:
-          PROJECT_PATH: ${{ inputs.project_path }}
-          REPAIR_API_URL: https://app-factory-c7il.onrender.com/api/ai/repair-build
-        shell: bash
-        run: |
-          set +e
-          for attempt in 0 1 2 3; do
-            echo "::group::Gradle build attempt $((attempt + 1)) of 4"
-            gradle -p "$PROJECT_PATH" assembleDebug --no-daemon --stacktrace 2>&1 | tee "/tmp/gradle-build-$attempt.log"
-            BUILD_STATUS=${PIPESTATUS[0]}
-            echo "::endgroup::"
-            if [ "$BUILD_STATUS" -eq 0 ]; then
-              echo "APK_BUILD_VERIFIED=true" | tee build-recovery-result.txt
-              echo "Build succeeded on attempt $((attempt + 1))."
-              exit 0
-            fi
-            if [ "$attempt" -eq 3 ]; then
-              echo "AI recovery limit reached. Build remains failed." | tee build-recovery-result.txt
-              exit "$BUILD_STATUS"
-            fi
-
-            echo "Build failed. Sending source files and diagnostics to Nice App Factory AI Repair..."
-            export BUILD_LOG="/tmp/gradle-build-$attempt.log"
-            node - <<'NODE'
-          const fs = require('fs');
-          const path = require('path');
-          const root = process.env.PROJECT_PATH;
-          const files = {};
-          let totalBytes = 0;
-          const maxBytes = 2500000;
-          const allowed = /\.(kt|java|kts|gradle|xml|properties)$/;
-          function walk(dir) {
-            for (const item of fs.readdirSync(dir, {withFileTypes:true})) {
-              if (['build','.gradle','.git'].includes(item.name)) continue;
-              const full = path.join(dir,item.name);
-              if (item.isDirectory()) walk(full);
-              else if (allowed.test(item.name) && fs.statSync(full).size < 180000 && totalBytes + fs.statSync(full).size < maxBytes) {
-                const content = fs.readFileSync(full,'utf8');
-                files[full.replace(/\\/g,'/')] = content;
-                totalBytes += Buffer.byteLength(content,'utf8');
-              }
-            }
-          }
-          walk(root);
-          fs.writeFileSync('/tmp/repair-request.json', JSON.stringify({
-            projectPath: root.replace(/\\/g,'/'),
-            buildLog: fs.readFileSync(process.env.BUILD_LOG,'utf8').slice(-60000),
-            files
-          }));
-          NODE
-            if [ ! -s /tmp/repair-request.json ]; then
-              echo "Could not prepare AI repair request."
-              exit 1
-            fi
-            HTTP_CODE=$(curl -sS -o /tmp/repair-response.json -w "%{http_code}" \
-              -H "Content-Type: application/json" --data-binary @/tmp/repair-request.json "$REPAIR_API_URL")
-            if [ "$HTTP_CODE" -lt 200 ] || [ "$HTTP_CODE" -ge 300 ]; then
-              echo "AI repair service returned HTTP $HTTP_CODE"
-              cat /tmp/repair-response.json
-              exit 1
-            fi
-            node - <<'NODE'
-          const fs = require('fs');
-          const path = require('path');
-          const data = JSON.parse(fs.readFileSync('/tmp/repair-response.json','utf8'));
-          console.log('AI diagnosis:', data.diagnosis || 'No diagnosis supplied');
-          const patches = Array.isArray(data.patches) ? data.patches : [];
-          if (!patches.length) {
-            console.error('AI could not produce a safe patch. Verification:', data.verification || 'not available');
-            process.exit(2);
-          }
-          const root = process.env.PROJECT_PATH.replace(/\\/g,'/');
-          for (const patch of patches) {
-            const target = path.resolve(patch.path);
-            const base = path.resolve(root) + path.sep;
-            if (!target.startsWith(base) || typeof patch.content !== 'string') throw new Error('Unsafe AI patch path: '+patch.path);
-            fs.mkdirSync(path.dirname(target), {recursive:true});
-            fs.writeFileSync(target, patch.content, 'utf8');
-            console.log('Applied:', patch.path, '-', patch.reason);
-          }
-          NODE
-            REPAIR_STATUS=$?
-            if [ "$REPAIR_STATUS" -ne 0 ]; then
-              echo "AI repair did not return an applicable patch."
-              exit "$REPAIR_STATUS"
-            fi
-            git config user.name "nice-app-factory[bot]"
-            git config user.email "nice-app-factory[bot]@users.noreply.github.com"
-            git add "$PROJECT_PATH"
-            git commit -m "AI build recovery: repair attempt $((attempt + 1))" || true
-            git push origin HEAD
-            if [ "$?" -ne 0 ]; then
-              echo "Could not persist AI repair commit to GitHub."
-              exit 1
-            fi
-            export BUILD_LOG="/tmp/gradle-build-$attempt.log"
-          done
+      - name: Run Unit Tests & Build Debug APK
+        working-directory: ${{ inputs.project_path }}
+        run: gradle testDebugUnitTest assembleDebug --no-daemon --stacktrace
 
       - name: Upload Installable Debug APK
         uses: actions/upload-artifact@v4
@@ -173,15 +77,3 @@ jobs:
           name: ${{ inputs.app_name }}-debug-apk
           path: ${{ inputs.project_path }}/app/build/outputs/apk/debug/app-debug.apk
           retention-days: 30
-
-      - name: Upload build diagnostics
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: build-recovery-diagnostics
-          path: |
-            build-recovery-result.txt
-            /tmp/gradle-build-*.log
-            /tmp/repair-response.json
-          if-no-files-found: ignore
-          retention-days: 14

@@ -1,7 +1,10 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
+  AlertTriangle,
   Check,
+  CheckCircle2,
+  Clock,
   Code2,
   Download,
   ExternalLink,
@@ -15,7 +18,11 @@ import {
 } from 'lucide-react';
 import { AndroidProject, CodeLanguage, ModuleId, PluginId } from '../../types/factory';
 import { PLUGIN_CATALOG } from '../../data/plugins';
-import { analyzeProjectSecurity, generateProjectFiles } from '../../services/androidGenerator';
+import {
+  analyzeProjectSecurity,
+  generateProjectFiles,
+  runProjectQualityAudit,
+} from '../../services/androidGenerator';
 import { getApiJson, getApiUrl, postAiJson } from '../../services/aiClient';
 import { AgentApiPayload, buildLocalAgentResponse } from '../../services/localAgentEngine';
 
@@ -99,12 +106,26 @@ export const AgentView: React.FC<AgentViewProps> = ({
     defaultRepo: null,
   });
   const [connectingGithub, setConnectingGithub] = useState(false);
+  const [reportTab, setReportTab] = useState<'overview' | 'checks' | 'permissions' | 'limitations'>('overview');
   const popupRef = useRef<Window | null>(null);
   const pollTimerRef = useRef<number | null>(null);
 
-  const activeFileCount = useMemo(
-    () => (activeProject ? generateProjectFiles(activeProject).length : 0),
+  const generatedBundle = useMemo(
+    () => (activeProject ? generateProjectFiles(activeProject) : []),
     [activeProject]
+  );
+  const activeFileCount = generatedBundle.length;
+  const qualityChecks = useMemo(
+    () => (activeProject ? runProjectQualityAudit(activeProject, generatedBundle) : []),
+    [activeProject, generatedBundle]
+  );
+  const checkCounts = useMemo(
+    () => ({
+      passed: qualityChecks.filter((c) => c.status === 'passed').length,
+      pending: qualityChecks.filter((c) => c.status === 'pending').length,
+      warning: qualityChecks.filter((c) => c.status === 'warning').length,
+    }),
+    [qualityChecks]
   );
 
   const stopPopupPolling = () => {
@@ -409,6 +430,18 @@ export const AgentView: React.FC<AgentViewProps> = ({
           )
             ? spec.navigationType
             : activeProject.navigationType || 'single',
+          domainCategory: spec.domainCategory || activeProject.domainCategory,
+          storageStrategy: spec.storageStrategy || activeProject.storageStrategy,
+          deviceCompatibility: spec.deviceCompatibility || activeProject.deviceCompatibility,
+          permissionNotes: Array.isArray(spec.permissionNotes)
+            ? spec.permissionNotes
+            : activeProject.permissionNotes || [],
+          dependenciesRationale: Array.isArray(spec.dependenciesRationale)
+            ? spec.dependenciesRationale
+            : activeProject.dependenciesRationale || [],
+          knownLimitations: Array.isArray(spec.knownLimitations)
+            ? spec.knownLimitations
+            : activeProject.knownLimitations || [],
           toolsIncluded: Array.isArray(spec.toolsIncluded)
             ? spec.toolsIncluded
             : activeProject.toolsIncluded || [],
@@ -478,6 +511,14 @@ export const AgentView: React.FC<AgentViewProps> = ({
           )
             ? spec.navigationType
             : 'single',
+          domainCategory: spec.domainCategory,
+          storageStrategy: spec.storageStrategy,
+          deviceCompatibility: spec.deviceCompatibility,
+          permissionNotes: Array.isArray(spec.permissionNotes) ? spec.permissionNotes : [],
+          dependenciesRationale: Array.isArray(spec.dependenciesRationale)
+            ? spec.dependenciesRationale
+            : [],
+          knownLimitations: Array.isArray(spec.knownLimitations) ? spec.knownLimitations : [],
           toolsIncluded: Array.isArray(spec.toolsIncluded) ? spec.toolsIncluded : [],
           sampleItems: Array.isArray(spec.sampleItems) ? spec.sampleItems : [],
           planApproved: true,
@@ -524,6 +565,8 @@ export const AgentView: React.FC<AgentViewProps> = ({
           updatedAt: new Date().toISOString(),
         };
 
+        const generatedFiles = generateProjectFiles(resultProject);
+        resultProject.testChecklist = runProjectQualityAudit(resultProject, generatedFiles);
         onCreateProjectFromAgent(resultProject);
         onNotify(
           runSource === 'local'
@@ -806,11 +849,178 @@ export const AgentView: React.FC<AgentViewProps> = ({
             </div>
           )}
 
-          {activeProject.toolsIncluded && activeProject.toolsIncluded.length > 0 && (
-            <div className="pt-3 border-t border-slate-200 dark:border-slate-800 text-xs text-slate-600 dark:text-slate-400">
-              {activeProject.toolsIncluded.join(' · ')}
+          {/* Delivery & Quality Report */}
+          <div className="pt-3 border-t border-slate-200 dark:border-slate-800 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h3 className="text-xs font-semibold text-slate-900 dark:text-slate-100">
+                Delivery &amp; Quality Report
+              </h3>
+              <span className="text-[11px] font-mono text-slate-500 dark:text-slate-400 tabular-nums">
+                {checkCounts.passed} static passed · {checkCounts.pending} pending device/CI · {checkCounts.warning} notices
+              </span>
             </div>
-          )}
+
+            <div className="flex flex-wrap items-center gap-1 border-b border-slate-200 dark:border-slate-800 pb-2">
+              {(
+                [
+                  { id: 'overview', label: 'Overview' },
+                  { id: 'checks', label: 'Tests & Audit' },
+                  { id: 'permissions', label: 'Permissions & Deps' },
+                  { id: 'limitations', label: 'Limitations' },
+                ] as const
+              ).map((tab) => (
+                <button
+                  key={tab.id}
+                  type="button"
+                  onClick={() => setReportTab(tab.id)}
+                  className={`min-h-[34px] px-3 py-1.5 text-xs font-medium rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                    reportTab === tab.id
+                      ? 'bg-slate-900 text-white dark:bg-teal-600'
+                      : 'text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800'
+                  }`}
+                >
+                  {tab.label}
+                </button>
+              ))}
+            </div>
+
+            {reportTab === 'overview' && (
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs text-slate-600 dark:text-slate-300">
+                <div className="space-y-1">
+                  <div className="font-medium text-slate-900 dark:text-slate-100">
+                    Sections ({activeProject.screens.length})
+                  </div>
+                  <p>{activeProject.screens.map((s) => s.name).join(' · ')}</p>
+                </div>
+                <div className="space-y-1">
+                  <div className="font-medium text-slate-900 dark:text-slate-100">
+                    Supported Android Versions
+                  </div>
+                  <p className="font-mono tabular-nums">
+                    API {activeProject.minSdk}–{activeProject.targetSdk} (Android 7.0+)
+                  </p>
+                </div>
+                <div className="space-y-1 sm:col-span-2">
+                  <div className="font-medium text-slate-900 dark:text-slate-100">
+                    Storage Strategy (Internal / SD / SAF)
+                  </div>
+                  <p>
+                    {activeProject.storageStrategy ||
+                      'Room SQLite local database with Android Storage Access Framework (SAF) support where required.'}
+                  </p>
+                </div>
+                {activeProject.deviceCompatibility && (
+                  <div className="space-y-1 sm:col-span-2">
+                    <div className="font-medium text-slate-900 dark:text-slate-100">
+                      Device Compatibility
+                    </div>
+                    <p>{activeProject.deviceCompatibility}</p>
+                  </div>
+                )}
+                {activeProject.toolsIncluded && activeProject.toolsIncluded.length > 0 && (
+                  <div className="space-y-1 sm:col-span-2">
+                    <div className="font-medium text-slate-900 dark:text-slate-100">
+                      Included Tools
+                    </div>
+                    <p>{activeProject.toolsIncluded.join(' · ')}</p>
+                  </div>
+                )}
+              </div>
+            )}
+
+            {reportTab === 'checks' && (
+              <div className="divide-y divide-slate-200 dark:divide-slate-800">
+                {qualityChecks.map((item) => (
+                  <div key={item.id} className="py-2.5 flex items-start gap-2.5 text-xs">
+                    {item.status === 'passed' ? (
+                      <CheckCircle2 className="w-4 h-4 text-teal-600 dark:text-teal-400 mt-0.5 shrink-0" />
+                    ) : item.status === 'pending' ? (
+                      <Clock className="w-4 h-4 text-slate-400 dark:text-slate-500 mt-0.5 shrink-0" />
+                    ) : (
+                      <AlertTriangle className="w-4 h-4 text-amber-500 mt-0.5 shrink-0" />
+                    )}
+                    <div className="min-w-0 space-y-0.5">
+                      <div className="font-medium text-slate-900 dark:text-slate-100">
+                        {item.check}
+                        <span className="ml-2 font-mono text-[11px] font-normal text-slate-500 dark:text-slate-400">
+                          {item.status}
+                        </span>
+                      </div>
+                      <p className="text-slate-600 dark:text-slate-400">{item.detail}</p>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+
+            {reportTab === 'permissions' && (
+              <div className="space-y-4 text-xs">
+                <div className="space-y-1.5">
+                  <div className="font-medium text-slate-900 dark:text-slate-100">
+                    Permissions &amp; Rationale
+                  </div>
+                  {activeProject.permissionNotes && activeProject.permissionNotes.length > 0 ? (
+                    <ul className="space-y-1.5 text-slate-600 dark:text-slate-400">
+                      {activeProject.permissionNotes.map((p, idx) => (
+                        <li key={idx}>
+                          <span className="font-mono text-slate-900 dark:text-slate-200">
+                            {p.permission}
+                          </span>
+                          {p.maxApi ? ` (maxSdk ${p.maxApi})` : p.minApi ? ` (minSdk ${p.minApi})` : ''}
+                          {' — '}
+                          {p.reason}
+                        </li>
+                      ))}
+                    </ul>
+                  ) : (
+                    <p className="text-slate-600 dark:text-slate-400">
+                      No broad storage permissions declared. Uses SAF / app-private storage.
+                    </p>
+                  )}
+                </div>
+
+                {activeProject.dependenciesRationale &&
+                  activeProject.dependenciesRationale.length > 0 && (
+                    <div className="space-y-1.5">
+                      <div className="font-medium text-slate-900 dark:text-slate-100">
+                        Key Libraries
+                      </div>
+                      <ul className="space-y-1.5 text-slate-600 dark:text-slate-400">
+                        {activeProject.dependenciesRationale.map((d, idx) => (
+                          <li key={idx}>
+                            <span className="font-mono text-slate-900 dark:text-slate-200">
+                              {d.library}
+                            </span>
+                            {' — '}
+                            {d.purpose}
+                          </li>
+                        ))}
+                      </ul>
+                    </div>
+                  )}
+              </div>
+            )}
+
+            {reportTab === 'limitations' && (
+              <div className="space-y-2 text-xs text-slate-600 dark:text-slate-400">
+                {activeProject.knownLimitations && activeProject.knownLimitations.length > 0 ? (
+                  <ul className="space-y-2">
+                    {activeProject.knownLimitations.map((lim, idx) => (
+                      <li key={idx} className="flex items-start gap-2">
+                        <AlertTriangle className="w-3.5 h-3.5 text-amber-500 mt-0.5 shrink-0" />
+                        <span>{lim}</span>
+                      </li>
+                    ))}
+                  </ul>
+                ) : (
+                  <p>
+                    Physical device permissions, SD card access, and real-device performance must be
+                    tested after installing the compiled APK.
+                  </p>
+                )}
+              </div>
+            )}
+          </div>
         </section>
       )}
 
