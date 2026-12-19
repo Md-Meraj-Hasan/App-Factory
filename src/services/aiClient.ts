@@ -47,6 +47,8 @@ export function setSavedServerUrl(raw: string): void {
   }
 }
 
+const DEFAULT_BACKEND_URL = 'https://app-factory-c7il.onrender.com';
+
 function getApiBaseUrl(): string {
   const saved = getSavedServerUrl();
   if (saved) return saved;
@@ -54,7 +56,7 @@ function getApiBaseUrl(): string {
     typeof import.meta !== 'undefined' && import.meta.env?.VITE_API_BASE_URL
       ? String(import.meta.env.VITE_API_BASE_URL).trim()
       : '';
-  return configured.replace(/\/+$/, '');
+  return (configured || DEFAULT_BACKEND_URL).replace(/\/+$/, '');
 }
 
 export function isNativeApk(): boolean {
