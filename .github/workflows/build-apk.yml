@@ -80,29 +80,45 @@ jobs:
           npx cap sync android
           python3 - <<'PY'
           from pathlib import Path
-          import re
+          import xml.etree.ElementTree as ET
           manifest = Path("android/app/src/main/AndroidManifest.xml")
-          xml = manifest.read_text(encoding="utf-8")
-          match = re.search(r'(<activity\b[^>]*android:name="[^"]*MainActivity"[^>]*>)', xml)
-          if not match:
-              raise SystemExit("Could not locate Capacitor MainActivity in AndroidManifest.xml")
-          opening = match.group(1)
-          if 'android:launchMode=' not in opening:
-              opening = opening[:-1] + ' android:launchMode="singleTask">'
-          if 'android:exported=' not in opening:
-              opening = opening[:-1] + ' android:exported="true">'
-          xml = xml[:match.start()] + opening + xml[match.end():]
-          if 'android:scheme="com.niceappfactory.studio"' not in xml:
-              intent_filter = """
-                  <intent-filter>
-                      <action android:name="android.intent.action.VIEW" />
-                      <category android:name="android.intent.category.DEFAULT" />
-                      <category android:name="android.intent.category.BROWSABLE" />
-                      <data android:scheme="com.niceappfactory.studio" android:host="oauth" android:path="/callback" />
-                  </intent-filter>"""
-              insert_at = match.start() + len(opening)
-              xml = xml[:insert_at] + intent_filter + xml[insert_at:]
-          manifest.write_text(xml, encoding="utf-8")
+          android_ns = "http://schemas.android.com/apk/res/android"
+          ET.register_namespace("android", android_ns)
+          tree = ET.parse(manifest)
+          root = tree.getroot()
+          name_attr = "{" + android_ns + "}name"
+          activity = None
+          for candidate in root.findall(".//activity"):
+              for intent in candidate.findall("intent-filter"):
+                  actions = [item.get(name_attr) for item in intent.findall("action")]
+                  categories = [item.get(name_attr) for item in intent.findall("category")]
+                  if "android.intent.action.MAIN" in actions and "android.intent.category.LAUNCHER" in categories:
+                      activity = candidate
+                      break
+              if activity is not None:
+                  break
+          if activity is None:
+              activity = next((item for item in root.findall(".//activity") if item.get(name_attr, "").endswith("MainActivity")), None)
+          if activity is None:
+              raise SystemExit("Could not locate the launcher activity in AndroidManifest.xml")
+          activity.set("{" + android_ns + "}launchMode", "singleTask")
+          activity.set("{" + android_ns + "}exported", "true")
+          has_oauth_filter = False
+          for intent in activity.findall("intent-filter"):
+              for data in intent.findall("data"):
+                  if data.get("{" + android_ns + "}scheme") == "com.niceappfactory.studio" and data.get("{" + android_ns + "}host") == "oauth":
+                      has_oauth_filter = True
+          if not has_oauth_filter:
+              intent = ET.SubElement(activity, "intent-filter")
+              ET.SubElement(intent, "action", {name_attr: "android.intent.action.VIEW"})
+              ET.SubElement(intent, "category", {name_attr: "android.intent.category.DEFAULT"})
+              ET.SubElement(intent, "category", {name_attr: "android.intent.category.BROWSABLE"})
+              ET.SubElement(intent, "data", {
+                  "{" + android_ns + "}scheme": "com.niceappfactory.studio",
+                  "{" + android_ns + "}host": "oauth",
+                  "{" + android_ns + "}path": "/callback",
+              })
+          tree.write(manifest, encoding="utf-8", xml_declaration=True)
           PY
           SDK_DIR="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
           if [ -z "$SDK_DIR" ]; then
