@@ -7,7 +7,7 @@ type WorkspaceFile = { path: string; content: string };
 type Mode = 'offline' | 'online_pro';
 type MobileBuilderSafPlugin = {
   pickSafFolder(): Promise<{ uri: string }>;
-  saveWorkspaceFilesToSaf(options: { treeUri: string; projectName: string; files: WorkspaceFile[] }): Promise<{ ok: boolean; written: number; projectName: string }>;
+  readWorkspaceFilesFromSaf(options: { treeUri: string }): Promise<{ ok: boolean; files: WorkspaceFile[]; count: number; totalBytes: number }>;\n  saveWorkspaceFilesToSaf(options: { treeUri: string; projectName: string; files: WorkspaceFile[] }): Promise<{ ok: boolean; written: number; projectName: string }>;
 };
 const MobileBuilderSaf = registerPlugin<MobileBuilderSafPlugin>('MobileBuilder');
 
@@ -240,6 +240,25 @@ export const CodeWorkspaceView: React.FC<{ onNotify: (message: string) => void }
     onNotify('Browser download started for the workspace files. Save them into your project folder.');
   };
 
+
+  const openProjectFromPhone = async () => {
+    try {
+      const picked = await MobileBuilderSaf.pickSafFolder();
+      if (!picked?.uri) return;
+      const loaded = await MobileBuilderSaf.readWorkspaceFilesFromSaf({ treeUri: picked.uri });
+      if (!loaded.files?.length) {
+        onNotify('Selected folder mein supported text/code files nahi mili. Project root folder select kijiye.');
+        return;
+      }
+      setFiles(loaded.files);
+      setSelected(loaded.files[0].path);
+      setResult(`Opened ${loaded.count} project file(s) from selected storage folder. Files are ready for review and code assistance.`);
+      onNotify(`Opened ${loaded.count} source file(s) from phone / SD card.`);
+    } catch (error) {
+      onNotify(error instanceof Error ? error.message : 'Could not open project folder.');
+    }
+  };
+
   const saveProjectToPhone = async () => {
     if (!files.length) { onNotify('Save karne ke liye pehle project files add kijiye.'); return; }
     if (!/^[a-z0-9][a-z0-9 -]{0,48}$/i.test(projectName.trim())) {
@@ -271,7 +290,7 @@ export const CodeWorkspaceView: React.FC<{ onNotify: (message: string) => void }
       </div>
       <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
         <input value={projectName} onChange={e => setProjectName(e.target.value)} placeholder="Project name" className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-transparent px-3 py-2 text-sm" />
-        <label className="flex items-center justify-center gap-2 rounded-lg border border-dashed border-slate-300 dark:border-slate-700 px-3 py-2 text-sm cursor-pointer"><FolderOpen className="w-4 h-4"/> Open source files <input type="file" multiple onChange={openFiles} className="hidden"/></label>
+        <button type="button" onClick={openProjectFromPhone} className="flex items-center justify-center gap-2 rounded-lg border border-dashed border-slate-300 dark:border-slate-700 px-3 py-2 text-sm"><FolderOpen className="w-4 h-4"/> Open project from phone / SD</button><label className="flex items-center justify-center gap-2 rounded-lg border border-dashed border-slate-300 dark:border-slate-700 px-3 py-2 text-sm cursor-pointer"><FolderOpen className="w-4 h-4"/> Open source files <input type="file" multiple onChange={openFiles} className="hidden"/></label>
       </div>
       {mode === 'offline' ? <div className="rounded-xl bg-amber-500/10 border border-amber-500/20 p-3 text-xs text-amber-700 dark:text-amber-300">Offline helper: Data Science/ML starter code and limited safe source edits. Full local AI model is not integrated yet.</div> : <div className="rounded-xl bg-teal-500/10 border border-teal-500/20 p-3 text-xs text-teal-700 dark:text-teal-300">Online AI: generate and repair code across programming languages using the connected AI backend.</div>}
       <div className="space-y-2"><label className="text-xs font-semibold">Requirement / Error / Requested change</label><textarea value={prompt} onChange={e => setPrompt(e.target.value)} rows={3} placeholder={mode === 'offline' ? 'e.g. Create a Pandas data cleaning starter, add missing-value report...' : 'e.g. Build a complete FastAPI service, fix this traceback, refactor these files...'} className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3 py-2 text-sm font-mono"/></div>
