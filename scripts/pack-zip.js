@@ -6,6 +6,7 @@ const OUTPUT_ZIP = path.join('public', 'Nice-App-Factory-GitHub-Repo.zip');
 const IGNORED_ENTRIES = new Set([
   'node_modules',
   'dist',
+  'android',
   '.git',
   '.cache',
   '.aistudio',

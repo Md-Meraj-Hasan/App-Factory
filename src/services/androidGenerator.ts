@@ -1113,7 +1113,7 @@ jobs:
           java-version: 17
 
       - name: Setup Android SDK
-        uses: android-actions/setup-android@v3
+        uses: android-actions/setup-android@v4
         with:
           packages: 'platform-tools platforms;android-${project.targetSdk} build-tools;${project.targetSdk}.0.0'
 

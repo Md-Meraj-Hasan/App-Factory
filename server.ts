@@ -27,7 +27,7 @@ function addDirToZip(dirPath: string, zipFolder: JSZip) {
   const items = fs.readdirSync(dirPath);
   for (const item of items) {
     if (
-      ['node_modules', 'dist', '.git', '.cache', '.aistudio', 'coverage', '.DS_Store', 'server.js', '.env'].includes(item)
+      ['node_modules', 'dist', 'android', '.git', '.cache', '.aistudio', 'coverage', '.DS_Store', 'server.js', '.env'].includes(item)
     ) {
       continue;
     }
@@ -705,13 +705,17 @@ ${fileContent || '(No file content attached)'}`,
   if (isProd) {
     const distDir = path.join(ROOT_DIR, 'dist');
     app.use(express.static(distDir));
-    app.get('/{*splat}', (_req, res) => {
+    app.get('*', (_req, res) => {
       res.sendFile(path.join(distDir, 'index.html'));
     });
   } else {
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
-      server: { middlewareMode: true },
+      server: {
+        middlewareMode: true,
+        hmr: process.env.DISABLE_HMR === 'true' ? false : undefined,
+        ws: process.env.DISABLE_HMR === 'true' ? false : undefined,
+      },
       appType: 'spa',
     });
     app.use(vite.middlewares);
