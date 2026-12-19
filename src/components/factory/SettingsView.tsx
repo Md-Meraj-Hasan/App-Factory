@@ -37,9 +37,9 @@ interface AuthStatusPayload {
 }
 
 const DEFAULT_DEV_CALLBACK =
-  'https://ais-dev-ethe5gveojel45cot5kbzh-235729300126.europe-west2.run.app/auth/callback';
+  'https://app-factory-c7il.onrender.com/auth/callback';
 const DEFAULT_SHARED_CALLBACK =
-  'https://ais-pre-ethe5gveojel45cot5kbzh-235729300126.europe-west2.run.app/auth/callback';
+  'https://app-factory-c7il.onrender.com/auth/callback';
 
 export const SettingsView: React.FC<SettingsViewProps> = ({ theme, onSetTheme, onNotify }) => {
   const [serverUrl, setServerUrl] = useState<string>(() => getSavedServerUrl());
@@ -210,7 +210,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ theme, onSetTheme, o
             type="url"
             value={serverUrl}
             onChange={(e) => setServerUrl(e.target.value)}
-            placeholder="https://ais-pre-ethe5gveojel45cot5kbzh-235729300126.europe-west2.run.app"
+            placeholder="https://app-factory-c7il.onrender.com"
             className="flex-1 min-h-[44px] px-3.5 text-sm rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-teal-500/40"
           />
           <button
