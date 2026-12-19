@@ -21,7 +21,21 @@ export type ComponentType =
   | 'card'
   | 'image'
   | 'list'
-  | 'tabs';
+  | 'tabs'
+  | 'switch'
+  | 'chip_group'
+  | 'fab'
+  | 'stat_row';
+
+export type ComponentAction =
+  | 'none'
+  | 'navigate'
+  | 'add_record'
+  | 'toggle_theme'
+  | 'filter'
+  | 'share'
+  | 'search'
+  | 'open_plugin';
 
 export type PluginId =
   | 'media3'
@@ -42,6 +56,8 @@ export interface UiComponent {
   widthMode: 'match_parent' | 'wrap_content';
   marginTopDp?: number;
   textSizeSp?: number;
+  actionType?: ComponentAction;
+  actionTarget?: string;
 }
 
 export interface ScreenSpec {
@@ -125,6 +141,10 @@ export interface AndroidProject {
   minSdk: number;
   targetSdk: number;
   primaryColor: string;
+  secondaryColor?: string;
+  navigationType?: 'bottom_nav' | 'tabs' | 'single' | 'drawer';
+  toolsIncluded?: string[];
+  sampleItems?: string[];
   planApproved: boolean;
   features: string[];
   architectureNotes: string[];

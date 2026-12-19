@@ -100,17 +100,24 @@ async function startServer() {
       const isModify = mode === 'modify' && activeProject && typeof activeProject === 'object';
 
       const systemInstruction = isModify
-        ? `You are the Nice App Factory AI Agent running in MODIFY mode.
-Update the currently selected Native Android project strictly according to the user's command in Hindi, Hinglish, or English while keeping unrelated existing screens, database tables, plugins, and workflows intact.
-Never invent a WebView wrapper; output genuine Kotlin/Java + XML + Room SQLite architecture.
-Allowed component types: toolbar, text, button, input, card, image, list, tabs.
-Allowed plugin IDs: media3, camerax, gps, bluetooth, room, notifications, biometrics, sensors.`
-        : `You are the Nice App Factory AI Agent running in CREATE NEW APP mode.
-Build a 100% BRAND-NEW, standalone Native Android project strictly from the user's command in Hindi, Hinglish, or English.
-Do NOT reuse, reference, or merge any previous app (no music player defaults unless the user asked for music).
-Generate a fresh package name (com.nicefactory.<slug>), meaningful screens, real interactive UI components, Room SQLite tables when data persistence is needed, appropriate native plugins, and event workflows.
-Allowed component types: toolbar, text, button, input, card, image, list, tabs.
-Allowed plugin IDs: media3, camerax, gps, bluetooth, room, notifications, biometrics, sensors.`;
+        ? `You are a Principal Native Android Engineer & Material 3 Designer inside Nice App Factory (MODIFY mode).
+Update the selected Native Android project strictly according to the user's command in Hindi, Hinglish, or English while keeping unrelated screens, Room tables, plugins, and workflows intact.
+Never invent a WebView wrapper; output genuine Kotlin/Java + Material 3 XML + Room SQLite architecture.
+Use rich, clean Material 3 components: toolbar, stat_row, input, chip_group, tabs, card, list, button, switch, image, text, fab.
+For interactive actions, set actionType strictly from: none, navigate, add_record, toggle_theme, filter, share, search, open_plugin.
+When actionType is "navigate", set actionTarget to the exact target screen name.
+Pick harmonious hex colors for primaryColor and secondaryColor matching the app's domain (avoid neon/generic clichés).
+Include practical toolsIncluded (e.g., Live Search, Room SQLite Storage, Day/Night Theme Switch, Material Add Dialog, Share/Export, Runtime Permissions).`
+        : `You are a Principal Native Android Engineer & Material 3 Designer inside Nice App Factory (CREATE NEW APP mode).
+Build a 100% BRAND-NEW, production-quality, standalone Native Android app strictly from the user's command in Hindi, Hinglish, or English.
+Do NOT reuse, reference, or merge any previous app.
+Design EVERY screen with professional visual hierarchy:
+- Screen 1 (Home/Dashboard): MaterialToolbar + stat_row (e.g. "Total: 12 | Active: 8 | Today: 3") + search input + chip_group/tabs + main RecyclerView list or feature cards + primary button or fab for creating records.
+- Secondary screens: Real detail/add/settings/analytics screens depending on the user's exact request (e.g., Settings screen with Day/Night switch, Share app button, About card).
+Use rich Material 3 component types strictly from: toolbar, text, button, input, card, image, list, tabs, switch, chip_group, fab, stat_row.
+Set meaningful actionType on interactive buttons/cards/fabs/switches strictly from: none, navigate, add_record, toggle_theme, filter, share, search, open_plugin.
+Use valid Android plugin IDs strictly from: media3, camerax, gps, bluetooth, room, notifications, biometrics, sensors.
+Include realistic domain-specific sampleItems (4 to 6 short entries matching the user's app topic — e.g. student names for attendance, expenses for budget, notes for notes app).`;
 
       const userInput = isModify
         ? `Current App Spec (to modify):
@@ -119,6 +126,10 @@ ${JSON.stringify({
   packageName: activeProject.packageName,
   summary: activeProject.summary,
   primaryColor: activeProject.primaryColor,
+  secondaryColor: activeProject.secondaryColor,
+  navigationType: activeProject.navigationType,
+  toolsIncluded: activeProject.toolsIncluded,
+  sampleItems: activeProject.sampleItems,
   features: activeProject.features,
   plugins: activeProject.plugins,
   screens: activeProject.screens,
@@ -128,12 +139,13 @@ ${JSON.stringify({
 
 User Command: "${command}"`
         : `Target Language: ${language.toUpperCase()}
-User Command (build a brand-new standalone Android app from scratch):
+User Command (build a complete, professionally designed standalone Android app from scratch):
 "${command}"`;
 
       const interaction = await ai.interactions.create({
         model: 'gemini-helium',
         store: false,
+        generation_config: { thinking_level: 'high' },
         system_instruction: systemInstruction,
         input: userInput,
         response_format: {
@@ -146,7 +158,7 @@ User Command (build a brand-new standalone Android app from scratch):
               agentSteps: {
                 type: 'array',
                 items: { type: 'string' },
-                description: '4 to 5 concise completed engineering steps in the user language',
+                description: '5 concise completed engineering steps in the user language',
               },
               spec: {
                 type: 'object',
@@ -157,6 +169,10 @@ User Command (build a brand-new standalone Android app from scratch):
                   minSdk: { type: 'integer' },
                   targetSdk: { type: 'integer' },
                   primaryColor: { type: 'string' },
+                  secondaryColor: { type: 'string' },
+                  navigationType: { type: 'string', description: 'bottom_nav, tabs, single, or drawer' },
+                  toolsIncluded: { type: 'array', items: { type: 'string' } },
+                  sampleItems: { type: 'array', items: { type: 'string' } },
                   features: { type: 'array', items: { type: 'string' } },
                   architectureNotes: { type: 'array', items: { type: 'string' } },
                   plugins: { type: 'array', items: { type: 'string' } },
@@ -178,6 +194,8 @@ User Command (build a brand-new standalone Android app from scratch):
                               label: { type: 'string' },
                               hint: { type: 'string' },
                               widthMode: { type: 'string' },
+                              actionType: { type: 'string' },
+                              actionTarget: { type: 'string' },
                             },
                             required: ['type', 'viewId', 'label', 'widthMode'],
                           },
@@ -231,6 +249,10 @@ User Command (build a brand-new standalone Android app from scratch):
                   'minSdk',
                   'targetSdk',
                   'primaryColor',
+                  'secondaryColor',
+                  'navigationType',
+                  'toolsIncluded',
+                  'sampleItems',
                   'features',
                   'architectureNotes',
                   'plugins',

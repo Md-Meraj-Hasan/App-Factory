@@ -116,9 +116,20 @@ export const AgentView: React.FC<AgentViewProps> = ({
         description: s.description || '',
         components: (Array.isArray(s.components) ? s.components : []).map((c: any, ci: number) => ({
           id: `cmp-${Date.now()}-${si}-${ci}`,
-          type: ['toolbar', 'text', 'button', 'input', 'card', 'image', 'list', 'tabs'].includes(
-            c.type
-          )
+          type: [
+            'toolbar',
+            'text',
+            'button',
+            'input',
+            'card',
+            'image',
+            'list',
+            'tabs',
+            'switch',
+            'chip_group',
+            'fab',
+            'stat_row',
+          ].includes(c.type)
             ? c.type
             : 'text',
           viewId: c.viewId || `view${si}_${ci}`,
@@ -126,6 +137,19 @@ export const AgentView: React.FC<AgentViewProps> = ({
           hint: c.hint || undefined,
           widthMode: c.widthMode === 'wrap_content' ? 'wrap_content' : 'match_parent',
           marginTopDp: ci === 0 ? 0 : 12,
+          actionType: [
+            'none',
+            'navigate',
+            'add_record',
+            'toggle_theme',
+            'filter',
+            'share',
+            'search',
+            'open_plugin',
+          ].includes(c.actionType)
+            ? c.actionType
+            : 'none',
+          actionTarget: c.actionTarget || undefined,
         })),
       }));
 
@@ -166,6 +190,16 @@ export const AgentView: React.FC<AgentViewProps> = ({
           packageName: spec.packageName || activeProject.packageName,
           summary: spec.summary || activeProject.summary,
           primaryColor: spec.primaryColor || activeProject.primaryColor,
+          secondaryColor: spec.secondaryColor || activeProject.secondaryColor,
+          navigationType: ['bottom_nav', 'tabs', 'single', 'drawer'].includes(spec.navigationType)
+            ? spec.navigationType
+            : activeProject.navigationType || 'single',
+          toolsIncluded: Array.isArray(spec.toolsIncluded)
+            ? spec.toolsIncluded
+            : activeProject.toolsIncluded || [],
+          sampleItems: Array.isArray(spec.sampleItems)
+            ? spec.sampleItems
+            : activeProject.sampleItems || [],
           features: Array.isArray(spec.features) ? spec.features : activeProject.features,
           architectureNotes: Array.isArray(spec.architectureNotes)
             ? spec.architectureNotes
@@ -223,6 +257,12 @@ export const AgentView: React.FC<AgentViewProps> = ({
           minSdk: Number(spec.minSdk) || 24,
           targetSdk: Number(spec.targetSdk) || 35,
           primaryColor: spec.primaryColor || '#0D9488',
+          secondaryColor: spec.secondaryColor || '#334155',
+          navigationType: ['bottom_nav', 'tabs', 'single', 'drawer'].includes(spec.navigationType)
+            ? spec.navigationType
+            : 'single',
+          toolsIncluded: Array.isArray(spec.toolsIncluded) ? spec.toolsIncluded : [],
+          sampleItems: Array.isArray(spec.sampleItems) ? spec.sampleItems : [],
           planApproved: true,
           features: Array.isArray(spec.features) ? spec.features : [],
           architectureNotes: Array.isArray(spec.architectureNotes) ? spec.architectureNotes : [],
@@ -426,49 +466,60 @@ export const AgentView: React.FC<AgentViewProps> = ({
         )}
       </section>
 
-      {/* Active Generated App Summary */}
+      {/* Active Generated App Summary & Built-in Tools */}
       {activeProject && (
-        <section className="p-5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 flex flex-col lg:flex-row lg:items-center justify-between gap-5">
-          <div className="space-y-1.5 min-w-0">
-            <div className="text-xs font-mono text-teal-600 dark:text-teal-400 tabular-nums">
-              Active Standalone App · v{activeProject.buildConfig.versionName} (build{' '}
-              {activeProject.buildConfig.versionCode})
+        <section className="p-5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 space-y-4">
+          <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-5">
+            <div className="space-y-1.5 min-w-0">
+              <div className="text-xs font-mono text-teal-600 dark:text-teal-400 tabular-nums">
+                Active Standalone App · v{activeProject.buildConfig.versionName} (build{' '}
+                {activeProject.buildConfig.versionCode})
+              </div>
+              <h2 className="text-lg font-semibold text-slate-900 dark:text-slate-50 truncate">
+                {activeProject.name}
+              </h2>
+              <p className="text-xs text-slate-500 dark:text-slate-400 font-mono truncate">
+                {activeProject.packageName} · {activeProject.screens.length} screens ·{' '}
+                {activeProject.tables.length} tables · {activeFileCount} native files
+              </p>
             </div>
-            <h2 className="text-lg font-semibold text-slate-900 dark:text-slate-50 truncate">
-              {activeProject.name}
-            </h2>
-            <p className="text-xs text-slate-500 dark:text-slate-400 font-mono truncate">
-              {activeProject.packageName} · {activeProject.screens.length} screens ·{' '}
-              {activeProject.tables.length} tables · {activeFileCount} native files
-            </p>
+
+            <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+              <button
+                type="button"
+                onClick={() => onExportAndroidZip(activeProject)}
+                className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium text-white bg-teal-600 hover:bg-teal-500 rounded-lg whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                <Download className="w-3.5 h-3.5" />
+                Download APK Project ZIP
+              </button>
+              <button
+                type="button"
+                onClick={() => onNavigate('designer')}
+                className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                <LayoutGrid className="w-3.5 h-3.5" />
+                GUI Designer
+              </button>
+              <button
+                type="button"
+                onClick={() => onNavigate('code')}
+                className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                <Code2 className="w-3.5 h-3.5" />
+                Source Code
+              </button>
+            </div>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2.5 shrink-0">
-            <button
-              type="button"
-              onClick={() => onExportAndroidZip(activeProject)}
-              className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium text-white bg-teal-600 hover:bg-teal-500 rounded-lg whitespace-nowrap shrink-0 cursor-pointer"
-            >
-              <Download className="w-3.5 h-3.5" />
-              Download APK Project ZIP
-            </button>
-            <button
-              type="button"
-              onClick={() => onNavigate('designer')}
-              className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 whitespace-nowrap shrink-0 cursor-pointer"
-            >
-              <LayoutGrid className="w-3.5 h-3.5" />
-              GUI Designer
-            </button>
-            <button
-              type="button"
-              onClick={() => onNavigate('code')}
-              className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 whitespace-nowrap shrink-0 cursor-pointer"
-            >
-              <Code2 className="w-3.5 h-3.5" />
-              Source Code
-            </button>
-          </div>
+          {activeProject.toolsIncluded && activeProject.toolsIncluded.length > 0 && (
+            <div className="pt-3 border-t border-slate-200 dark:border-slate-800 text-xs text-slate-600 dark:text-slate-400">
+              <span className="font-medium text-slate-900 dark:text-slate-200 mr-2">
+                Included tools:
+              </span>
+              {activeProject.toolsIncluded.join(' · ')}
+            </div>
+          )}
         </section>
       )}
 

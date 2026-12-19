@@ -20,13 +20,17 @@ interface DesignerViewProps {
 
 const PALETTE: { type: ComponentType; label: string; defaultText: string }[] = [
   { type: 'toolbar', label: 'Toolbar', defaultText: 'Screen Title' },
+  { type: 'stat_row', label: 'Stat Row', defaultText: 'Total: 12 | Active: 8 | Done: 4' },
   { type: 'text', label: 'TextView', defaultText: 'Headline text' },
   { type: 'input', label: 'EditText', defaultText: 'Search or enter value' },
-  { type: 'button', label: 'Button', defaultText: 'Primary Action' },
-  { type: 'card', label: 'Material Card', defaultText: 'Summary Card' },
-  { type: 'image', label: 'ImageView', defaultText: 'Media Banner' },
+  { type: 'chip_group', label: 'Chips', defaultText: 'All | Recent | Saved' },
   { type: 'tabs', label: 'TabLayout', defaultText: 'All | Recent | Saved' },
+  { type: 'card', label: 'Material Card', defaultText: 'Summary Card' },
+  { type: 'switch', label: 'Switch', defaultText: 'Enable Dark Theme' },
+  { type: 'image', label: 'ImageView', defaultText: 'Media Banner' },
   { type: 'list', label: 'RecyclerView', defaultText: 'Scrollable Data List' },
+  { type: 'button', label: 'Button', defaultText: 'Primary Action' },
+  { type: 'fab', label: 'FAB', defaultText: 'Add New' },
 ];
 
 export const DesignerView: React.FC<DesignerViewProps> = ({
@@ -172,7 +176,20 @@ export const DesignerView: React.FC<DesignerViewProps> = ({
 
       const nextComponents: UiComponent[] = (data.components || []).map((c: any, idx: number) => ({
         id: `ai-${Date.now()}-${idx}`,
-        type: ['toolbar', 'text', 'button', 'input', 'card', 'image', 'list', 'tabs'].includes(c.type)
+        type: [
+          'toolbar',
+          'text',
+          'button',
+          'input',
+          'card',
+          'image',
+          'list',
+          'tabs',
+          'switch',
+          'chip_group',
+          'fab',
+          'stat_row',
+        ].includes(c.type)
           ? c.type
           : 'text',
         viewId: c.viewId || `view${idx + 1}`,
@@ -521,6 +538,75 @@ export const DesignerView: React.FC<DesignerViewProps> = ({
                         {comp.label}
                       </div>
                     )}
+                    {comp.type === 'stat_row' && (
+                      <div className="grid grid-cols-3 gap-1.5">
+                        {comp.label
+                          .split('|')
+                          .map((t) => t.trim())
+                          .filter(Boolean)
+                          .slice(0, 3)
+                          .map((pair, pi) => {
+                            const [k, v] = pair.includes(':') ? pair.split(':') : [pair, '—'];
+                            return (
+                              <div
+                                key={pi}
+                                className={`p-2 rounded-lg border ${
+                                  previewTheme === 'dark'
+                                    ? 'bg-slate-900 border-slate-800'
+                                    : 'bg-slate-50 border-slate-200'
+                                }`}
+                              >
+                                <div className="text-sm font-semibold tabular-nums">{(v || '0').trim()}</div>
+                                <div className="text-[10px] opacity-60 truncate">{(k || 'Item').trim()}</div>
+                              </div>
+                            );
+                          })}
+                      </div>
+                    )}
+                    {comp.type === 'chip_group' && (
+                      <div className="flex flex-wrap gap-1.5 px-0.5">
+                        {comp.label
+                          .split('|')
+                          .map((t) => t.trim())
+                          .filter(Boolean)
+                          .map((chip, ci) => (
+                            <span
+                              key={ci}
+                              className={`text-[11px] px-2.5 py-1 rounded-full border ${
+                                ci === 0
+                                  ? 'text-white border-transparent'
+                                  : previewTheme === 'dark'
+                                    ? 'border-slate-700 opacity-75'
+                                    : 'border-slate-300 opacity-80'
+                              }`}
+                              style={ci === 0 ? { backgroundColor: project.primaryColor } : undefined}
+                            >
+                              {chip}
+                            </span>
+                          ))}
+                      </div>
+                    )}
+                    {comp.type === 'switch' && (
+                      <div className="flex items-center justify-between px-1 py-1.5 text-xs">
+                        <span>{comp.label}</span>
+                        <span
+                          className="w-9 h-5 rounded-full p-0.5 flex justify-end"
+                          style={{ backgroundColor: project.primaryColor }}
+                        >
+                          <span className="w-4 h-4 rounded-full bg-white" />
+                        </span>
+                      </div>
+                    )}
+                    {comp.type === 'fab' && (
+                      <div className="flex justify-end pt-1">
+                        <span
+                          className="inline-flex items-center gap-1 px-4 py-2 text-xs font-semibold text-white rounded-xl"
+                          style={{ backgroundColor: project.primaryColor }}
+                        >
+                          + {comp.label}
+                        </span>
+                      </div>
+                    )}
                     {comp.type === 'list' && (
                       <div
                         className={`rounded-xl border divide-y ${
@@ -529,10 +615,13 @@ export const DesignerView: React.FC<DesignerViewProps> = ({
                             : 'border-slate-200 divide-slate-200 bg-slate-50'
                         }`}
                       >
-                        {[1, 2, 3].map((row) => (
-                          <div key={row} className="px-3 py-2 text-xs flex justify-between opacity-80">
-                            <span>{comp.label} #{row}</span>
-                            <span className="font-mono opacity-50">item</span>
+                        {(project.sampleItems && project.sampleItems.length > 0
+                          ? project.sampleItems.slice(0, 3)
+                          : [`${comp.label} #1`, `${comp.label} #2`, `${comp.label} #3`]
+                        ).map((row, rIdx) => (
+                          <div key={rIdx} className="px-3 py-2 text-xs flex justify-between opacity-85">
+                            <span className="truncate">{row}</span>
+                            <span className="font-mono opacity-45 shrink-0 ml-2">saved</span>
                           </div>
                         ))}
                       </div>
