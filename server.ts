@@ -668,6 +668,97 @@ User Change Request:
     }
   });
 
+  // AI Build Recovery API: analyze a real CI failure and return verified, file-scoped patches.
+  // The caller must still run Gradle again; this endpoint never reports a build as successful.
+  const buildRepairRequests = new Map<string, { count: number; resetAt: number }>();
+  app.post('/api/ai/repair-build', async (req, res) => {
+    try {
+      const ip = req.ip || req.socket.remoteAddress || 'unknown';
+      const now = Date.now();
+      const current = buildRepairRequests.get(ip);
+      if (current && current.resetAt > now && current.count >= 5) {
+        res.status(429).json({ error: 'Build repair rate limit reached. Try again later.' });
+        return;
+      }
+      const windowState = current && current.resetAt > now
+        ? current
+        : { count: 0, resetAt: now + 15 * 60 * 1000 };
+      windowState.count += 1;
+      buildRepairRequests.set(ip, windowState);
+
+      const buildLog = typeof req.body?.buildLog === 'string' ? req.body.buildLog.slice(-60000) : '';
+      const projectPath = typeof req.body?.projectPath === 'string' ? req.body.projectPath : '';
+      const files = req.body?.files && typeof req.body.files === 'object' && !Array.isArray(req.body.files)
+        ? req.body.files as Record<string, unknown>
+        : {};
+      if (!buildLog || !/^generated-apps\/[a-z0-9][a-z0-9-]{0,40}$/.test(projectPath)) {
+        res.status(400).json({ error: 'A valid generated project path and build log are required.' });
+        return;
+      }
+      const safeFiles: Record<string, string> = {};
+      for (const [name, value] of Object.entries(files).slice(0, 80)) {
+        if (typeof value !== 'string' || value.length > 180000) continue;
+        const clean = name.replace(/\\/g, '/');
+        if (clean.startsWith(projectPath + '/') && !clean.split('/').some((part) => part === '..') &&
+            /\.(kt|java|kts|gradle|xml|properties)$/.test(clean)) {
+          safeFiles[clean] = value;
+        }
+      }
+      if (Object.keys(safeFiles).length === 0) {
+        res.status(400).json({ error: 'No eligible Android source files were supplied for repair.' });
+        return;
+      }
+
+      const ai = getGeminiClient();
+      const interaction = await ai.interactions.create({
+        model: 'gemini-helium',
+        store: false,
+        system_instruction: `You are the autonomous Android CI Build Recovery Engineer for Nice App Factory.
+Diagnose the supplied real Gradle/Kotlin/Java/Room/AAPT2/manifest build failure. Return ONLY minimal, correct patches to existing files.
+Rules: preserve app behavior and architecture; never delete features, tests, permissions, database data, or unrelated code; never silence errors or weaken validation; do not change dependency versions unless the log proves it is necessary.
+Room: @PrimaryKey(autoGenerate=true) must use Int or Long and SQLite INTEGER PRIMARY KEY semantics. Fix dependent DAO/query errors only when they are consequences of the root error.
+Only patch paths included in supplied files, and return complete replacement contents. If uncertain, return no patches with a clear diagnosis. Do not claim the build is fixed; Gradle must verify it.`,
+        input: `Project: ${projectPath}\nBuild failure log (latest output):\n${buildLog}\n\nAvailable project files (path => complete contents):\n${JSON.stringify(safeFiles)}`,
+        response_format: {
+          type: 'text',
+          mime_type: 'application/json',
+          schema: {
+            type: 'object',
+            properties: {
+              diagnosis: { type: 'string' },
+              patches: {
+                type: 'array',
+                items: {
+                  type: 'object',
+                  properties: {
+                    path: { type: 'string' },
+                    content: { type: 'string' },
+                    reason: { type: 'string' }
+                  },
+                  required: ['path', 'content', 'reason']
+                }
+              },
+              verification: { type: 'string' }
+            },
+            required: ['diagnosis', 'patches', 'verification']
+          }
+        }
+      });
+      const rawText = interaction.output_text?.trim();
+      if (!rawText) throw new Error('AI returned an empty build-repair response.');
+      const result = JSON.parse(rawText) as { diagnosis?: string; patches?: Array<{path:string;content:string;reason:string}>; verification?: string };
+      const patches = (Array.isArray(result.patches) ? result.patches : []).filter((patch) =>
+        patch && typeof patch.path === 'string' && typeof patch.content === 'string' &&
+        Object.prototype.hasOwnProperty.call(safeFiles, patch.path) &&
+        patch.content.length <= 180000
+      );
+      res.json({ diagnosis: result.diagnosis || 'Build error analyzed.', patches, verification: result.verification || 'Re-run Gradle to verify.' });
+    } catch (err) {
+      const mapped = extractGeminiError(err);
+      res.status(mapped.status).json({ error: mapped.message });
+    }
+  });
+
   // AI Automatic Error Repair: Diagnose real build log and produce targeted source patch
   app.post('/api/ai/repair', async (req, res) => {
     try {
