@@ -2889,14 +2889,43 @@ jobs:
           gradle-version: 8.7
           validate-wrappers: false
 
-      - name: Run Unit Tests & Build Debug APK
-        run: gradle testDebugUnitTest assembleDebug --no-daemon --stacktrace
+      - name: Run Unit Tests & Build ${project.buildConfig.artifactType === 'aab' ? 'Release AAB' : project.buildConfig.artifactType === 'apk_release' ? 'Release APK' : 'Debug APK'}
+        run: ${
+          project.buildConfig.artifactType === 'aab'
+            ? 'gradle testDebugUnitTest bundleRelease --no-daemon --stacktrace'
+            : project.buildConfig.artifactType === 'apk_release'
+              ? 'gradle testDebugUnitTest assembleRelease --no-daemon --stacktrace'
+              : 'gradle testDebugUnitTest assembleDebug --no-daemon --stacktrace'
+        }
 
-      - name: Upload Debug APK
+      - name: Generate SHA-256 Verification Checksum
+        run: sha256sum ${
+          project.buildConfig.artifactType === 'aab'
+            ? 'app/build/outputs/bundle/release/*.aab'
+            : project.buildConfig.artifactType === 'apk_release'
+              ? 'app/build/outputs/apk/release/*.apk'
+              : 'app/build/outputs/apk/debug/app-debug.apk'
+        } > artifact.sha256.txt && cat artifact.sha256.txt
+
+      - name: Upload Build Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: ${project.name.replace(/[^a-zA-Z0-9-]/g, '-')}-v${project.buildConfig.versionName}-debug-apk
-          path: app/build/outputs/apk/debug/app-debug.apk
+          name: ${project.name.replace(/[^a-zA-Z0-9-]/g, '-')}-v${project.buildConfig.versionName}-${
+            project.buildConfig.artifactType === 'aab'
+              ? 'release-aab'
+              : project.buildConfig.artifactType === 'apk_release'
+                ? 'release-apk'
+                : 'debug-apk'
+          }
+          path: |
+            ${
+              project.buildConfig.artifactType === 'aab'
+                ? 'app/build/outputs/bundle/release/*.aab'
+                : project.buildConfig.artifactType === 'apk_release'
+                  ? 'app/build/outputs/apk/release/*.apk'
+                  : 'app/build/outputs/apk/debug/app-debug.apk'
+            }
+            artifact.sha256.txt
 `,
   });
 
@@ -3402,4 +3431,60 @@ export function runProjectQualityAudit(
   }
 
   return checks;
+}
+
+export function generateComposePreviewForScreen(
+  screen: ScreenSpec,
+  project: AndroidProject
+): string {
+  const fnName = `${toClassName(screen.name, 'Main').replace(/Activity$/i, '')}Screen`;
+  const body = screen.components
+    .map((c) => {
+      const label = escapeKotlin(c.label || 'Label');
+      switch (c.type) {
+        case 'toolbar':
+          return `        TopAppBar(title = { Text("${label}") })`;
+        case 'text':
+          return `        Text(text = "${label}", style = MaterialTheme.typography.bodyLarge)`;
+        case 'button':
+        case 'fab':
+          return `        Button(onClick = { /* ${c.actionType || 'none'} */ }, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {\n            Text("${label}")\n        }`;
+        case 'input':
+          return `        OutlinedTextField(value = "", onValueChange = {}, label = { Text("${label}") }, modifier = Modifier.fillMaxWidth())`;
+        case 'switch':
+          return `        Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {\n            Text("${label}", modifier = Modifier.weight(1f))\n            Switch(checked = false, onCheckedChange = {})\n        }`;
+        case 'card':
+          return `        Card(modifier = Modifier.fillMaxWidth()) {\n            Text("${label}", modifier = Modifier.padding(16.dp))\n        }`;
+        case 'list':
+          return `        LazyColumn(modifier = Modifier.fillMaxWidth()) {\n            item { Text("${label}") }\n        }`;
+        default:
+          return `        Text("${label}")`;
+      }
+    })
+    .join('\n');
+
+  return `package ${project.packageName}.ui.compose
+
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.material3.*
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
+
+// Synced Jetpack Compose preview for ${screen.layoutName}.xml
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun ${fnName}() {
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+${body || '        Text("Empty screen")'}
+    }
+}
+`;
 }

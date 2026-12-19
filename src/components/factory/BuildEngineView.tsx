@@ -1,7 +1,8 @@
-import React, { useMemo } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { Download, FolderArchive, Check } from 'lucide-react';
 import { AndroidProject } from '../../types/factory';
 import { generateProjectFiles } from '../../services/androidGenerator';
+import { computeProjectSha256 } from '../../services/hybridRouter';
 
 interface BuildEngineViewProps {
   project: AndroidProject;
@@ -40,6 +41,17 @@ export const BuildEngineView: React.FC<BuildEngineViewProps> = ({
   const cfg = project.buildConfig;
   const files = useMemo(() => generateProjectFiles(project), [project]);
   const gradlePreview = files.find((f) => f.path === 'app/build.gradle.kts')?.content || '';
+  const [bundleHash, setBundleHash] = useState('Computing...');
+
+  useEffect(() => {
+    let active = true;
+    void computeProjectSha256(files).then((h) => {
+      if (active) setBundleHash(h);
+    });
+    return () => {
+      active = false;
+    };
+  }, [files]);
 
   const updateCfg = (patch: Partial<AndroidProject['buildConfig']>) => {
     onUpdateProject({
@@ -100,6 +112,24 @@ export const BuildEngineView: React.FC<BuildEngineViewProps> = ({
                 >
                   <option value="debug">Debug (.debug suffix)</option>
                   <option value="release">Release (User Keystore)</option>
+                </select>
+              </label>
+
+              <label className="block col-span-2">
+                <span className="text-slate-500 dark:text-slate-400">CI Artifact Output</span>
+                <select
+                  value={cfg.artifactType || 'apk_debug'}
+                  onChange={(e) =>
+                    updateCfg({
+                      artifactType: e.target.value as AndroidProject['buildConfig']['artifactType'],
+                      variant: e.target.value === 'apk_debug' ? 'debug' : 'release',
+                    })
+                  }
+                  className="mt-1 w-full px-3 py-2 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-slate-900 dark:text-slate-100"
+                >
+                  <option value="apk_debug">Debug APK + SHA-256</option>
+                  <option value="apk_release">Release APK + SHA-256</option>
+                  <option value="aab">Android App Bundle (AAB) + SHA-256</option>
                 </select>
               </label>
 
@@ -222,6 +252,15 @@ export const BuildEngineView: React.FC<BuildEngineViewProps> = ({
             <pre className="p-4 font-mono text-xs leading-relaxed overflow-auto max-h-[300px] bg-slate-50 dark:bg-[#080D1A] text-slate-800 dark:text-slate-200">
               <code>{gradlePreview}</code>
             </pre>
+          </div>
+
+          <div className="p-4 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 space-y-1.5">
+            <div className="text-xs font-semibold text-slate-900 dark:text-slate-100">
+              Source Bundle SHA-256 Checksum
+            </div>
+            <code className="block font-mono text-[11px] text-teal-600 dark:text-teal-400 break-all">
+              {bundleHash}
+            </code>
           </div>
         </div>
       </div>

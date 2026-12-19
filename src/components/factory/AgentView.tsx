@@ -16,7 +16,7 @@ import {
   Send,
   ShieldCheck,
 } from 'lucide-react';
-import { AndroidProject, CodeLanguage, ModuleId, PluginId } from '../../types/factory';
+import { AndroidProject, CodeLanguage, EngineMode, ModuleId, PluginId } from '../../types/factory';
 import { PLUGIN_CATALOG } from '../../data/plugins';
 import {
   analyzeProjectSecurity,
@@ -24,7 +24,13 @@ import {
   runProjectQualityAudit,
 } from '../../services/androidGenerator';
 import { getApiJson, getApiUrl, postAiJson } from '../../services/aiClient';
-import { AgentApiPayload, buildLocalAgentResponse } from '../../services/localAgentEngine';
+import { AgentApiPayload } from '../../services/localAgentEngine';
+import {
+  getSavedEngineMode,
+  runHybridAgentCommand,
+  setSavedEngineMode,
+} from '../../services/hybridRouter';
+import { createMemoryEntry } from '../../services/multiAgentOrchestrator';
 
 interface AgentViewProps {
   activeProject: AndroidProject | null;
@@ -90,6 +96,7 @@ export const AgentView: React.FC<AgentViewProps> = ({
   const [command, setCommand] = useState('');
   const [mode, setMode] = useState<'create' | 'modify'>('create');
   const [language, setLanguage] = useState<CodeLanguage>('kotlin');
+  const [engineMode, setEngineMode] = useState<EngineMode>(getSavedEngineMode);
   const [isRunning, setIsRunning] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [logs, setLogs] = useState<AgentLogItem[]>([]);
@@ -310,29 +317,18 @@ export const AgentView: React.FC<AgentViewProps> = ({
     setErrorMsg(null);
 
     try {
-      const result = await postAiJson<AgentApiPayload>('/api/ai/agent', {
+      const hybrid = await runHybridAgentCommand({
         command: text,
         mode: effectiveMode,
         language,
         activeProject: effectiveMode === 'modify' ? activeProject : null,
+        engineMode,
       });
 
-      let data: AgentApiPayload;
-      let runSource: 'cloud' | 'local' = 'cloud';
-
-      if (result.ok) {
-        data = result.data;
-        runSource = data.source === 'local' ? 'local' : 'cloud';
-      } else if (result.fallbackToLocal) {
-        data = buildLocalAgentResponse(
-          text,
-          effectiveMode,
-          language,
-          effectiveMode === 'modify' ? activeProject : null
-        );
-        runSource = 'local';
-      } else {
-        throw new Error(result.error);
+      const data: AgentApiPayload = hybrid.payload;
+      const runSource: 'cloud' | 'local' = hybrid.runSource;
+      if (hybrid.switchedOfflineReason) {
+        onNotify(`Offline fallback: ${hybrid.switchedOfflineReason}`);
       }
 
       const spec = data.spec;
@@ -484,6 +480,15 @@ export const AgentView: React.FC<AgentViewProps> = ({
             },
             ...(activeProject.revisions || []),
           ].slice(0, 20),
+          memory: [
+            createMemoryEntry(
+              'feature',
+              `Updated to v${nextVersionName}`,
+              `${data.actionTaken || text}`,
+              runSource === 'cloud' ? 'cloud' : 'local'
+            ),
+            ...(activeProject.memory || []),
+          ].slice(0, 60),
           updatedAt: new Date().toISOString(),
         };
 
@@ -562,6 +567,14 @@ export const AgentView: React.FC<AgentViewProps> = ({
               },
             },
           ],
+          memory: [
+            createMemoryEntry(
+              'architecture',
+              `Created ${spec.name || 'Custom Android App'}`,
+              `${data.actionTaken || text}`,
+              runSource === 'cloud' ? 'cloud' : 'local'
+            ),
+          ],
           updatedAt: new Date().toISOString(),
         };
 
@@ -637,21 +650,46 @@ export const AgentView: React.FC<AgentViewProps> = ({
             </button>
           </div>
 
-          <div className="flex items-center gap-1 p-1 rounded-xl bg-slate-100 dark:bg-slate-800">
-            {(['kotlin', 'java'] as const).map((lang) => (
-              <button
-                key={lang}
-                type="button"
-                onClick={() => setLanguage(lang)}
-                className={`min-h-[38px] px-3.5 text-xs sm:text-sm font-medium rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                  language === lang
-                    ? 'bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 shadow-sm'
-                    : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
-                }`}
-              >
-                {lang === 'kotlin' ? 'Kotlin' : 'Java'}
-              </button>
-            ))}
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="flex items-center gap-1 p-1 rounded-xl bg-slate-100 dark:bg-slate-800">
+              {([
+                { id: 'auto', label: 'Auto' },
+                { id: 'offline', label: 'Offline' },
+                { id: 'online_pro', label: 'Online Pro' },
+              ] as const).map((opt) => (
+                <button
+                  key={opt.id}
+                  type="button"
+                  onClick={() => {
+                    setEngineMode(opt.id);
+                    setSavedEngineMode(opt.id);
+                  }}
+                  className={`min-h-[38px] px-2.5 text-xs font-medium rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                    engineMode === opt.id
+                      ? 'bg-white dark:bg-slate-950 text-teal-600 dark:text-teal-400 shadow-sm'
+                      : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              ))}
+            </div>
+            <div className="flex items-center gap-1 p-1 rounded-xl bg-slate-100 dark:bg-slate-800">
+              {(['kotlin', 'java'] as const).map((lang) => (
+                <button
+                  key={lang}
+                  type="button"
+                  onClick={() => setLanguage(lang)}
+                  className={`min-h-[38px] px-3.5 text-xs sm:text-sm font-medium rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                    language === lang
+                      ? 'bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 shadow-sm'
+                      : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
+                  }`}
+                >
+                  {lang === 'kotlin' ? 'Kotlin' : 'Java'}
+                </button>
+              ))}
+            </div>
           </div>
         </div>
 

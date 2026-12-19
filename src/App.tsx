@@ -11,6 +11,7 @@ import {
   FolderArchive,
   FolderKanban,
   Github,
+  Layers,
   LayoutGrid,
   Loader2,
   Menu,
@@ -38,6 +39,7 @@ import { LogicPluginsView } from './components/factory/LogicPluginsView';
 import { BuildEngineView } from './components/factory/BuildEngineView';
 import { RepairView } from './components/factory/RepairView';
 import { ToolboxView } from './components/factory/ToolboxView';
+import { ProEngineView } from './components/factory/ProEngineView';
 import { ProjectsManagerView, SecurityView } from './components/factory/SecurityProjectsView';
 import { SettingsView } from './components/factory/SettingsView';
 
@@ -56,6 +58,7 @@ const NAV_ITEMS: { id: ModuleId; label: string; icon: React.ComponentType<{ clas
   { id: 'build', label: 'Build Engine', icon: Cpu },
   { id: 'repair', label: 'AI Repair', icon: Wrench },
   { id: 'tools', label: 'Tools & Analyzer', icon: Terminal },
+  { id: 'engine', label: 'Pro Engine & Agents', icon: Layers },
   { id: 'security', label: 'Security', icon: ShieldCheck },
   { id: 'projects', label: 'Projects', icon: FolderKanban },
   { id: 'settings', label: 'Settings', icon: Settings },
@@ -655,6 +658,17 @@ export default function App() {
           {activeModule === 'tools' &&
             (activeProject ? (
               <ToolboxView
+                project={activeProject}
+                onUpdateProject={handleUpdateProject}
+                onNavigate={setActiveModule}
+                onNotify={notify}
+              />
+            ) : (
+              renderNeedsProject()
+            ))}
+          {activeModule === 'engine' &&
+            (activeProject ? (
+              <ProEngineView
                 project={activeProject}
                 onUpdateProject={handleUpdateProject}
                 onNavigate={setActiveModule}

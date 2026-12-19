@@ -10,7 +10,7 @@ import {
   AlertCircle,
 } from 'lucide-react';
 import { AndroidProject, ComponentType, ScreenSpec, UiComponent } from '../../types/factory';
-import { generateLayoutXml } from '../../services/androidGenerator';
+import { generateComposePreviewForScreen, generateLayoutXml } from '../../services/androidGenerator';
 import { postAiJson } from '../../services/aiClient';
 import { buildLocalDesignResponse } from '../../services/localAgentEngine';
 
@@ -41,6 +41,7 @@ export const DesignerView: React.FC<DesignerViewProps> = ({
   onNotify,
 }) => {
   const [selectedScreenId, setSelectedScreenId] = useState(project.screens[0]?.id || '');
+  const [previewCodeFormat, setPreviewCodeFormat] = useState<'xml' | 'compose'>('xml');
   const [selectedCompId, setSelectedCompId] = useState<string | null>(
     project.screens[0]?.components[0]?.id || null
   );
@@ -690,16 +691,37 @@ export const DesignerView: React.FC<DesignerViewProps> = ({
           </div>
         </div>
 
-        {/* Right: Live Synced Android XML Source */}
+        {/* Right: Live Synced Android XML & Jetpack Compose Source */}
         <div className="xl:col-span-5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 overflow-hidden">
-          <div className="px-4 py-2.5 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between">
-            <span className="text-xs font-mono text-slate-700 dark:text-slate-300">
-              app/src/main/res/layout/{activeScreen.layoutName}.xml
+          <div className="px-4 py-2.5 border-b border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2">
+            <span className="text-xs font-mono text-slate-700 dark:text-slate-300 truncate">
+              {previewCodeFormat === 'xml'
+                ? `app/src/main/res/layout/${activeScreen.layoutName}.xml`
+                : `ui/compose/${activeScreen.name.replace(/Activity$/i, '')}Screen.kt`}
             </span>
-            <span className="text-xs text-teal-600 dark:text-teal-400">Live XML Sync</span>
+            <div className="flex items-center gap-1 p-0.5 rounded-md bg-slate-100 dark:bg-slate-800 shrink-0">
+              {(['xml', 'compose'] as const).map((fmt) => (
+                <button
+                  key={fmt}
+                  type="button"
+                  onClick={() => setPreviewCodeFormat(fmt)}
+                  className={`px-2 py-0.5 text-[11px] font-medium rounded cursor-pointer ${
+                    previewCodeFormat === fmt
+                      ? 'bg-white dark:bg-slate-950 text-teal-600 dark:text-teal-400 shadow-sm'
+                      : 'text-slate-500'
+                  }`}
+                >
+                  {fmt === 'xml' ? 'XML' : 'Compose'}
+                </button>
+              ))}
+            </div>
           </div>
           <pre className="p-4 text-xs leading-relaxed font-mono overflow-auto max-h-[540px] bg-slate-50 dark:bg-[#080D1A] text-slate-800 dark:text-slate-200">
-            <code>{liveXml}</code>
+            <code>
+              {previewCodeFormat === 'xml'
+                ? liveXml
+                : generateComposePreviewForScreen(activeScreen, project)}
+            </code>
           </pre>
         </div>
       </div>

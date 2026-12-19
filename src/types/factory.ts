@@ -9,9 +9,43 @@ export type ModuleId =
   | 'build'
   | 'repair'
   | 'tools'
+  | 'engine'
   | 'security'
   | 'projects'
   | 'settings';
+
+export type EngineMode = 'auto' | 'offline' | 'online_pro';
+
+export type AgentRoleId =
+  | 'orchestrator'
+  | 'architect'
+  | 'developer'
+  | 'uiux'
+  | 'database'
+  | 'api'
+  | 'security'
+  | 'testing'
+  | 'debug'
+  | 'performance';
+
+export interface AgentReportItem {
+  roleId: AgentRoleId;
+  name: string;
+  responsibility: string;
+  status: 'passed' | 'warning' | 'pending';
+  summary: string;
+  findings: string[];
+  targetModule?: ModuleId;
+}
+
+export interface MemoryEntry {
+  id: string;
+  category: 'architecture' | 'feature' | 'bugfix' | 'decision' | 'note';
+  title: string;
+  detail: string;
+  source: 'cloud' | 'local' | 'user' | 'orchestrator';
+  timestamp: string;
+}
 
 export type CodeLanguage = 'kotlin' | 'java';
 
@@ -111,6 +145,7 @@ export interface BuildConfig {
   versionName: string;
   ndkEnabled: boolean;
   keystoreAlias: string;
+  artifactType?: 'apk_debug' | 'apk_release' | 'aab';
 }
 
 export interface RevisionEntry {
@@ -185,6 +220,7 @@ export interface AndroidProject {
   fileOverrides: Record<string, string>;
   snapshots: FileSnapshot[];
   revisions: RevisionEntry[];
+  memory?: MemoryEntry[];
   updatedAt: string;
 }
 

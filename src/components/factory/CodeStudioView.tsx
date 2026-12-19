@@ -19,6 +19,8 @@ export const CodeStudioView: React.FC<CodeStudioViewProps> = ({
     files.find((f) => f.path.includes('MainActivity'))?.path || files[0]?.path || ''
   );
   const [draft, setDraft] = useState<string | null>(null);
+  const [undoStack, setUndoStack] = useState<string[]>([]);
+  const [redoStack, setRedoStack] = useState<string[]>([]);
   const [fileFilter, setFileFilter] = useState('');
   const [findTerm, setFindTerm] = useState('');
   const [replaceTerm, setReplaceTerm] = useState('');
@@ -34,7 +36,42 @@ export const CodeStudioView: React.FC<CodeStudioViewProps> = ({
   const handleSelectFile = (path: string) => {
     setSelectedPath(path);
     setDraft(null);
+    setUndoStack([]);
+    setRedoStack([]);
   };
+
+  const applyDraftChange = (next: string) => {
+    setUndoStack((prev) => [...prev.slice(-24), currentContent]);
+    setRedoStack([]);
+    setDraft(next);
+  };
+
+  const handleUndo = () => {
+    if (undoStack.length === 0) return;
+    const prev = undoStack[undoStack.length - 1];
+    setUndoStack((s) => s.slice(0, -1));
+    setRedoStack((r) => [...r, currentContent]);
+    setDraft(prev);
+  };
+
+  const handleRedo = () => {
+    if (redoStack.length === 0) return;
+    const next = redoStack[redoStack.length - 1];
+    setRedoStack((r) => r.slice(0, -1));
+    setUndoStack((s) => [...s, currentContent]);
+    setDraft(next);
+  };
+
+  const syntaxIssue = useMemo(() => {
+    if (!activeFile || !(activeFile.path.endsWith('.kt') || activeFile.path.endsWith('.java'))) return null;
+    const opens = (currentContent.match(/\{/g) || []).length;
+    const closes = (currentContent.match(/\}/g) || []).length;
+    if (opens !== closes) return `Unbalanced braces detected: ${opens} "{" vs ${closes} "}"`;
+    if (/setOnClickListener\s*\{\s*Snackbar\.make\(binding\.root,\s*"[^"]+",\s*Snackbar\.LENGTH_SHORT\)\.show\(\)\s*\}/.test(currentContent)) {
+      return 'Snackbar-only placeholder button listener detected in this file.';
+    }
+    return null;
+  }, [activeFile, currentContent]);
 
   const handleSaveOverride = () => {
     if (!activeFile || draft === null) return;
@@ -128,6 +165,22 @@ export const CodeStudioView: React.FC<CodeStudioViewProps> = ({
               </button>
             ))}
           </div>
+          <button
+            type="button"
+            disabled={undoStack.length === 0}
+            onClick={handleUndo}
+            className="px-2.5 py-1.5 text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300 disabled:opacity-40 whitespace-nowrap shrink-0 cursor-pointer"
+          >
+            Undo
+          </button>
+          <button
+            type="button"
+            disabled={redoStack.length === 0}
+            onClick={handleRedo}
+            className="px-2.5 py-1.5 text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300 disabled:opacity-40 whitespace-nowrap shrink-0 cursor-pointer"
+          >
+            Redo
+          </button>
           <button
             type="button"
             onClick={handleFormat}
@@ -261,6 +314,13 @@ export const CodeStudioView: React.FC<CodeStudioViewProps> = ({
             </div>
           </div>
 
+          {/* Live Syntax Warning Bar */}
+          {syntaxIssue && (
+            <div className="px-3 py-1.5 text-[11px] font-medium bg-amber-500/10 border-b border-amber-500/30 text-amber-700 dark:text-amber-300">
+              Warning: {syntaxIssue}
+            </div>
+          )}
+
           {/* Line-Numbered Editor */}
           <div className="flex flex-1 max-h-[540px] overflow-auto bg-slate-50 dark:bg-[#080D1A]">
             <div
@@ -273,7 +333,7 @@ export const CodeStudioView: React.FC<CodeStudioViewProps> = ({
             </div>
             <textarea
               value={currentContent}
-              onChange={(e) => setDraft(e.target.value)}
+              onChange={(e) => applyDraftChange(e.target.value)}
               spellCheck={false}
               className="flex-1 min-h-[480px] p-3 font-mono text-xs leading-6 bg-transparent text-slate-900 dark:text-slate-100 focus:outline-none resize-none whitespace-pre overflow-x-auto"
             />
