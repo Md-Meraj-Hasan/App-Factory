@@ -100,6 +100,33 @@ async function startServer() {
   app.set('trust proxy', 1);
   app.use(express.json({ limit: '4mb' }));
   app.use(cookieParser());
+  app.use((req, res, next) => {
+    const requestOrigin = req.headers.origin;
+    const allowedOrigins = new Set([
+      getAppUrl(),
+      'capacitor://localhost',
+      'https://localhost',
+      'http://localhost',
+      'http://localhost:5173',
+    ]);
+    if (requestOrigin && allowedOrigins.has(requestOrigin)) {
+      res.setHeader('Access-Control-Allow-Origin', requestOrigin);
+      res.setHeader('Vary', 'Origin');
+      res.setHeader('Access-Control-Allow-Credentials', 'true');
+      res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, PATCH, DELETE, OPTIONS');
+      res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
+    }
+    if (req.method === 'OPTIONS') {
+      if (!requestOrigin || !allowedOrigins.has(requestOrigin)) {
+        res.status(403).end();
+        return;
+      }
+      res.status(204).end();
+      return;
+    }
+    next();
+  });
+
 
   // Command-driven AI Agent: Create a brand-new standalone Android app OR update the selected app
   app.post('/api/ai/agent', async (req, res) => {
