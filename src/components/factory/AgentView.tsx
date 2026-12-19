@@ -1,9 +1,11 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   AlertCircle,
   Check,
   Code2,
   Download,
+  ExternalLink,
+  Hammer,
   LayoutGrid,
   Loader2,
   Send,
@@ -12,7 +14,7 @@ import {
 import { AndroidProject, CodeLanguage, ModuleId, PluginId } from '../../types/factory';
 import { PLUGIN_CATALOG } from '../../data/plugins';
 import { analyzeProjectSecurity, generateProjectFiles } from '../../services/androidGenerator';
-import { postAiJson } from '../../services/aiClient';
+import { getApiJson, getApiUrl, postAiJson } from '../../services/aiClient';
 import { AgentApiPayload, buildLocalAgentResponse } from '../../services/localAgentEngine';
 
 interface AgentViewProps {
@@ -48,6 +50,17 @@ function bumpPatch(versionName: string): string {
   return `${versionName}.1`;
 }
 
+interface CloudBuildRun {
+  id: number;
+  status: string;
+  conclusion: string | null;
+  htmlUrl: string;
+  createdAt: string;
+  title: string;
+  commitSha: string;
+  artifacts: Array<{ id: number; name: string; sizeInBytes: number }>;
+}
+
 export const AgentView: React.FC<AgentViewProps> = ({
   activeProject,
   onCreateProjectFromAgent,
@@ -62,11 +75,86 @@ export const AgentView: React.FC<AgentViewProps> = ({
   const [isRunning, setIsRunning] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [logs, setLogs] = useState<AgentLogItem[]>([]);
+  const [isTriggeringApk, setIsTriggeringApk] = useState(false);
+  const [apkBuildNotice, setApkBuildNotice] = useState<string | null>(null);
+  const [apkBuildError, setApkBuildError] = useState<string | null>(null);
+  const [apkRuns, setApkRuns] = useState<CloudBuildRun[]>([]);
+  const [pollingApk, setPollingApk] = useState(false);
 
   const activeFileCount = useMemo(
     () => (activeProject ? generateProjectFiles(activeProject).length : 0),
     [activeProject]
   );
+
+  const refreshCloudBuildStatus = async () => {
+    const res = await getApiJson<{ configured: boolean; runs: CloudBuildRun[] }>(
+      '/api/cloud-build/status'
+    );
+    if (res.ok && res.data.configured) {
+      setApkRuns(res.data.runs || []);
+      const hasActive = (res.data.runs || []).some((r) => r.status !== 'completed');
+      setPollingApk(hasActive);
+    }
+  };
+
+  useEffect(() => {
+    if (!pollingApk) return;
+    const timer = setInterval(() => {
+      void refreshCloudBuildStatus();
+    }, 8000);
+    return () => clearInterval(timer);
+  }, [pollingApk]);
+
+  const handleBuildApk = async () => {
+    if (!activeProject) return;
+    setIsTriggeringApk(true);
+    setApkBuildError(null);
+    setApkBuildNotice(null);
+
+    try {
+      const files = generateProjectFiles(activeProject).map((f) => ({
+        path: f.path,
+        content: f.content,
+      }));
+      const slug =
+        activeProject.name
+          .toLowerCase()
+          .replace(/[^a-z0-9]+/g, '-')
+          .replace(/^-+|-+$/g, '')
+          .slice(0, 40) || 'android-app';
+
+      const res = await postAiJson<{
+        ok: boolean;
+        repo: string;
+        projectPath: string;
+        actionsUrl: string;
+      }>('/api/cloud-build/start', {
+        appName: activeProject.name,
+        projectSlug: slug,
+        targetSdk: activeProject.targetSdk,
+        files,
+      });
+
+      if (res.ok) {
+        setApkBuildNotice(
+          `Build started on GitHub Actions (${res.data.repo}). Compiling real APK now...`
+        );
+        setPollingApk(true);
+        onNotify(`APK build started for ${activeProject.name}`);
+        setTimeout(() => void refreshCloudBuildStatus(), 3000);
+      } else if (res.fallbackToLocal) {
+        setApkBuildError(
+          'Real APK compilation needs JDK + Android SDK (not available inside a phone WebView). Use the web app with GITHUB_TOKEN + GITHUB_REPO configured in Settings > Secrets, or tap Save Project ZIP and push it to GitHub Actions to get the installable .apk.'
+        );
+      } else {
+        setApkBuildError(res.error);
+      }
+    } catch (err) {
+      setApkBuildError(err instanceof Error ? err.message : 'Could not start APK build.');
+    } finally {
+      setIsTriggeringApk(false);
+    }
+  };
 
   const handleRunAgent = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -457,11 +545,24 @@ export const AgentView: React.FC<AgentViewProps> = ({
             <div className="flex flex-wrap items-center gap-2 shrink-0">
               <button
                 type="button"
+                onClick={handleBuildApk}
+                disabled={isTriggeringApk}
+                className="min-h-[40px] inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-teal-600 hover:bg-teal-500 rounded-xl disabled:opacity-50 whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                {isTriggeringApk ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <Hammer className="w-3.5 h-3.5" />
+                )}
+                {isTriggeringApk ? 'Starting Build...' : 'Build APK'}
+              </button>
+              <button
+                type="button"
                 onClick={() => onExportAndroidZip(activeProject)}
-                className="min-h-[40px] inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-teal-600 hover:bg-teal-500 rounded-xl whitespace-nowrap shrink-0 cursor-pointer"
+                className="min-h-[40px] inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium rounded-xl border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 whitespace-nowrap shrink-0 cursor-pointer"
               >
                 <Download className="w-3.5 h-3.5" />
-                Save Project ZIP
+                Save ZIP
               </button>
               <button
                 type="button"
@@ -481,6 +582,69 @@ export const AgentView: React.FC<AgentViewProps> = ({
               </button>
             </div>
           </div>
+
+          {apkBuildNotice && (
+            <div className="px-3.5 py-2.5 rounded-xl bg-teal-500/10 border border-teal-500/30 text-xs text-teal-800 dark:text-teal-200 flex items-center justify-between gap-2">
+              <span>{apkBuildNotice}</span>
+              <button
+                type="button"
+                onClick={() => void refreshCloudBuildStatus()}
+                className="underline whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                Refresh
+              </button>
+            </div>
+          )}
+
+          {apkBuildError && (
+            <div className="px-3.5 py-2.5 rounded-xl bg-amber-500/10 border border-amber-500/30 text-xs text-amber-800 dark:text-amber-200 flex items-start gap-2">
+              <AlertCircle className="w-4 h-4 mt-0.5 shrink-0" />
+              <span>{apkBuildError}</span>
+            </div>
+          )}
+
+          {apkRuns.length > 0 && (
+            <div className="pt-3 border-t border-slate-200 dark:border-slate-800 space-y-2">
+              {apkRuns.slice(0, 3).map((run) => (
+                <div
+                  key={run.id}
+                  className="flex flex-wrap items-center justify-between gap-2 text-xs"
+                >
+                  <div className="min-w-0">
+                    <span className="font-medium text-slate-900 dark:text-slate-100">
+                      {run.title}
+                    </span>
+                    <span className="text-slate-500 dark:text-slate-400 font-mono">
+                      {' · '}
+                      {run.status === 'completed' ? run.conclusion || 'done' : run.status}
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-2 shrink-0">
+                    {run.artifacts.map((art) => (
+                      <a
+                        key={art.id}
+                        href={getApiUrl(`/api/cloud-build/artifact/${art.id}`)}
+                        download
+                        className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-teal-600 hover:bg-teal-500 text-white font-medium whitespace-nowrap"
+                      >
+                        <Download className="w-3 h-3" />
+                        Download APK
+                      </a>
+                    ))}
+                    <a
+                      href={run.htmlUrl}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="inline-flex items-center gap-1 text-slate-500 hover:text-slate-900 dark:hover:text-slate-200 whitespace-nowrap"
+                    >
+                      <ExternalLink className="w-3 h-3" />
+                      Logs
+                    </a>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
 
           {activeProject.toolsIncluded && activeProject.toolsIncluded.length > 0 && (
             <div className="pt-3 border-t border-slate-200 dark:border-slate-800 text-xs text-slate-600 dark:text-slate-400">

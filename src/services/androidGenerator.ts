@@ -1117,10 +1117,17 @@ jobs:
         with:
           packages: 'platform-tools platforms;android-${project.targetSdk} build-tools;${project.targetSdk}.0.0'
 
+      - name: Accept SDK licenses & configure local.properties
+        run: |
+          yes | sdkmanager --licenses > /dev/null || true
+          SDK_DIR="\${ANDROID_HOME:-\$ANDROID_SDK_ROOT}"
+          echo "sdk.dir=\${SDK_DIR}" > local.properties
+
       - name: Setup Gradle 8.7
         uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: 8.7
+          validate-wrappers: false
 
       - name: Build Debug APK
         run: gradle assembleDebug --no-daemon --stacktrace

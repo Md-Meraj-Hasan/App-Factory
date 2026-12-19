@@ -81,7 +81,7 @@ function extractGeminiError(err: unknown): { status: number; message: string } {
 
 async function startServer() {
   const app = express();
-  app.use(express.json({ limit: '2mb' }));
+  app.use(express.json({ limit: '4mb' }));
 
   // Command-driven AI Agent: Create a brand-new standalone Android app OR update the selected app
   app.post('/api/ai/agent', async (req, res) => {
@@ -698,6 +698,357 @@ ${fileContent || '(No file content attached)'}`,
       res.send(buf);
     } catch (err) {
       res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to build repository ZIP.' });
+    }
+  });
+
+  // Cloud APK Build via GitHub Actions (server-side GITHUB_TOKEN + GITHUB_REPO only)
+  const CLOUD_WORKFLOW_FILE = 'build-generated-apk.yml';
+
+  function getGithubBuildConfig(): { token: string; repo: string } | null {
+    const token = (process.env.GITHUB_TOKEN || '').trim();
+    const repo = (process.env.GITHUB_REPO || '').trim();
+    if (!token || !/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repo)) {
+      return null;
+    }
+    return { token, repo };
+  }
+
+  function isSafeRelativeProjectPath(p: string): boolean {
+    if (!p || p.length > 220) return false;
+    if (p.startsWith('/') || p.includes('\\') || p.includes('\0')) return false;
+    if (/[\r\n]/.test(p)) return false;
+    // Never allow overwriting repo workflows or dot-git metadata from generated project files
+    if (p.startsWith('.github/') || p.startsWith('.git/') || p === '.git') return false;
+    const segments = p.split('/');
+    return segments.every((seg) => seg.length > 0 && seg !== '.' && seg !== '..');
+  }
+
+  async function githubApiFetch(token: string, apiPath: string, init?: RequestInit) {
+    return fetch(`https://api.github.com${apiPath}`, {
+      ...init,
+      headers: {
+        Accept: 'application/vnd.github+json',
+        Authorization: `Bearer ${token}`,
+        'X-GitHub-Api-Version': '2022-11-28',
+        'User-Agent': 'Nice-App-Factory-Cloud-Build',
+        ...(init?.headers || {}),
+      },
+    });
+  }
+
+  app.get('/api/cloud-build/config', (_req, res) => {
+    const cfg = getGithubBuildConfig();
+    res.json({
+      configured: Boolean(cfg),
+      repo: cfg ? cfg.repo : null,
+      workflowFile: CLOUD_WORKFLOW_FILE,
+    });
+  });
+
+  app.post('/api/cloud-build/start', async (req, res) => {
+    const cfg = getGithubBuildConfig();
+    if (!cfg) {
+      res.status(503).json({
+        configured: false,
+        error:
+          'Cloud APK build is not configured yet. Add GITHUB_TOKEN and GITHUB_REPO (owner/repo) in Settings > Secrets.',
+      });
+      return;
+    }
+
+    const rawName = typeof req.body?.appName === 'string' ? req.body.appName.trim() : '';
+    const rawSlug = typeof req.body?.projectSlug === 'string' ? req.body.projectSlug.trim().toLowerCase() : '';
+    const safeSlug = rawSlug.replace(/[^a-z0-9-]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 40);
+    const targetSdkNum = Number(req.body?.targetSdk);
+    const targetSdk = Number.isInteger(targetSdkNum) && targetSdkNum >= 24 && targetSdkNum <= 36 ? targetSdkNum : 35;
+    const rawFiles = Array.isArray(req.body?.files) ? req.body.files : [];
+
+    if (!safeSlug || !/^[a-z0-9][a-z0-9-]{0,40}$/.test(safeSlug)) {
+      res.status(400).json({ error: 'Invalid project slug.' });
+      return;
+    }
+
+    if (rawFiles.length === 0 || rawFiles.length > 120) {
+      res.status(400).json({ error: 'Generated project must contain between 1 and 120 files.' });
+      return;
+    }
+
+    const files: { path: string; content: string }[] = [];
+    for (const item of rawFiles) {
+      const fPath = typeof item?.path === 'string' ? item.path.trim() : '';
+      const fContent = typeof item?.content === 'string' ? item.content : null;
+      if (!fPath || fContent === null) continue;
+      // Skip standalone workflow/docs inside generated-apps/<slug>/ since repo uses build-generated-apk.yml
+      if (fPath.startsWith('.github/')) continue;
+      if (!isSafeRelativeProjectPath(fPath)) {
+        res.status(400).json({ error: `Rejected unsafe file path: ${fPath.slice(0, 80)}` });
+        return;
+      }
+      files.push({ path: fPath, content: fContent });
+    }
+
+    if (!files.some((f) => f.path === 'build.gradle.kts')) {
+      res.status(400).json({ error: 'Project is missing build.gradle.kts.' });
+      return;
+    }
+
+    const artifactLabel =
+      (rawName || safeSlug)
+        .replace(/[^a-zA-Z0-9-]+/g, '-')
+        .replace(/^-+|-+$/g, '')
+        .slice(0, 48) || safeSlug;
+    const projectPath = `generated-apps/${safeSlug}`;
+
+    try {
+      // 1. Resolve default branch and HEAD commit
+      const repoRes = await githubApiFetch(cfg.token, `/repos/${cfg.repo}`);
+      if (!repoRes.ok) {
+        const msg = repoRes.status === 401 || repoRes.status === 403
+          ? 'GitHub token was rejected or lacks repo/workflow permissions.'
+          : `Could not access GitHub repository (${repoRes.status}).`;
+        res.status(repoRes.status >= 400 && repoRes.status < 500 ? 403 : 502).json({ error: msg });
+        return;
+      }
+      const repoMeta = (await repoRes.json()) as { default_branch?: string };
+      const defaultBranch = repoMeta.default_branch || 'main';
+
+      const refRes = await githubApiFetch(
+        cfg.token,
+        `/repos/${cfg.repo}/git/ref/heads/${encodeURIComponent(defaultBranch)}`
+      );
+      if (!refRes.ok) {
+        res.status(502).json({ error: `Could not read branch "${defaultBranch}" (${refRes.status}).` });
+        return;
+      }
+      const refData = (await refRes.json()) as { object: { sha: string } };
+      const baseCommitSha = refData.object.sha;
+
+      const commitMetaRes = await githubApiFetch(
+        cfg.token,
+        `/repos/${cfg.repo}/git/commits/${baseCommitSha}`
+      );
+      if (!commitMetaRes.ok) {
+        res.status(502).json({ error: 'Could not read base commit tree.' });
+        return;
+      }
+      const commitMeta = (await commitMetaRes.json()) as { tree: { sha: string } };
+
+      // 2. Create Git blobs in small batches
+      const treeEntries: { path: string; mode: '100644'; type: 'blob'; sha: string }[] = [];
+      for (const file of files) {
+        const blobRes = await githubApiFetch(cfg.token, `/repos/${cfg.repo}/git/blobs`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ content: file.content, encoding: 'utf-8' }),
+        });
+        if (!blobRes.ok) {
+          res.status(502).json({ error: `Failed uploading ${file.path} to GitHub.` });
+          return;
+        }
+        const blobData = (await blobRes.json()) as { sha: string };
+        treeEntries.push({
+          path: `${projectPath}/${file.path}`,
+          mode: '100644',
+          type: 'blob',
+          sha: blobData.sha,
+        });
+      }
+
+      // 3. Create tree, commit, and update branch ref atomically
+      const treeRes = await githubApiFetch(cfg.token, `/repos/${cfg.repo}/git/trees`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          base_tree: commitMeta.tree.sha,
+          tree: treeEntries,
+        }),
+      });
+      if (!treeRes.ok) {
+        res.status(502).json({ error: 'Failed creating GitHub commit tree.' });
+        return;
+      }
+      const treeData = (await treeRes.json()) as { sha: string };
+
+      const newCommitRes = await githubApiFetch(cfg.token, `/repos/${cfg.repo}/git/commits`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          message: `Build Android APK for ${rawName || safeSlug} (${safeSlug})`,
+          tree: treeData.sha,
+          parents: [baseCommitSha],
+        }),
+      });
+      if (!newCommitRes.ok) {
+        res.status(502).json({ error: 'Failed creating GitHub commit.' });
+        return;
+      }
+      const newCommit = (await newCommitRes.json()) as { sha: string };
+
+      const updateRefRes = await githubApiFetch(
+        cfg.token,
+        `/repos/${cfg.repo}/git/refs/heads/${encodeURIComponent(defaultBranch)}`,
+        {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ sha: newCommit.sha }),
+        }
+      );
+      if (!updateRefRes.ok) {
+        res.status(502).json({ error: 'Failed updating branch ref on GitHub.' });
+        return;
+      }
+
+      // 4. Trigger GitHub Actions APK compiler workflow
+      const dispatchRes = await githubApiFetch(
+        cfg.token,
+        `/repos/${cfg.repo}/actions/workflows/${CLOUD_WORKFLOW_FILE}/dispatches`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            ref: defaultBranch,
+            inputs: {
+              project_path: projectPath,
+              app_name: artifactLabel,
+              target_sdk: String(targetSdk),
+            },
+          }),
+        }
+      );
+      if (!dispatchRes.ok) {
+        res.status(502).json({
+          error:
+            dispatchRes.status === 404
+              ? `Push the latest repo updates to GitHub first so ${CLOUD_WORKFLOW_FILE} exists in your repository.`
+              : `Failed triggering GitHub Actions APK build (${dispatchRes.status}).`,
+        });
+        return;
+      }
+
+      res.json({
+        ok: true,
+        repo: cfg.repo,
+        branch: defaultBranch,
+        projectPath,
+        commitSha: newCommit.sha,
+        artifactLabel,
+        actionsUrl: `https://github.com/${cfg.repo}/actions/workflows/${CLOUD_WORKFLOW_FILE}`,
+      });
+    } catch {
+      res.status(502).json({ error: 'Could not reach GitHub API to start APK build.' });
+    }
+  });
+
+  app.get('/api/cloud-build/status', async (_req, res) => {
+    const cfg = getGithubBuildConfig();
+    if (!cfg) {
+      res.json({ configured: false, runs: [] });
+      return;
+    }
+    try {
+      const runsRes = await githubApiFetch(
+        cfg.token,
+        `/repos/${cfg.repo}/actions/workflows/${CLOUD_WORKFLOW_FILE}/runs?per_page=5`
+      );
+      if (!runsRes.ok) {
+        res.status(502).json({ error: `Could not fetch workflow status (${runsRes.status}).` });
+        return;
+      }
+      const runsJson = (await runsRes.json()) as {
+        workflow_runs?: Array<{
+          id: number;
+          status: string;
+          conclusion: string | null;
+          html_url: string;
+          created_at: string;
+          updated_at: string;
+          display_title?: string;
+          head_sha?: string;
+        }>;
+      };
+      const runs = await Promise.all(
+        (runsJson.workflow_runs || []).map(async (run) => {
+          let artifacts: Array<{ id: number; name: string; sizeInBytes: number; expired: boolean }> = [];
+          if (run.conclusion === 'success') {
+            const artRes = await githubApiFetch(
+              cfg.token,
+              `/repos/${cfg.repo}/actions/runs/${run.id}/artifacts`
+            );
+            if (artRes.ok) {
+              const artJson = (await artRes.json()) as {
+                artifacts?: Array<{
+                  id: number;
+                  name: string;
+                  size_in_bytes: number;
+                  expired: boolean;
+                }>;
+              };
+              artifacts = (artJson.artifacts || [])
+                .filter((a) => !a.expired)
+                .map((a) => ({
+                  id: a.id,
+                  name: a.name,
+                  sizeInBytes: a.size_in_bytes,
+                  expired: a.expired,
+                }));
+            }
+          }
+          return {
+            id: run.id,
+            status: run.status,
+            conclusion: run.conclusion,
+            htmlUrl: run.html_url,
+            createdAt: run.created_at,
+            updatedAt: run.updated_at,
+            title: run.display_title || 'Android APK Build',
+            commitSha: run.head_sha || '',
+            artifacts,
+          };
+        })
+      );
+      res.json({ configured: true, repo: cfg.repo, runs });
+    } catch {
+      res.status(502).json({ error: 'Could not reach GitHub API to check APK build status.' });
+    }
+  });
+
+  app.get('/api/cloud-build/artifact/:artifactId', async (req, res) => {
+    const cfg = getGithubBuildConfig();
+    if (!cfg) {
+      res.status(503).json({ error: 'Cloud APK build is not configured.' });
+      return;
+    }
+    const artifactId = String(req.params.artifactId || '');
+    if (!/^\d+$/.test(artifactId)) {
+      res.status(400).json({ error: 'Invalid artifact ID.' });
+      return;
+    }
+    try {
+      const metaRes = await githubApiFetch(
+        cfg.token,
+        `/repos/${cfg.repo}/actions/artifacts/${artifactId}`
+      );
+      const meta = metaRes.ok ? ((await metaRes.json()) as { name?: string }) : null;
+      const safeName = (meta?.name || `android-app-${artifactId}`).replace(/[^a-zA-Z0-9._-]+/g, '-');
+
+      const zipRes = await githubApiFetch(
+        cfg.token,
+        `/repos/${cfg.repo}/actions/artifacts/${artifactId}/zip`
+      );
+      if (!zipRes.ok) {
+        res.status(zipRes.status === 404 ? 404 : 502).json({
+          error: 'Could not download APK artifact from GitHub Actions.',
+        });
+        return;
+      }
+      const arr = await zipRes.arrayBuffer();
+      const buf = Buffer.from(arr);
+      res.setHeader('Content-Type', 'application/zip');
+      res.setHeader('Content-Disposition', `attachment; filename="${safeName}.zip"`);
+      res.setHeader('Content-Length', String(buf.length));
+      res.send(buf);
+    } catch {
+      res.status(502).json({ error: 'Failed streaming APK artifact from GitHub.' });
     }
   });
 

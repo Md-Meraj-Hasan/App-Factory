@@ -24,6 +24,47 @@ export function isNativeApk(): boolean {
   }
 }
 
+export function getApiUrl(endpoint: string): string {
+  const baseUrl = getApiBaseUrl();
+  return baseUrl ? `${baseUrl}${endpoint}` : endpoint;
+}
+
+export async function getApiJson<T>(endpoint: string): Promise<ApiCallResult<T>> {
+  const baseUrl = getApiBaseUrl();
+  if (isNativeApk() && !baseUrl) {
+    return {
+      ok: false,
+      fallbackToLocal: true,
+      reason: 'Running offline inside the Android APK.',
+    };
+  }
+  try {
+    const res = await fetch(getApiUrl(endpoint));
+    const contentType = res.headers.get('content-type') || '';
+    const rawText = await res.text();
+    const trimmed = rawText.trim();
+    if (
+      contentType.includes('text/html') ||
+      trimmed.startsWith('<!doctype') ||
+      trimmed.startsWith('<!DOCTYPE') ||
+      trimmed.startsWith('<html')
+    ) {
+      return { ok: false, fallbackToLocal: true, reason: 'Backend returned HTML instead of JSON.' };
+    }
+    const parsed = trimmed ? JSON.parse(trimmed) : null;
+    if (!res.ok) {
+      return { ok: false, fallbackToLocal: false, error: parsed?.error || `Request failed (${res.status}).` };
+    }
+    return { ok: true, data: parsed as T };
+  } catch (err) {
+    return {
+      ok: false,
+      fallbackToLocal: true,
+      reason: err instanceof Error ? err.message : 'Network error.',
+    };
+  }
+}
+
 export async function postAiJson<T>(endpoint: string, body: unknown): Promise<ApiCallResult<T>> {
   const baseUrl = getApiBaseUrl();
 
