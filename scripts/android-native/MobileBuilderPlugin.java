@@ -23,21 +23,49 @@ import com.getcapacitor.PluginMethod;
 import com.getcapacitor.annotation.ActivityCallback;
 import com.getcapacitor.annotation.CapacitorPlugin;
 
+import java.io.BufferedReader;
 import java.io.File;
+import java.io.FileInputStream;
+import java.io.FileOutputStream;
+import java.io.FileReader;
+import java.io.FileWriter;
+import java.io.InputStream;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.text.SimpleDateFormat;
+import java.util.Date;
 import java.util.List;
+import java.util.Locale;
+import java.util.regex.Pattern;
 
 /**
- * Native Capacitor plugin enabling mobile-first Android capabilities directly on the phone:
- * - Hardware/RAM/Storage/ABI probing & Termux/Shizuku detection
- * - Native SAF folder picker (internal storage + SD cards) with persistable URI permissions
- * - Native APK installer intent via FileProvider (checks canRequestPackageInstalls)
- * - Non-ADB historical process crash reasons (Android 11+ ApplicationExitInfo)
+ * Native Capacitor plugin for Nice App Factory's in-app Android build engine.
+ * NO Termux, PC, or external terminal app is required.
+ *
+ * Uses Android-supported app-private storage (context.filesDir/build-engine/)
+ * and nativeLibraryDir inspection (W^X compliant), SAF folder access for
+ * internal/SD-card storage, FileProvider APK installs, and ApplicationExitInfo
+ * crash diagnostics. Termux detection is optional for advanced developers only.
  */
 @CapacitorPlugin(name = "MobileBuilder")
 public class MobileBuilderPlugin extends Plugin {
 
     private static final String TERMUX_PKG = "com.termux";
     private static final String SHIZUKU_PKG = "moe.shizuku.privileged.api";
+    private static final Pattern SAFE_SLUG = Pattern.compile("^[a-z0-9][a-z0-9-]{0,48}$");
+    private static final Pattern SAFE_SLOT = Pattern.compile("^(jdk|sdk|compilers|gradle-cache|signer|aapt2)$");
+
+    private File engineRoot(Context ctx) {
+        return new File(ctx.getFilesDir(), "build-engine");
+    }
+
+    private File projectsRoot(Context ctx) {
+        return new File(ctx.getFilesDir(), "projects");
+    }
+
+    private File latestLogFile(Context ctx) {
+        return new File(new File(engineRoot(ctx), "logs"), "latest-build.log");
+    }
 
     private boolean isPackageInstalled(String pkg) {
         try {
@@ -46,6 +74,78 @@ public class MobileBuilderPlugin extends Plugin {
         } catch (PackageManager.NameNotFoundException e) {
             return false;
         }
+    }
+
+    private boolean isSafeChild(File baseDir, File candidate) {
+        try {
+            String base = baseDir.getCanonicalPath();
+            String path = candidate.getCanonicalPath();
+            return path.equals(base) || path.startsWith(base + File.separator);
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    private long dirSizeBytes(File dir) {
+        if (dir == null || !dir.exists()) return 0L;
+        if (dir.isFile()) return dir.length();
+        long sum = 0L;
+        File[] children = dir.listFiles();
+        if (children == null) return 0L;
+        for (File f : children) {
+            sum += dirSizeBytes(f);
+        }
+        return sum;
+    }
+
+    private int dirFileCount(File dir) {
+        if (dir == null || !dir.exists()) return 0;
+        if (dir.isFile()) return 1;
+        int count = 0;
+        File[] children = dir.listFiles();
+        if (children == null) return 0;
+        for (File f : children) {
+            count += dirFileCount(f);
+        }
+        return count;
+    }
+
+    private String computeSha256(File file) throws Exception {
+        MessageDigest md = MessageDigest.getInstance("SHA-256");
+        try (FileInputStream fis = new FileInputStream(file)) {
+            byte[] buf = new byte[64 * 1024];
+            int n;
+            while ((n = fis.read(buf)) > 0) {
+                md.update(buf, 0, n);
+            }
+        }
+        byte[] digest = md.digest();
+        StringBuilder sb = new StringBuilder();
+        for (byte b : digest) {
+            sb.append(String.format(Locale.US, "%02x", b));
+        }
+        return sb.toString();
+    }
+
+    private void appendBuildLog(Context ctx, String line) {
+        try {
+            File logFile = latestLogFile(ctx);
+            File parent = logFile.getParentFile();
+            if (parent != null && !parent.exists()) parent.mkdirs();
+            String ts = new SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).format(new Date());
+            try (FileWriter fw = new FileWriter(logFile, true)) {
+                fw.write("[" + ts + "] " + line + "\n");
+            }
+        } catch (Exception ignored) {
+            // Do not crash logging
+        }
+    }
+
+    private boolean hasNativeBinary(Context ctx, String name) {
+        String libDir = ctx.getApplicationInfo().nativeLibraryDir;
+        if (libDir == null) return false;
+        File candidate = new File(libDir, name);
+        return candidate.exists() && candidate.canExecute();
     }
 
     @PluginMethod
@@ -57,6 +157,7 @@ public class MobileBuilderPlugin extends Plugin {
         ret.put("manufacturer", Build.MANUFACTURER);
         ret.put("model", Build.MODEL);
         ret.put("primaryAbi", Build.SUPPORTED_ABIS.length > 0 ? Build.SUPPORTED_ABIS[0] : "unknown");
+        ret.put("nativeLibDir", ctx.getApplicationInfo().nativeLibraryDir != null ? ctx.getApplicationInfo().nativeLibraryDir : "");
 
         ActivityManager am = (ActivityManager) ctx.getSystemService(Context.ACTIVITY_SERVICE);
         if (am != null) {
@@ -75,6 +176,7 @@ public class MobileBuilderPlugin extends Plugin {
             ret.put("freeStorageMb", 0L);
         }
 
+        // Optional advanced developer integrations only
         ret.put("termuxInstalled", isPackageInstalled(TERMUX_PKG));
         ret.put("shizukuInstalled", isPackageInstalled(SHIZUKU_PKG));
 
@@ -84,7 +186,6 @@ public class MobileBuilderPlugin extends Plugin {
             ret.put("canRequestPackageInstalls", true);
         }
 
-        // Real non-ADB runtime crash history (Android 11+ supported API)
         JSArray exitReasons = new JSArray();
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && am != null) {
             try {
@@ -98,10 +199,283 @@ public class MobileBuilderPlugin extends Plugin {
                     exitReasons.put(item);
                 }
             } catch (Exception ignored) {
-                // Keep empty if restricted by OEM
+                // Restricted on some OEM builds
             }
         }
         ret.put("recentExitReasons", exitReasons);
+        call.resolve(ret);
+    }
+
+    @PluginMethod
+    public void prepareEngineDirectories(PluginCall call) {
+        Context ctx = getContext();
+        File root = engineRoot(ctx);
+        String[] subdirs = {"jdk", "sdk", "compilers", "gradle-cache", "signer", "aapt2", "logs", "exports"};
+        JSArray created = new JSArray();
+        for (String sub : subdirs) {
+            File d = new File(root, sub);
+            if (!d.exists()) d.mkdirs();
+            created.put(d.getName());
+        }
+        File projRoot = projectsRoot(ctx);
+        if (!projRoot.exists()) projRoot.mkdirs();
+
+        appendBuildLog(ctx, "Initialized in-app build engine directories inside app-private filesDir (no Termux required).");
+
+        JSObject ret = new JSObject();
+        ret.put("ok", true);
+        ret.put("engineRoot", root.getAbsolutePath());
+        ret.put("directories", created);
+        call.resolve(ret);
+    }
+
+    @PluginMethod
+    public void getNativeEngineStatus(PluginCall call) {
+        Context ctx = getContext();
+        File root = engineRoot(ctx);
+
+        String[][] defs = {
+            {"sdk", "Android SDK Platform (android.jar)", "jar"},
+            {"compilers", "Kotlin / Java Compiler (ECJ / kotlinc JAR)", "jar"},
+            {"jdk", "JDK Runtime / D8-R8 DEX Compiler", "jar"},
+            {"signer", "APK Signer (apksig / debug keystore)", "jar"},
+            {"gradle-cache", "Offline Maven / Gradle Dependency Cache", "dir"}
+        };
+
+        JSArray components = new JSArray();
+        int installedCount = 0;
+
+        for (String[] def : defs) {
+            File slotDir = new File(root, def[0]);
+            int filesCount = dirFileCount(slotDir);
+            long sizeBytes = dirSizeBytes(slotDir);
+            boolean installed = filesCount > 0 && sizeBytes > 0L;
+            if (installed) installedCount++;
+
+            JSObject c = new JSObject();
+            c.put("id", def[0]);
+            c.put("name", def[1]);
+            c.put("installed", installed);
+            c.put("fileCount", filesCount);
+            c.put("sizeBytes", sizeBytes);
+            c.put("path", slotDir.getAbsolutePath());
+            components.put(c);
+        }
+
+        boolean hasNativeAapt2 = hasNativeBinary(ctx, "libaapt2.so");
+        JSObject aapt2Comp = new JSObject();
+        aapt2Comp.put("id", "aapt2");
+        aapt2Comp.put("name", "Bundled Native AAPT2 (nativeLibraryDir)");
+        aapt2Comp.put("installed", hasNativeAapt2);
+        aapt2Comp.put("fileCount", hasNativeAapt2 ? 1 : 0);
+        aapt2Comp.put("sizeBytes", 0L);
+        aapt2Comp.put("path", ctx.getApplicationInfo().nativeLibraryDir != null ? ctx.getApplicationInfo().nativeLibraryDir : "");
+        components.put(aapt2Comp);
+
+        JSObject ret = new JSObject();
+        ret.put("initialized", root.exists());
+        ret.put("engineRoot", root.getAbsolutePath());
+        ret.put("hasNativeAapt2", hasNativeAapt2);
+        ret.put("installedCount", installedCount + (hasNativeAapt2 ? 1 : 0));
+        ret.put("totalCount", defs.length + 1);
+        ret.put("wxPolicyNote", Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q
+                ? "Android 10+ W^X policy active: native executables must ship in jniLibs (nativeLibraryDir); pure-data JARs load safely from filesDir."
+                : "Android 9 or lower: filesDir execution restrictions are looser, still prefer jniLibs for native binaries.");
+        ret.put("components", components);
+        call.resolve(ret);
+    }
+
+    @PluginMethod
+    public void importEngineComponentFromSaf(PluginCall call) {
+        String slot = call.getString("slot", "");
+        if (slot == null || !SAFE_SLOT.matcher(slot).matches()) {
+            call.reject("Invalid component slot.");
+            return;
+        }
+        Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+        intent.addCategory(Intent.CATEGORY_OPENABLE);
+        intent.setType("*/*");
+        intent.putExtra(Intent.EXTRA_MIME_TYPES, new String[]{
+                "application/java-archive",
+                "application/zip",
+                "application/octet-stream"
+        });
+        call.getData().put("slot", slot);
+        startActivityForResult(call, intent, "handleComponentImportResult");
+    }
+
+    @ActivityCallback
+    private void handleComponentImportResult(PluginCall call, ActivityResult result) {
+        if (call == null) return;
+        if (result.getResultCode() != Activity.RESULT_OK || result.getData() == null) {
+            call.reject("Component import cancelled.");
+            return;
+        }
+        Uri uri = result.getData().getData();
+        String slot = call.getString("slot", "");
+        if (uri == null || !SAFE_SLOT.matcher(slot).matches()) {
+            call.reject("Invalid component URI or slot.");
+            return;
+        }
+        Context ctx = getContext();
+        File slotDir = new File(engineRoot(ctx), slot);
+        if (!slotDir.exists()) slotDir.mkdirs();
+
+        String safeName = slot + "-component.bin";
+        String seg = uri.getLastPathSegment();
+        if (seg != null) {
+            String base = seg.replaceAll("[^A-Za-z0-9._-]", "_");
+            if (base.length() > 3 && base.length() <= 64 && !base.startsWith(".")) {
+                safeName = base;
+            }
+        }
+        File target = new File(slotDir, safeName);
+        if (!isSafeChild(slotDir, target)) {
+            call.reject("Rejected unsafe destination path.");
+            return;
+        }
+
+        try (InputStream in = ctx.getContentResolver().openInputStream(uri);
+             FileOutputStream out = new FileOutputStream(target)) {
+            if (in == null) {
+                call.reject("Could not open selected file.");
+                return;
+            }
+            byte[] buf = new byte[64 * 1024];
+            int n;
+            while ((n = in.read(buf)) > 0) {
+                out.write(buf, 0, n);
+            }
+            String sha = computeSha256(target);
+            appendBuildLog(ctx, "Imported component '" + safeName + "' into slot '" + slot + "' (" + target.length() + " bytes, SHA-256: " + sha + ").");
+
+            JSObject ret = new JSObject();
+            ret.put("ok", true);
+            ret.put("slot", slot);
+            ret.put("fileName", safeName);
+            ret.put("sizeBytes", target.length());
+            ret.put("sha256", sha);
+            call.resolve(ret);
+        } catch (Exception e) {
+            call.reject("Failed to import component: " + e.getMessage());
+        }
+    }
+
+    @PluginMethod
+    public void saveProjectFilesToDevice(PluginCall call) {
+        String slug = call.getString("slug", "").trim().toLowerCase(Locale.US);
+        JSArray files = call.getArray("files");
+        if (!SAFE_SLUG.matcher(slug).matches() || files == null || files.length() == 0) {
+            call.reject("Invalid project slug or empty files list.");
+            return;
+        }
+
+        Context ctx = getContext();
+        File projectDir = new File(projectsRoot(ctx), slug);
+        if (!isSafeChild(projectsRoot(ctx), projectDir)) {
+            call.reject("Invalid project path.");
+            return;
+        }
+        if (!projectDir.exists()) projectDir.mkdirs();
+
+        int written = 0;
+        try {
+            for (int i = 0; i < files.length(); i++) {
+                JSObject item = JSObject.fromJSONObject(files.getJSONObject(i));
+                String rel = item.getString("path", "");
+                String content = item.getString("content", "");
+                if (rel.isEmpty() || rel.startsWith("/") || rel.contains("..") || rel.contains("\\")) {
+                    continue;
+                }
+                File dest = new File(projectDir, rel);
+                if (!isSafeChild(projectDir, dest)) continue;
+                File parent = dest.getParentFile();
+                if (parent != null && !parent.exists()) parent.mkdirs();
+                try (FileOutputStream fos = new FileOutputStream(dest)) {
+                    fos.write(content.getBytes(StandardCharsets.UTF_8));
+                }
+                written++;
+            }
+            appendBuildLog(ctx, "Saved " + written + " project file(s) locally for '" + slug + "' inside app-private storage.");
+            JSObject ret = new JSObject();
+            ret.put("ok", true);
+            ret.put("projectDir", projectDir.getAbsolutePath());
+            ret.put("written", written);
+            call.resolve(ret);
+        } catch (Exception e) {
+            call.reject("Failed saving project files: " + e.getMessage());
+        }
+    }
+
+    @PluginMethod
+    public void runLocalBuildCheck(PluginCall call) {
+        String slug = call.getString("slug", "").trim().toLowerCase(Locale.US);
+        Context ctx = getContext();
+        File root = engineRoot(ctx);
+
+        // Clear previous log before running a fresh check
+        File logFile = latestLogFile(ctx);
+        if (logFile.exists()) logFile.delete();
+
+        appendBuildLog(ctx, "Starting in-app Android build pre-flight (no Termux / no PC) for project: " + (slug.isEmpty() ? "unnamed" : slug));
+
+        boolean hasSdk = dirFileCount(new File(root, "sdk")) > 0;
+        boolean hasCompilers = dirFileCount(new File(root, "compilers")) > 0;
+        boolean hasJdk = dirFileCount(new File(root, "jdk")) > 0;
+        boolean hasSigner = dirFileCount(new File(root, "signer")) > 0;
+        boolean hasCache = dirFileCount(new File(root, "gradle-cache")) > 0;
+        boolean hasNativeAapt2 = hasNativeBinary(ctx, "libaapt2.so");
+
+        appendBuildLog(ctx, "Check android.jar SDK platform: " + (hasSdk ? "PRESENT" : "MISSING"));
+        appendBuildLog(ctx, "Check ECJ/Kotlin compiler JAR: " + (hasCompilers ? "PRESENT" : "MISSING"));
+        appendBuildLog(ctx, "Check D8/R8 DEX compiler JAR: " + (hasJdk ? "PRESENT" : "MISSING"));
+        appendBuildLog(ctx, "Check apksig signer: " + (hasSigner ? "PRESENT" : "MISSING"));
+        appendBuildLog(ctx, "Check offline Maven cache: " + (hasCache ? "PRESENT" : "MISSING"));
+        appendBuildLog(ctx, "Check bundled native libaapt2.so (jniLibs): " + (hasNativeAapt2 ? "PRESENT" : "MISSING"));
+
+        String status;
+        String summary;
+        if (!hasNativeAapt2) {
+            status = "REQUIRES_NATIVE_LIBS_OR_CLOUD";
+            summary = "Bundled ARM64 libaapt2.so is not present in this APK build yet. Import missing components or use GitHub Actions cloud build until native jniLibs are packaged and physically tested.";
+        } else if (!hasSdk || !hasCompilers || !hasJdk || !hasSigner) {
+            status = "MISSING_COMPONENTS";
+            summary = "One or more in-app compiler/SDK components are missing from filesDir/build-engine/.";
+        } else {
+            status = "PREFLIGHT_COMPLETE_UNTESTED";
+            summary = "All required slots are populated. Full offline APK compilation still requires physical Android phone runtime verification before being marked PASSED.";
+        }
+
+        appendBuildLog(ctx, "Pre-flight result: " + status + " — " + summary);
+
+        JSObject ret = new JSObject();
+        ret.put("ok", true);
+        ret.put("status", status);
+        ret.put("summary", summary);
+        ret.put("logPath", logFile.getAbsolutePath());
+        call.resolve(ret);
+    }
+
+    @PluginMethod
+    public void getBuildLogs(PluginCall call) {
+        Context ctx = getContext();
+        File logFile = latestLogFile(ctx);
+        StringBuilder sb = new StringBuilder();
+        if (logFile.exists()) {
+            try (BufferedReader br = new BufferedReader(new FileReader(logFile))) {
+                String line;
+                while ((line = br.readLine()) != null) {
+                    sb.append(line).append("\n");
+                }
+            } catch (Exception e) {
+                sb.append("Error reading log file: ").append(e.getMessage()).append("\n");
+            }
+        } else {
+            sb.append("No in-app build logs recorded yet. Run the Setup Wizard pre-flight check first.\n");
+        }
+        JSObject ret = new JSObject();
+        ret.put("ok", true);
+        ret.put("logs", sb.toString());
         call.resolve(ret);
     }
 
@@ -131,7 +505,7 @@ public class MobileBuilderPlugin extends Plugin {
             int takeFlags = Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION;
             getContext().getContentResolver().takePersistableUriPermission(treeUri, takeFlags);
         } catch (Exception ignored) {
-            // Some OEM document providers do not persist grants
+            // Some OEM providers do not persist URI grants
         }
         JSObject ret = new JSObject();
         ret.put("uri", treeUri.toString());
@@ -183,10 +557,11 @@ public class MobileBuilderPlugin extends Plugin {
         }
     }
 
+    // Optional advanced developer integration only (NOT required for Nice App Factory)
     @PluginMethod
     public void openTermux(PluginCall call) {
         if (!isPackageInstalled(TERMUX_PKG)) {
-            call.reject("Termux is not installed on this phone.");
+            call.reject("Optional Termux app is not installed.");
             return;
         }
         Intent launch = getContext().getPackageManager().getLaunchIntentForPackage(TERMUX_PKG);

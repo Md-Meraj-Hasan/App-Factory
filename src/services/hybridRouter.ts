@@ -170,25 +170,25 @@ export function computeOfflineReadiness(
     },
     {
       id: 'local-toolchain',
-      component: 'On-Phone Android Toolchain (Termux ARM64 JDK 17 / Gradle / aapt2)',
+      component: 'In-App Android Build Engine (No Termux / No PC Required)',
       state: 'NOT READY',
       detail: isNativeApk()
-        ? 'Plain WebView cannot execute JDK/Gradle directly. Install Termux (no PC needed) and run mobile-builder/setup-termux.sh to compile offline on your phone.'
-        : 'Web browser cannot run JDK 17, aapt2, or Gradle directly. Use Termux ARM64 on your Android phone (no PC required) or optional GitHub Actions fallback.',
+        ? 'Use the In-App Setup Wizard to initialize build-engine storage, import SDK/compiler JARs, and check bundled native libaapt2.so (jniLibs). Offline compilation is NOT READY until physically tested on a phone.'
+        : 'Web browser cannot run Android native compilation. Install the Android APK for the In-App Setup Wizard, or use GitHub Actions cloud builds directly.',
     },
     {
       id: 'remote-ci-build',
-      component: 'Optional Remote Cloud Build Fallback (GitHub Actions)',
+      component: 'GitHub API & GitHub Actions Cloud APK/AAB Build',
       state: hasCiWorkflow ? 'PARTIALLY READY' : 'NOT READY',
       detail: hasCiWorkflow
-        ? 'Optional fallback for low-RAM phones or before Termux SDK is ready (zero PC needed). Not mandatory if Termux toolchain is installed.'
+        ? 'Primary zero-setup build path (no Termux or PC needed). Push via GitHub OAuth to build Debug APK, Release APK, or AAB + SHA-256.'
         : 'Missing workflow YAML in project.',
     },
     {
       id: 'offline-apk-test',
-      component: 'Physical Android Phone Runtime Build & Test',
+      component: 'Physical Android Phone Offline Compile Verification',
       state: 'NOT READY',
-      detail: 'Not yet verified on a physical Android phone. Do not treat on-device compilation or Wireless Debugging as READY until tested on hardware.',
+      detail: 'Offline on-device compilation has NOT been physically tested on an Android phone yet. Status remains strictly NOT READY.',
     },
   ];
 

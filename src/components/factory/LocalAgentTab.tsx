@@ -23,23 +23,16 @@ import {
   LocalLogcatResponse,
   toProjectSlug,
 } from '../../services/localAgentBridge';
-import {
-  estimateLocalAiTier,
-  getPhoneFirstCapabilityMatrix,
-  installPhoneApk,
-  MobileDeviceCapabilities,
-  openPhoneTermux,
-  pickPhoneSafFolder,
-  probeMobileDevice,
-} from '../../services/mobileDeviceBridge';
+import { InAppBuildWizard } from './InAppBuildWizard';
 
 interface LocalAgentTabProps {
   project: AndroidProject;
   files: GeneratedFile[];
   onNotify: (msg: string) => void;
+  onOpenCloudBuild?: () => void;
 }
 
-export const LocalAgentTab: React.FC<LocalAgentTabProps> = ({ project, files, onNotify }) => {
+export const LocalAgentTab: React.FC<LocalAgentTabProps> = ({ project, files, onNotify, onOpenCloudBuild }) => {
   const [agentUrl, setAgentUrl] = useState('http://127.0.0.1:4141');
   // Held strictly in React memory (never persisted to localStorage / sessionStorage)
   const [token, setToken] = useState('');
@@ -65,13 +58,7 @@ export const LocalAgentTab: React.FC<LocalAgentTabProps> = ({ project, files, on
   const [avds, setAvds] = useState<string[]>([]);
   const [approveUninstall, setApproveUninstall] = useState(false);
 
-  const [phoneCaps, setPhoneCaps] = useState<MobileDeviceCapabilities | null>(null);
-  const [safFolderUri, setSafFolderUri] = useState<string | null>(null);
-  const [manualApkUri, setManualApkUri] = useState('');
-
   const slug = toProjectSlug(project.name);
-  const phoneMatrix = getPhoneFirstCapabilityMatrix(phoneCaps);
-  const aiTier = estimateLocalAiTier(phoneCaps?.totalRamMb || readiness?.totalRamMb || 0);
 
   const runAction = async (key: string, fn: () => Promise<void>) => {
     setBusy(key);
@@ -246,200 +233,35 @@ export const LocalAgentTab: React.FC<LocalAgentTabProps> = ({ project, files, on
       onNotify(`Uninstalled ${pkg} from ${selectedSerial}.`);
     });
 
-  const handleProbePhone = () =>
-    runAction('probe-phone', async () => {
-      const caps = await probeMobileDevice();
-      setPhoneCaps(caps);
-      onNotify(
-        caps.source === 'native-android'
-          ? `Detected ${caps.model || 'Android phone'} (${caps.primaryAbi}, ~${caps.totalRamMb} MB RAM).`
-          : 'Running in web sandbox — browser estimates shown (install APK for native hardware probe).'
-      );
-    });
-
-  const handlePickSafFolder = () =>
-    runAction('saf-folder', async () => {
-      const res = await pickPhoneSafFolder();
-      if (!res.ok) {
-        setError(res.error);
-        return;
-      }
-      setSafFolderUri(res.uri);
-      onNotify('Selected storage folder with persistable SAF access.');
-    });
-
-  const handleOpenTermux = () =>
-    runAction('open-termux', async () => {
-      const res = await openPhoneTermux();
-      if (!res.ok) {
-        setError(res.error);
-        return;
-      }
-      onNotify('Launched Termux on your phone.');
-    });
-
-  const handleInstallApkDirect = () =>
-    runAction('install-direct', async () => {
-      const val = manualApkUri.trim();
-      const res = await installPhoneApk(
-        val.startsWith('content://') ? { contentUri: val } : { apkPath: val }
-      );
-      if (!res.ok) {
-        setError(res.error);
-        return;
-      }
-      onNotify('Opened Android Package Installer.');
-    });
-
   return (
     <div className="space-y-5">
-      {/* Mobile-First Phone Builder Panel */}
-      <div className="p-5 rounded-xl bg-white dark:bg-slate-900 border border-teal-500/30 space-y-4 text-xs">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div>
-            <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
-              Mobile-First Phone Builder (No PC / Windows Required)
-            </h3>
-            <p className="text-slate-500 dark:text-slate-400 mt-0.5">
-              Build, store, install, and test apps directly on your Android phone using Termux ARM64 (<code className="font-mono">mobile-builder/setup-termux.sh</code>), native Android SAF storage, and Wireless Debugging. Cloud Build remains an optional fallback.
-            </p>
-          </div>
-          <span className="font-mono text-[11px] font-semibold text-amber-600 dark:text-amber-400">
-            UNTESTED ON PHONE
-          </span>
-        </div>
+      <InAppBuildWizard
+        project={project}
+        files={files}
+        onNotify={onNotify}
+        onOpenCloudBuild={onOpenCloudBuild}
+      />
 
-        <div className="flex flex-wrap gap-2">
-          <button
-            type="button"
-            onClick={() => void handleProbePhone()}
-            disabled={busy !== null}
-            className="inline-flex items-center gap-1.5 px-3 py-2 font-medium text-white bg-teal-600 hover:bg-teal-500 rounded-lg cursor-pointer"
-          >
-            {busy === 'probe-phone' ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Smartphone className="w-3.5 h-3.5" />}
-            Check Phone Hardware
-          </button>
-          <button
-            type="button"
-            onClick={() => void handlePickSafFolder()}
-            disabled={busy !== null}
-            className="px-3 py-2 font-medium rounded-lg border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
-          >
-            Pick SAF Folder / SD Card
-          </button>
-          <button
-            type="button"
-            onClick={() => void handleOpenTermux()}
-            disabled={busy !== null}
-            className="px-3 py-2 font-medium rounded-lg border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
-          >
-            Open Termux
-          </button>
-        </div>
-
-        {safFolderUri && (
-          <div className="p-2.5 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 font-mono text-[11px] break-all">
-            SAF Folder URI: {safFolderUri}
-          </div>
-        )}
-
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-3 pt-1">
-          <div className="p-3 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 space-y-1">
-            <div className="font-semibold text-slate-900 dark:text-slate-100">
-              Hardware-Aware Local AI Recommendation
-            </div>
-            <div className="text-teal-700 dark:text-teal-300 font-mono text-[11px]">{aiTier.label}</div>
-            <div className="text-slate-600 dark:text-slate-400">{aiTier.recommendedModel}</div>
-            <div className="text-[11px] text-slate-500">{aiTier.note}</div>
-          </div>
-          <div className="p-3 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 space-y-1">
-            <div className="font-semibold text-slate-900 dark:text-slate-100">
-              Direct On-Phone APK Installer
-            </div>
-            <div className="flex gap-2 mt-1">
-              <input
-                type="text"
-                value={manualApkUri}
-                onChange={(e) => setManualApkUri(e.target.value)}
-                placeholder="content://... or /path/to/app-debug.apk"
-                className="flex-1 min-w-0 px-2.5 py-1.5 font-mono text-[11px] rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900"
-              />
-              <button
-                type="button"
-                onClick={() => void handleInstallApkDirect()}
-                disabled={!manualApkUri.trim() || busy !== null}
-                className="px-2.5 py-1.5 font-medium rounded border border-teal-500/40 text-teal-700 dark:text-teal-300 hover:bg-teal-500/10 disabled:opacity-40 cursor-pointer shrink-0"
-              >
-                Install APK
-              </button>
-            </div>
-            <div className="text-[11px] text-slate-500">
-              Android 11+ non-ADB testing: use <code className="font-mono">mobile-builder/wireless-adb-helper.sh</code> in Termux.
-            </div>
-          </div>
-        </div>
-
-        {phoneCaps && (
-          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-[11px]">
-            <div className="p-2 rounded bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800">
-              <div className="text-slate-400">Source / ABI</div>
-              <div className="font-mono">{phoneCaps.primaryAbi}</div>
-            </div>
-            <div className="p-2 rounded bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800">
-              <div className="text-slate-400">RAM (est/total)</div>
-              <div className="font-mono">{phoneCaps.totalRamMb ? `${phoneCaps.totalRamMb} MB` : 'Unknown'}</div>
-            </div>
-            <div className="p-2 rounded bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800">
-              <div className="text-slate-400">Free Storage</div>
-              <div className="font-mono">{phoneCaps.freeStorageMb ? `${phoneCaps.freeStorageMb} MB` : 'Unknown'}</div>
-            </div>
-            <div className="p-2 rounded bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800">
-              <div className="text-slate-400">Termux / Shizuku</div>
-              <div className="font-mono">
-                {phoneCaps.termuxInstalled ? 'Termux ✓' : 'Termux —'} · {phoneCaps.shizukuInstalled ? 'Shizuku ✓' : 'Shizuku —'}
+      {/* Optional Advanced Developer Integration (NOT Required) */}
+      <details className="rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 overflow-hidden">
+        <summary className="px-5 py-3.5 text-xs font-semibold text-slate-700 dark:text-slate-300 cursor-pointer select-none hover:bg-slate-50 dark:hover:bg-slate-800/50">
+          Optional Advanced Integration — External Build Agent / Termux / Wireless ADB (NOT Required)
+        </summary>
+        <div className="p-5 pt-2 space-y-5 border-t border-slate-200 dark:border-slate-800">
+          <div className="space-y-3 text-xs">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+                  Optional Loopback Agent (Termux ARM64 or Desktop)
+                </h3>
+                <p className="text-slate-500 dark:text-slate-400 mt-0.5">
+                  Optional only for advanced developers who want external Gradle, <code className="font-mono">llama.cpp</code>/Ollama, or Wireless Debugging ADB. Paste the startup Bearer token below (kept in memory only).
+                </p>
               </div>
-            </div>
-          </div>
-        )}
-
-        <div className="divide-y divide-slate-200 dark:divide-slate-800 border-t border-slate-200 dark:border-slate-800">
-          {phoneMatrix.map((item) => (
-            <div key={item.id} className="py-2.5 flex flex-wrap items-start justify-between gap-2">
-              <div className="min-w-0 flex-1">
-                <div className="font-medium text-slate-900 dark:text-slate-100">{item.capability}</div>
-                <div className="text-[11px] text-slate-500 dark:text-slate-400">{item.detail}</div>
-              </div>
-              <span
-                className={`font-mono text-[10px] font-semibold shrink-0 ${
-                  item.status === 'TESTED ON DEVICE'
-                    ? 'text-teal-600 dark:text-teal-400'
-                    : item.status === 'PLATFORM LIMITATION'
-                      ? 'text-rose-600 dark:text-rose-400'
-                      : 'text-amber-600 dark:text-amber-400'
-                }`}
-              >
-                {item.status}
+              <span className={`font-mono text-[11px] font-semibold ${connected ? 'text-teal-600 dark:text-teal-400' : 'text-slate-400'}`}>
+                {connected ? 'CONNECTED' : 'DISCONNECTED'}
               </span>
             </div>
-          ))}
-        </div>
-      </div>
-
-      {/* Loopback Build Agent Card (Phone Termux ARM64 primary, PC optional) */}
-      <div className="p-5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 space-y-3 text-xs">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div>
-            <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
-              On-Device Build Agent (Termux ARM64 · Desktop Optional)
-            </h3>
-            <p className="text-slate-500 dark:text-slate-400 mt-0.5">
-              On your phone, start <code className="font-mono">bash mobile-builder/start-phone.sh</code> inside Termux (optional desktop: <code className="font-mono">local-agent/start-windows.bat</code>), then paste the startup Bearer token below. Token stays in memory only.
-            </p>
-          </div>
-          <span className={`font-mono text-[11px] font-semibold ${connected ? 'text-teal-600 dark:text-teal-400' : 'text-slate-400'}`}>
-            {connected ? 'CONNECTED' : 'DISCONNECTED'}
-          </span>
-        </div>
 
         <div className="grid grid-cols-1 md:grid-cols-12 gap-2">
           <input
@@ -752,6 +574,8 @@ export const LocalAgentTab: React.FC<LocalAgentTabProps> = ({ project, files, on
           )}
         </div>
       )}
+        </div>
+      </details>
     </div>
   );
 };

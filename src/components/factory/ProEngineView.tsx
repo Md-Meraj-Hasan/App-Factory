@@ -320,9 +320,14 @@ export const ProEngineView: React.FC<ProEngineViewProps> = ({
         </div>
       )}
 
-      {/* TAB 1B: LOCAL PC AGENT, LOCAL AI & ADB */}
+      {/* TAB 1B: IN-APP PHONE BUILD WIZARD & OPTIONAL ADVANCED AGENT */}
       {tab === 'local_pc' && (
-        <LocalAgentTab project={project} files={files} onNotify={onNotify} />
+        <LocalAgentTab
+          project={project}
+          files={files}
+          onNotify={onNotify}
+          onOpenCloudBuild={() => onNavigate('build')}
+        />
       )}
 
       {/* TAB 2: 10-AGENT ORCHESTRATOR */}
