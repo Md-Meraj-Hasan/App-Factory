@@ -161,7 +161,7 @@ export const CodeStudioView: React.FC<CodeStudioViewProps> = ({
       <div className="grid grid-cols-1 lg:grid-cols-12 rounded-xl border border-slate-200 dark:border-slate-800 overflow-hidden bg-white dark:bg-slate-900">
         {/* File Explorer */}
         <aside className="lg:col-span-3 border-b lg:border-b-0 lg:border-r border-slate-200 dark:border-slate-800 flex flex-col max-h-[600px]">
-          <div className="p-2.5 border-b border-slate-200 dark:border-slate-800">
+          <div className="p-2.5 border-b border-slate-200 dark:border-slate-800 space-y-2">
             <div className="relative">
               <Search className="w-3.5 h-3.5 absolute left-2.5 top-2 text-slate-400" />
               <input
@@ -172,6 +172,29 @@ export const CodeStudioView: React.FC<CodeStudioViewProps> = ({
                 className="w-full pl-8 pr-2.5 py-1.5 text-xs rounded-md bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-slate-900 dark:text-slate-100 focus:outline-none focus:border-teal-500"
               />
             </div>
+            <button
+              type="button"
+              onClick={() => {
+                const base = `app/src/main/java/${project.packageName.replace(/\./g, '/')}/CustomHelper.kt`;
+                let candidate = base;
+                let n = 1;
+                while (files.some((f) => f.path === candidate)) {
+                  candidate = base.replace(/\.kt$/, `${n++}.kt`);
+                }
+                const starter = `package ${project.packageName}\n\n// Custom Kotlin helper\n`;
+                onUpdateProject({
+                  ...project,
+                  fileOverrides: { ...project.fileOverrides, [candidate]: starter },
+                  updatedAt: new Date().toISOString(),
+                });
+                setSelectedPath(candidate);
+                setDraft(starter);
+                onNotify(`Created ${candidate}.`);
+              }}
+              className="w-full py-1.5 text-[11px] font-medium rounded-md border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/60 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+            >
+              + New Kotlin File
+            </button>
           </div>
           <div className="overflow-y-auto flex-1 divide-y divide-slate-100 dark:divide-slate-800/50">
             {filteredFiles.map((file) => {

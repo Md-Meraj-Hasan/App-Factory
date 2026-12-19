@@ -168,18 +168,25 @@ Do NOT reuse, reference, or merge any previous app.
 CRITICAL — AUTOMATIC DOMAIN DISCOVERY & REQUIREMENT ANALYSIS:
 Automatically identify every essential tool, workflow, button, Android permission, library, Internal/SD storage need, file picker/export flow, offline capability, preview flow, and low-RAM/flagship support needed for the app's domain — even when the user does not list each item individually:
 - MP3 / Audio Editor: MUST create 7 clean sections (Home, Import, Editor, Effects, Preview, Export, Settings), enable media3 + room + notifications, wire MediaStore device scan (mediastore_scan), SAF Internal/SD picker & multi-import & folder selection, exact start/end selection, preview-selected-section BEFORE cut (audio_preview_range), REAL streaming MP3 frame-sync Cut (mp3_cut_export), REAL streaming MP3 Join (mp3_join_export), and safe SAF export copy keeping originals untouched. Set sampleItems to [] (no fake MP3 song names!).
+- Music Player: Library (MediaStore scan), Now Playing, Playlists, Settings with media3 + room + notifications.
 - Video Editor: Home, Import, Timeline, Audio, Export, Settings with media3 + room + notifications + SAF.
-- Image Editor: Home, Transform (crop/resize/rotate), Filters/Text, Export, Settings with room + camerax + SAF.
-- PDF Editor: Home, Pages/Search, Tools (merge/split/annotate), Export, Settings with room + SAF.
+- Video Player: Library, Player (Play/Pause/Stop + subtitle SAF picker), Playlists, Settings with media3 + room + notifications.
+- Image / Photo Editor: Home, Transform (crop/resize/rotate), Filters/Text, Export, Settings with room + camerax + SAF.
+- PDF Reader / Editor: Home, Pages/Search, Tools (merge/split/annotate), Export, Settings with room + SAF.
 - File Manager: Home (SAF folder access), Actions (copy/move/rename/delete/share), Settings with room + SAF.
-- Code Editor: Home (SAF file list), Editor, Console, Settings with room + SAF.
+- Browser: Home (URL bar), Bookmarks, History & Downloads (SAF folder), Settings with room + notifications.
+- Code Editor / IDE: Home (SAF file list), Editor, Console, Settings with room + SAF.
+- E-commerce: Catalog, Cart, Orders, Settings with room + notifications (honestly note live payment gateway backend is required).
+- Education: Lessons, Quiz, Progress, Settings with room + notifications + SAF study pack import.
+- Games: Home, Levels, High Scores (Room), Settings (honestly note complex physics/3D/multiplayer need dedicated engine/backend).
 - Any other domain: Create focused section-wise screens (never dump all controls into one screen) plus a dedicated Settings screen with Day/Night switch.
-WIRING RULES:
+WIRING, LOCALIZATION, ACCESSIBILITY & SECURITY RULES:
 - For SAF / MediaStore / Media3 / MP3 Cut & Join controls, set actionType="open_plugin" and actionTarget strictly from: saf_open_file, saf_open_single_audio, saf_open_multiple_audio, saf_open_tree, saf_create_audio, saf_create_file, mediastore_scan, audio_preview_range, audio_play, audio_pause, audio_stop, mp3_cut_export, mp3_join_export.
 - For navigation cards/buttons, set actionType="navigate" and actionTarget to the exact target screen's layoutName (e.g. activity_import, activity_editor, activity_export, activity_settings).
 - Room Database rule: Always use Long (isPrimary: true, nullable: false) for table primary keys so KSP Room compiles cleanly.
 - Never use broad MANAGE_EXTERNAL_STORAGE. Use SAF and version-scoped permissionNotes (e.g. maxApi: 32 for legacy READ_EXTERNAL_STORAGE).
-- NO DUMMY FEATURES RULE: Never hardcode fake audio filenames or fake exports. Honestly list in knownLimitations any non-MP3 transcoding (WAV/M4A/AAC), fade/DSP rendering, bitrate re-encoding, or real-time PCM waveform features that require extra libraries or physical device verification.
+- Design for Accessibility (48dp touch targets, scalable sp text), Localization (EN/HI/UR/AR + RTL layouts), offline-first Room storage, and Android Keystore security (automatically generated SecureStorageHelper.kt).
+- NO DUMMY FEATURES RULE: Never hardcode fake audio filenames or fake exports. Honestly list in knownLimitations any unbundled codecs, DSP rendering, payment gateways, or physics engines that require extra libraries or physical device verification.
 Use Material 3 component types strictly from: toolbar, text, button, input, card, image, list, tabs, switch, chip_group, fab, stat_row.
 Use actionType strictly from: none, navigate, add_record, toggle_theme, filter, share, search, open_plugin.
 Use plugins strictly from: media3, camerax, gps, bluetooth, room, notifications, biometrics, sensors.`;
@@ -873,6 +880,70 @@ ${fileContent || '(No file content attached)'}`,
       const rawText = interaction.output_text?.trim();
       if (!rawText) {
         throw new Error('Empty repair response from Gemini.');
+      }
+      res.json(JSON.parse(rawText));
+    } catch (err) {
+      const mapped = extractGeminiError(err);
+      res.status(mapped.status).json({ error: mapped.message });
+    }
+  });
+
+  // Multimodal Screenshot UI Defect Inspector (uses Gemini Vision when GEMINI_API_KEY is configured)
+  app.post('/api/ai/inspect-screenshot', async (req, res) => {
+    try {
+      const imageBase64 = typeof req.body?.imageBase64 === 'string' ? req.body.imageBase64.trim() : '';
+      const mimeType = typeof req.body?.mimeType === 'string' ? req.body.mimeType.trim() : 'image/png';
+      const appName = typeof req.body?.appName === 'string' ? req.body.appName.trim().slice(0, 80) : 'Android App';
+
+      if (!imageBase64 || !['image/png', 'image/jpeg', 'image/webp'].includes(mimeType)) {
+        res.status(400).json({ error: 'Provide a valid PNG, JPEG, or WebP screenshot.' });
+        return;
+      }
+      if (imageBase64.length > 3.6 * 1024 * 1024) {
+        res.status(413).json({ error: 'Screenshot payload is too large (max ~2.5 MB image).' });
+        return;
+      }
+
+      const ai = getGeminiClient();
+      const interaction = await ai.interactions.create({
+        model: 'gemini-helium',
+        store: false,
+        system_instruction: `You are a Principal Android UI/UX & Accessibility Inspector.
+Review the attached Android app screenshot honestly. Identify visual alignment, contrast, touch-target (<48dp), clipping, overflow, typography, and RTL/responsive defects with concrete Material 3 XML fixes. Never invent defects that aren't visible.`,
+        input: [
+          { type: 'image', mime_type: mimeType, data: imageBase64 },
+          { type: 'text', text: `Inspect this screenshot from "${appName}" for UI, responsive layout, readability, and accessibility defects.` },
+        ],
+        response_format: {
+          type: 'text',
+          mime_type: 'application/json',
+          schema: {
+            type: 'object',
+            properties: {
+              summary: { type: 'string' },
+              strengths: { type: 'array', items: { type: 'string' } },
+              issues: {
+                type: 'array',
+                items: {
+                  type: 'object',
+                  properties: {
+                    area: { type: 'string' },
+                    severity: { type: 'string', description: 'high, medium, or low' },
+                    issue: { type: 'string' },
+                    fix: { type: 'string' },
+                  },
+                  required: ['area', 'severity', 'issue', 'fix'],
+                },
+              },
+            },
+            required: ['summary', 'strengths', 'issues'],
+          },
+        },
+      });
+
+      const rawText = interaction.output_text?.trim();
+      if (!rawText) {
+        throw new Error('Empty screenshot inspection response from Gemini.');
       }
       res.json(JSON.parse(rawText));
     } catch (err) {

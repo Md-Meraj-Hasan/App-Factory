@@ -271,7 +271,7 @@ function buildAudioEditorBlueprint(isPlayerOnly: boolean): DomainBlueprint {
   ];
 
   return {
-    category: 'audio-editor',
+    category: isPlayerOnly ? 'music-player' : 'audio-editor',
     name: appName,
     summary:
       'Section-wise Android Audio Editor with real MediaStore audio scanning, Media3 playback & range preview, pure-Kotlin streaming MP3 frame-sync Cut & Join, SAF safe export, and persistent export history.',
@@ -818,29 +818,485 @@ function buildGenericDomainBlueprint(
   };
 }
 
+function buildExtendedDomainBlueprint(
+  kind: 'video-player' | 'browser' | 'ecommerce' | 'education' | 'game'
+): DomainBlueprint {
+  if (kind === 'video-player') {
+    return {
+      category: 'video-player',
+      name: 'HD Video Player',
+      summary: 'Offline Media3-ready video player with local folder scanning, playlists, subtitle picker, and Day/Night playback controls.',
+      primaryColor: '#0E7490',
+      secondaryColor: '#0F172A',
+      navigationType: 'bottom_nav',
+      storageStrategy: 'Android SAF + scoped MediaStore video discovery (API 33+ READ_MEDIA_VIDEO, API <=32 READ_EXTERNAL_STORAGE). Room stores playlists and resume timestamps.',
+      deviceCompatibility: 'Hardware decoding via Media3 ExoPlayer keeps CPU & battery usage low across entry-level and flagship Android devices.',
+      plugins: ['media3', 'room', 'notifications'],
+      toolsIncluded: ['Video File Picker (SAF)', 'Playlist Queue', 'Subtitle Picker (SRT/VTT)', 'Playback Controls', 'Settings'],
+      sampleItems: [],
+      permissionNotes: [
+        { permission: 'READ_MEDIA_VIDEO', reason: 'Discover local videos on Android 13+.', minApi: 33 },
+        { permission: 'READ_EXTERNAL_STORAGE', reason: 'Legacy local video read on Android 12 and below.', maxApi: 32 },
+        { permission: 'POST_NOTIFICATIONS', reason: 'Show playback notification controls on Android 13+.', minApi: 33 },
+      ],
+      dependenciesRationale: [
+        { library: 'androidx.media3:media3-exoplayer', purpose: 'Adaptive hardware-accelerated video decoding.' },
+        { library: 'androidx.room:room-runtime', purpose: 'Persist playlists and last-played position offline.' },
+      ],
+      knownLimitations: [
+        'Touch brightness/volume swipe overlays and embedded ASS/SSA subtitle styling require adding a custom PlayerView gesture controller and libass extension.',
+        'Hardware codec support varies by phone chipset; verify 4K/HEVC files on physical Android hardware.',
+      ],
+      features: [
+        'SAF local video file picker & folder access',
+        'Media3 ExoPlayer playback controls (Play, Pause, Stop)',
+        'Playlist management with Room persistence',
+        'External subtitle file picker (SRT/VTT)',
+        'Day/Night theme toggle',
+      ],
+      architectureNotes: [
+        'Organized into 4 focused sections: Library, Player, Playlists, Settings.',
+        'No broad MANAGE_EXTERNAL_STORAGE; originals remain untouched.',
+      ],
+      screens: [
+        {
+          name: 'Main', layoutName: 'activity_main', description: 'Video library and quick navigation.',
+          components: [
+            { type: 'toolbar', viewId: 'topAppBar', label: 'HD Video Player', widthMode: 'match_parent', actionType: 'none' },
+            { type: 'button', viewId: 'btnPickVideo', label: 'Open Video (SAF)', widthMode: 'match_parent', actionType: 'open_plugin', actionTarget: 'saf_open_file' },
+            { type: 'button', viewId: 'btnOpenPlayer', label: 'Open Player', widthMode: 'match_parent', actionType: 'navigate', actionTarget: 'activity_player' },
+            { type: 'button', viewId: 'btnOpenPlaylists', label: 'Playlists', widthMode: 'match_parent', actionType: 'navigate', actionTarget: 'activity_playlists' },
+            { type: 'button', viewId: 'btnOpenSettings', label: 'Settings', widthMode: 'match_parent', actionType: 'navigate', actionTarget: 'activity_settings' },
+            { type: 'list', viewId: 'videoLibraryList', label: 'Recent Videos', widthMode: 'match_parent', actionType: 'none' },
+          ],
+        },
+        {
+          name: 'Player', layoutName: 'activity_player', description: 'Playback controls and subtitle picker.',
+          components: [
+            { type: 'toolbar', viewId: 'playerToolbar', label: 'Player', widthMode: 'match_parent', actionType: 'none' },
+            { type: 'button', viewId: 'btnPlay', label: 'Play', widthMode: 'match_parent', actionType: 'open_plugin', actionTarget: 'audio_play' },
+            { type: 'button', viewId: 'btnPause', label: 'Pause', widthMode: 'match_parent', actionType: 'open_plugin', actionTarget: 'audio_pause' },
+            { type: 'button', viewId: 'btnPickSubtitle', label: 'Load Subtitle (SRT/VTT)', widthMode: 'match_parent', actionType: 'open_plugin', actionTarget: 'saf_open_file' },
+            { type: 'button', viewId: 'btnStop', label: 'Stop', widthMode: 'match_parent', actionType: 'open_plugin', actionTarget: 'audio_stop' },
+          ],
+        },
+        {
+          name: 'Playlists', layoutName: 'activity_playlists', description: 'Organize saved playlists.',
+          components: [
+            { type: 'toolbar', viewId: 'playlistsToolbar', label: 'Playlists', widthMode: 'match_parent', actionType: 'none' },
+            { type: 'button', viewId: 'btnAddPlaylist', label: 'New Playlist', widthMode: 'match_parent', actionType: 'add_record' },
+            { type: 'list', viewId: 'playlistItemsList', label: 'Saved Playlists', widthMode: 'match_parent', actionType: 'none' },
+          ],
+        },
+        {
+          name: 'Settings', layoutName: 'activity_settings', description: 'Theme and compatibility.',
+          components: [
+            { type: 'toolbar', viewId: 'settingsToolbar', label: 'Settings', widthMode: 'match_parent', actionType: 'none' },
+            { type: 'switch', viewId: 'switchDarkMode', label: 'Night Mode / Dark Theme', widthMode: 'match_parent', actionType: 'toggle_theme' },
+          ],
+        },
+      ],
+      tables: [
+        {
+          name: 'VideoPlaylistRecord', tableName: 'video_playlists',
+          columns: [
+            { name: 'id', type: 'Long', isPrimary: true, nullable: false },
+            { name: 'title', type: 'String', isPrimary: false, nullable: false },
+            { name: 'sourceUri', type: 'String', isPrimary: false, nullable: false },
+            { name: 'lastPositionMs', type: 'Long', isPrimary: false, nullable: false },
+          ],
+        },
+      ],
+      workflows: [
+        { trigger: 'Tap Open Video (SAF)', action: 'Pick local video via Android SAF.', targetScreen: 'Main', usesPlugin: 'saf' },
+        { trigger: 'Tap Open Player', action: 'Open Media3 playback controls.', targetScreen: 'Player', usesPlugin: 'media3' },
+      ],
+    };
+  }
+
+  if (kind === 'browser') {
+    return {
+      category: 'browser',
+      name: 'Fast Web Browser',
+      summary: 'Lightweight mobile browser shell with URL navigation, bookmarks, history, SAF download folder, and safe Day/Night reading.',
+      primaryColor: '#1D4ED8',
+      secondaryColor: '#0F172A',
+      navigationType: 'bottom_nav',
+      storageStrategy: 'Room stores bookmarks & history offline. Android SAF lets users pick their preferred download folder.',
+      deviceCompatibility: 'Designed to stay memory-efficient on low-RAM phones with minimal background overhead.',
+      plugins: ['room', 'notifications'],
+      toolsIncluded: ['Address Bar & Bookmarks', 'History', 'Downloads', 'Settings'],
+      sampleItems: [],
+      permissionNotes: [
+        { permission: 'INTERNET', reason: 'Load web pages requested by the user.' },
+        { permission: 'POST_NOTIFICATIONS', reason: 'Optional download status alerts on Android 13+.', minApi: 33 },
+      ],
+      dependenciesRationale: [
+        { library: 'androidx.room:room-runtime', purpose: 'Store bookmarks, open tab records, and browsing history locally.' },
+      ],
+      knownLimitations: [
+        'Full Chromium multi-tab WebView sandboxing, ad-blocking filter lists, and background DownloadManager queue need dedicated WebViewClient/DownloadListener implementation.',
+        'Always verify SSL error handling and disable mixed content before publishing a browser app.',
+      ],
+      features: [
+        'Bookmark manager backed by Room SQLite',
+        'Browsing history list with quick search',
+        'SAF download folder picker',
+        'Share link action',
+        'Day/Night theme switch',
+      ],
+      architectureNotes: [
+        'Clean 4-section architecture: Home, Bookmarks, History, Settings.',
+        'Safe AndroidManifest defaults with hardware-backed Keystore helper included.',
+      ],
+      screens: [
+        {
+          name: 'Main', layoutName: 'activity_main', description: 'URL input and browser shortcuts.',
+          components: [
+            { type: 'toolbar', viewId: 'topAppBar', label: 'Fast Web Browser', widthMode: 'match_parent', actionType: 'none' },
+            { type: 'input', viewId: 'etUrl', label: 'Search or enter URL', hint: 'https://developer.android.com', widthMode: 'match_parent', actionType: 'search' },
+            { type: 'button', viewId: 'btnSaveBookmark', label: 'Save Bookmark', widthMode: 'match_parent', actionType: 'add_record' },
+            { type: 'button', viewId: 'btnOpenBookmarks', label: 'Bookmarks', widthMode: 'match_parent', actionType: 'navigate', actionTarget: 'activity_bookmarks' },
+            { type: 'button', viewId: 'btnOpenHistory', label: 'History', widthMode: 'match_parent', actionType: 'navigate', actionTarget: 'activity_history' },
+            { type: 'button', viewId: 'btnOpenSettings', label: 'Settings', widthMode: 'match_parent', actionType: 'navigate', actionTarget: 'activity_settings' },
+            { type: 'list', viewId: 'quickBookmarksList', label: 'Saved Bookmarks', widthMode: 'match_parent', actionType: 'none' },
+          ],
+        },
+        {
+          name: 'Bookmarks', layoutName: 'activity_bookmarks', description: 'Saved web bookmarks.',
+          components: [
+            { type: 'toolbar', viewId: 'bookmarksToolbar', label: 'Bookmarks', widthMode: 'match_parent', actionType: 'none' },
+            { type: 'button', viewId: 'btnAddBookmark', label: 'Add Bookmark', widthMode: 'match_parent', actionType: 'add_record' },
+            { type: 'list', viewId: 'bookmarksList', label: 'Saved Bookmarks', widthMode: 'match_parent', actionType: 'none' },
+          ],
+        },
+        {
+          name: 'History', layoutName: 'activity_history', description: 'Recent visited entries and download folder.',
+          components: [
+            { type: 'toolbar', viewId: 'historyToolbar', label: 'History & Downloads', widthMode: 'match_parent', actionType: 'none' },
+            { type: 'button', viewId: 'btnPickDownloadFolder', label: 'Select Download Folder (SAF)', widthMode: 'match_parent', actionType: 'open_plugin', actionTarget: 'saf_open_tree' },
+            { type: 'list', viewId: 'historyList', label: 'History Entries', widthMode: 'match_parent', actionType: 'none' },
+          ],
+        },
+        {
+          name: 'Settings', layoutName: 'activity_settings', description: 'Appearance and privacy.',
+          components: [
+            { type: 'toolbar', viewId: 'settingsToolbar', label: 'Settings', widthMode: 'match_parent', actionType: 'none' },
+            { type: 'switch', viewId: 'switchDarkMode', label: 'Night Mode / Dark Theme', widthMode: 'match_parent', actionType: 'toggle_theme' },
+          ],
+        },
+      ],
+      tables: [
+        {
+          name: 'BookmarkRecord', tableName: 'bookmarks',
+          columns: [
+            { name: 'id', type: 'Long', isPrimary: true, nullable: false },
+            { name: 'title', type: 'String', isPrimary: false, nullable: false },
+            { name: 'url', type: 'String', isPrimary: false, nullable: false },
+            { name: 'createdAt', type: 'Long', isPrimary: false, nullable: false },
+          ],
+        },
+      ],
+      workflows: [
+        { trigger: 'Tap Select Download Folder', action: 'Persist user SAF download directory.', targetScreen: 'History', usesPlugin: 'saf' },
+      ],
+    };
+  }
+
+  if (kind === 'ecommerce') {
+    return {
+      category: 'ecommerce',
+      name: 'ShopKart Store',
+      summary: 'Offline-first mobile commerce catalog with products, shopping cart, order history, shareable listings, and Day/Night mode.',
+      primaryColor: '#047857',
+      secondaryColor: '#1E293B',
+      navigationType: 'bottom_nav',
+      storageStrategy: 'Room SQLite caches catalog items, cart state, and order history locally for instant launch even offline.',
+      deviceCompatibility: 'Lightweight RecyclerView + Material 3 cards run smoothly on budget and flagship Android phones.',
+      plugins: ['room', 'notifications'],
+      toolsIncluded: ['Product Catalog', 'Shopping Cart', 'Order History', 'Settings'],
+      sampleItems: [],
+      permissionNotes: [
+        { permission: 'POST_NOTIFICATIONS', reason: 'Send order status updates on Android 13+.', minApi: 33 },
+      ],
+      dependenciesRationale: [
+        { library: 'androidx.room:room-runtime', purpose: 'Persist cart items and offline order history.' },
+      ],
+      knownLimitations: [
+        'Live payment gateway checkout (Stripe/Razorpay/UPI), inventory sync API, and user login require connecting a verified HTTPS backend.',
+        'Never store payment card details locally; use tokenized server-side checkout.',
+      ],
+      features: [
+        'Product catalog with search & quick add',
+        'Shopping cart persisted in Room SQLite',
+        'Order history log',
+        'Share product details',
+        'Day/Night theme switch',
+      ],
+      architectureNotes: [
+        'Structured into 4 sections: Catalog, Cart, Orders, Settings.',
+        'Includes Android Keystore SecureStorageHelper for future session tokens.',
+      ],
+      screens: [
+        {
+          name: 'Main', layoutName: 'activity_main', description: 'Product catalog and quick search.',
+          components: [
+            { type: 'toolbar', viewId: 'topAppBar', label: 'ShopKart Store', widthMode: 'match_parent', actionType: 'none' },
+            { type: 'input', viewId: 'etSearchProduct', label: 'Search products...', hint: 'Search catalog', widthMode: 'match_parent', actionType: 'search' },
+            { type: 'button', viewId: 'btnAddProduct', label: 'Add Product Listing', widthMode: 'match_parent', actionType: 'add_record' },
+            { type: 'button', viewId: 'btnOpenCart', label: 'View Cart', widthMode: 'match_parent', actionType: 'navigate', actionTarget: 'activity_cart' },
+            { type: 'button', viewId: 'btnOpenOrders', label: 'Orders', widthMode: 'match_parent', actionType: 'navigate', actionTarget: 'activity_orders' },
+            { type: 'button', viewId: 'btnOpenSettings', label: 'Settings', widthMode: 'match_parent', actionType: 'navigate', actionTarget: 'activity_settings' },
+            { type: 'list', viewId: 'catalogList', label: 'Products', widthMode: 'match_parent', actionType: 'none' },
+          ],
+        },
+        {
+          name: 'Cart', layoutName: 'activity_cart', description: 'Shopping cart items.',
+          components: [
+            { type: 'toolbar', viewId: 'cartToolbar', label: 'Shopping Cart', widthMode: 'match_parent', actionType: 'none' },
+            { type: 'button', viewId: 'btnAddToCart', label: 'Add Cart Item', widthMode: 'match_parent', actionType: 'add_record' },
+            { type: 'button', viewId: 'btnShareCart', label: 'Share Order Summary', widthMode: 'match_parent', actionType: 'share' },
+            { type: 'list', viewId: 'cartList', label: 'Cart Items', widthMode: 'match_parent', actionType: 'none' },
+          ],
+        },
+        {
+          name: 'Orders', layoutName: 'activity_orders', description: 'Saved order history.',
+          components: [
+            { type: 'toolbar', viewId: 'ordersToolbar', label: 'Orders', widthMode: 'match_parent', actionType: 'none' },
+            { type: 'list', viewId: 'ordersList', label: 'Recent Orders', widthMode: 'match_parent', actionType: 'none' },
+          ],
+        },
+        {
+          name: 'Settings', layoutName: 'activity_settings', description: 'Store preferences.',
+          components: [
+            { type: 'toolbar', viewId: 'settingsToolbar', label: 'Settings', widthMode: 'match_parent', actionType: 'none' },
+            { type: 'switch', viewId: 'switchDarkMode', label: 'Night Mode / Dark Theme', widthMode: 'match_parent', actionType: 'toggle_theme' },
+          ],
+        },
+      ],
+      tables: [
+        {
+          name: 'StoreItemRecord', tableName: 'store_items',
+          columns: [
+            { name: 'id', type: 'Long', isPrimary: true, nullable: false },
+            { name: 'title', type: 'String', isPrimary: false, nullable: false },
+            { name: 'priceCents', type: 'Long', isPrimary: false, nullable: false },
+            { name: 'inCart', type: 'Boolean', isPrimary: false, nullable: false },
+          ],
+        },
+      ],
+      workflows: [
+        { trigger: 'Tap View Cart', action: 'Open shopping cart summary.', targetScreen: 'Cart' },
+      ],
+    };
+  }
+
+  if (kind === 'education') {
+    return {
+      category: 'education',
+      name: 'LearnHub Offline',
+      summary: 'Offline-first study & quiz app with lessons, practice quizzes, progress tracking, document import, and RTL/multi-language strings.',
+      primaryColor: '#4338CA',
+      secondaryColor: '#1E293B',
+      navigationType: 'bottom_nav',
+      storageStrategy: 'Room SQLite stores lessons, quiz attempts, and completion progress offline. SAF lets learners import PDF/notes.',
+      deviceCompatibility: 'Optimized for offline classrooms and entry-level Android phones with low storage usage.',
+      plugins: ['room', 'notifications'],
+      toolsIncluded: ['Lessons', 'Quizzes', 'Progress Tracker', 'Settings'],
+      sampleItems: [],
+      permissionNotes: [
+        { permission: 'POST_NOTIFICATIONS', reason: 'Optional daily study reminders on Android 13+.', minApi: 33 },
+      ],
+      dependenciesRationale: [
+        { library: 'androidx.room:room-runtime', purpose: 'Store offline lessons, quiz scores, and learning streaks.' },
+      ],
+      knownLimitations: [
+        'Remote video courses, instructor dashboards, and synced certificates require connecting a server backend.',
+        'Timed exam anti-cheat modes and rich LaTeX rendering require specialized libraries.',
+      ],
+      features: [
+        'Offline lessons & study notes',
+        'Practice quiz tracker saved in Room',
+        'SAF study material import',
+        'Progress history & share achievement',
+        'English, Hindi, Urdu (RTL), Arabic (RTL) strings.xml',
+      ],
+      architectureNotes: [
+        'Organized into 4 clean sections: Lessons, Quiz, Progress, Settings.',
+        'Includes RTL support and scalable typography (sp units).',
+      ],
+      screens: [
+        {
+          name: 'Main', layoutName: 'activity_main', description: 'Lessons dashboard and study actions.',
+          components: [
+            { type: 'toolbar', viewId: 'topAppBar', label: 'LearnHub Offline', widthMode: 'match_parent', actionType: 'none' },
+            { type: 'button', viewId: 'btnImportNotes', label: 'Import Study Pack (SAF)', widthMode: 'match_parent', actionType: 'open_plugin', actionTarget: 'saf_open_file' },
+            { type: 'button', viewId: 'btnOpenQuiz', label: 'Start Practice Quiz', widthMode: 'match_parent', actionType: 'navigate', actionTarget: 'activity_quiz' },
+            { type: 'button', viewId: 'btnOpenProgress', label: 'My Progress', widthMode: 'match_parent', actionType: 'navigate', actionTarget: 'activity_progress' },
+            { type: 'button', viewId: 'btnOpenSettings', label: 'Settings', widthMode: 'match_parent', actionType: 'navigate', actionTarget: 'activity_settings' },
+            { type: 'list', viewId: 'lessonsList', label: 'Lessons', widthMode: 'match_parent', actionType: 'none' },
+          ],
+        },
+        {
+          name: 'Quiz', layoutName: 'activity_quiz', description: 'Interactive quiz records.',
+          components: [
+            { type: 'toolbar', viewId: 'quizToolbar', label: 'Practice Quiz', widthMode: 'match_parent', actionType: 'none' },
+            { type: 'button', viewId: 'btnAddQuizItem', label: 'Add Quiz Question', widthMode: 'match_parent', actionType: 'add_record' },
+            { type: 'list', viewId: 'quizList', label: 'Quiz Questions', widthMode: 'match_parent', actionType: 'none' },
+          ],
+        },
+        {
+          name: 'Progress', layoutName: 'activity_progress', description: 'Completed lessons and quiz scores.',
+          components: [
+            { type: 'toolbar', viewId: 'progressToolbar', label: 'My Progress', widthMode: 'match_parent', actionType: 'none' },
+            { type: 'button', viewId: 'btnShareProgress', label: 'Share Study Progress', widthMode: 'match_parent', actionType: 'share' },
+            { type: 'list', viewId: 'progressList', label: 'Completed Milestones', widthMode: 'match_parent', actionType: 'none' },
+          ],
+        },
+        {
+          name: 'Settings', layoutName: 'activity_settings', description: 'Theme and reminders.',
+          components: [
+            { type: 'toolbar', viewId: 'settingsToolbar', label: 'Settings', widthMode: 'match_parent', actionType: 'none' },
+            { type: 'switch', viewId: 'switchDarkMode', label: 'Night Mode / Dark Theme', widthMode: 'match_parent', actionType: 'toggle_theme' },
+          ],
+        },
+      ],
+      tables: [
+        {
+          name: 'LessonProgressRecord', tableName: 'lesson_progress',
+          columns: [
+            { name: 'id', type: 'Long', isPrimary: true, nullable: false },
+            { name: 'title', type: 'String', isPrimary: false, nullable: false },
+            { name: 'scorePercent', type: 'Int', isPrimary: false, nullable: false },
+            { name: 'completed', type: 'Boolean', isPrimary: false, nullable: false },
+          ],
+        },
+      ],
+      workflows: [
+        { trigger: 'Tap Import Study Pack', action: 'Import offline notes via Android SAF.', targetScreen: 'Main', usesPlugin: 'saf' },
+      ],
+    };
+  }
+
+  return {
+    category: 'game-studio',
+    name: 'Arcade Pulse Game',
+    summary: 'Lightweight offline Android game starter with levels, high-score leaderboard (Room), sound/vibration toggles, and Day/Night UI.',
+    primaryColor: '#7C3AED',
+    secondaryColor: '#0F172A',
+    navigationType: 'bottom_nav',
+    storageStrategy: 'Room SQLite stores local high scores, unlocked levels, and player progress completely offline.',
+    deviceCompatibility: 'Minimal memory footprint suitable for both entry-level and high-refresh-rate Android phones.',
+    plugins: ['room', 'sensors'],
+    toolsIncluded: ['Play Arena', 'Levels', 'High Scores', 'Settings'],
+    sampleItems: [],
+    permissionNotes: [],
+    dependenciesRationale: [
+      { library: 'androidx.room:room-runtime', purpose: 'Save offline high scores and unlocked level progress.' },
+    ],
+    knownLimitations: [
+      'Complex 2D physics (Box2D/libGDX), 3D rendering (OpenGL/Unity/Godot), sound effects banks, and online multiplayer require integrating a dedicated game engine.',
+      'Frame-rate pacing and touch latency must be tested on real Android devices.',
+    ],
+    features: [
+      'Offline level progression tracker',
+      'Local high-score board (Room SQLite)',
+      'Share best score',
+      'Day/Night theme toggle',
+    ],
+    architectureNotes: [
+      'Clean 4-section game shell: Home, Levels, High Scores, Settings.',
+      'No unnecessary storage or network permissions required.',
+    ],
+    screens: [
+      {
+        name: 'Main', layoutName: 'activity_main', description: 'Game launcher and quick actions.',
+        components: [
+          { type: 'toolbar', viewId: 'topAppBar', label: 'Arcade Pulse', widthMode: 'match_parent', actionType: 'none' },
+          { type: 'button', viewId: 'btnOpenLevels', label: 'Select Level', widthMode: 'match_parent', actionType: 'navigate', actionTarget: 'activity_levels' },
+          { type: 'button', viewId: 'btnOpenScores', label: 'High Scores', widthMode: 'match_parent', actionType: 'navigate', actionTarget: 'activity_scores' },
+          { type: 'button', viewId: 'btnShareScore', label: 'Share Score', widthMode: 'match_parent', actionType: 'share' },
+          { type: 'button', viewId: 'btnOpenSettings', label: 'Settings', widthMode: 'match_parent', actionType: 'navigate', actionTarget: 'activity_settings' },
+        ],
+      },
+      {
+        name: 'Levels', layoutName: 'activity_levels', description: 'Choose and record level attempts.',
+        components: [
+          { type: 'toolbar', viewId: 'levelsToolbar', label: 'Levels', widthMode: 'match_parent', actionType: 'none' },
+          { type: 'button', viewId: 'btnRecordRun', label: 'Save Level Run', widthMode: 'match_parent', actionType: 'add_record' },
+          { type: 'list', viewId: 'levelsList', label: 'Unlocked Levels', widthMode: 'match_parent', actionType: 'none' },
+        ],
+      },
+      {
+        name: 'Scores', layoutName: 'activity_scores', description: 'Local leaderboard history.',
+        components: [
+          { type: 'toolbar', viewId: 'scoresToolbar', label: 'High Scores', widthMode: 'match_parent', actionType: 'none' },
+          { type: 'list', viewId: 'scoresList', label: 'Best Scores', widthMode: 'match_parent', actionType: 'none' },
+        ],
+      },
+      {
+        name: 'Settings', layoutName: 'activity_settings', description: 'Audio and theme options.',
+        components: [
+          { type: 'toolbar', viewId: 'settingsToolbar', label: 'Settings', widthMode: 'match_parent', actionType: 'none' },
+          { type: 'switch', viewId: 'switchDarkMode', label: 'Night Mode / Dark Theme', widthMode: 'match_parent', actionType: 'toggle_theme' },
+        ],
+      },
+    ],
+    tables: [
+      {
+        name: 'GameScoreRecord', tableName: 'game_scores',
+        columns: [
+          { name: 'id', type: 'Long', isPrimary: true, nullable: false },
+          { name: 'playerName', type: 'String', isPrimary: false, nullable: false },
+          { name: 'levelName', type: 'String', isPrimary: false, nullable: false },
+          { name: 'score', type: 'Long', isPrimary: false, nullable: false },
+        ],
+      },
+    ],
+    workflows: [
+      { trigger: 'Tap High Scores', action: 'View local Room leaderboard.', targetScreen: 'Scores' },
+    ],
+  };
+}
+
 function detectDomainBlueprint(command: string): DomainBlueprint | null {
   const lower = command.toLowerCase();
 
   if (/(mp3|audio|wav|song|voice|ringtone).*(cut|cutter|trim|join|joiner|joinner|merge|edit|editor|mixer)|((cut|cutter|trim|join|joiner|joinner|edit|editor).*(mp3|audio|wav|song|voice))/.test(lower)) {
     return buildAudioEditorBlueprint(false);
   }
-  if (/music|audio player|mp3 player|podcast/.test(lower)) {
+  if (/music|audio player|mp3 player|podcast|equalizer/.test(lower)) {
     return buildAudioEditorBlueprint(true);
   }
   if (/video.*(edit|editor|cut|trim|merge|maker)|reel maker/.test(lower)) {
     return buildGenericDomainBlueprint('video');
   }
+  if (/video player|movie player|mkv player|mp4 player|subtitle player/.test(lower)) {
+    return buildExtendedDomainBlueprint('video-player');
+  }
   if (/(image|photo|pic).*(edit|editor|crop|resize|filter)/.test(lower)) {
     return buildGenericDomainBlueprint('image');
   }
-  if (/pdf|merge.*pdf|split.*pdf|document.*tool/.test(lower)) {
+  if (/pdf|merge.*pdf|split.*pdf|document.*tool|pdf reader/.test(lower)) {
     return buildGenericDomainBlueprint('pdf');
   }
   if (/file manager|file explorer|folder browser|storage manager/.test(lower)) {
     return buildGenericDomainBlueprint('file-manager');
   }
-  if (/code editor|ide|syntax highlight|text editor.*code/.test(lower)) {
+  if (/code editor|coding ide|\bide\b|syntax highlight|text editor.*code/.test(lower)) {
     return buildGenericDomainBlueprint('code-editor');
+  }
+  if (/browser|web browser|tabs.*download|bookmark/.test(lower)) {
+    return buildExtendedDomainBlueprint('browser');
+  }
+  if (/e-?commerce|shopping|store|cart|catalog|online shop|marketplace/.test(lower)) {
+    return buildExtendedDomainBlueprint('ecommerce');
+  }
+  if (/education|learning|course|lesson|quiz|lms|study app/.test(lower)) {
+    return buildExtendedDomainBlueprint('education');
+  }
+  if (/\bgame\b|arcade|puzzle|leaderboard|multiplayer game/.test(lower)) {
+    return buildExtendedDomainBlueprint('game');
   }
   return null;
 }

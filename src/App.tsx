@@ -20,6 +20,7 @@ import {
   ShieldCheck,
   Sparkles,
   Sun,
+  Terminal,
   Workflow,
   Wrench,
   X,
@@ -36,6 +37,7 @@ import { DatabaseView } from './components/factory/DatabaseView';
 import { LogicPluginsView } from './components/factory/LogicPluginsView';
 import { BuildEngineView } from './components/factory/BuildEngineView';
 import { RepairView } from './components/factory/RepairView';
+import { ToolboxView } from './components/factory/ToolboxView';
 import { ProjectsManagerView, SecurityView } from './components/factory/SecurityProjectsView';
 import { SettingsView } from './components/factory/SettingsView';
 
@@ -53,6 +55,7 @@ const NAV_ITEMS: { id: ModuleId; label: string; icon: React.ComponentType<{ clas
   { id: 'logic', label: 'Logic & Plugins', icon: Workflow },
   { id: 'build', label: 'Build Engine', icon: Cpu },
   { id: 'repair', label: 'AI Repair', icon: Wrench },
+  { id: 'tools', label: 'Tools & Analyzer', icon: Terminal },
   { id: 'security', label: 'Security', icon: ShieldCheck },
   { id: 'projects', label: 'Projects', icon: FolderKanban },
   { id: 'settings', label: 'Settings', icon: Settings },
@@ -644,6 +647,17 @@ export default function App() {
               <RepairView
                 project={activeProject}
                 onUpdateProject={handleUpdateProject}
+                onNotify={notify}
+              />
+            ) : (
+              renderNeedsProject()
+            ))}
+          {activeModule === 'tools' &&
+            (activeProject ? (
+              <ToolboxView
+                project={activeProject}
+                onUpdateProject={handleUpdateProject}
+                onNavigate={setActiveModule}
                 onNotify={notify}
               />
             ) : (

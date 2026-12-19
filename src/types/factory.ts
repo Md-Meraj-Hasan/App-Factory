@@ -8,6 +8,7 @@ export type ModuleId =
   | 'logic'
   | 'build'
   | 'repair'
+  | 'tools'
   | 'security'
   | 'projects'
   | 'settings';

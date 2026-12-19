@@ -2638,6 +2638,12 @@ ${depLines}
       content: generatePermissionHelperKt(project.packageName),
     });
 
+    files.push({
+      path: `app/src/main/java/${pkgPath}/security/SecureStorageHelper.kt`,
+      language: 'kotlin',
+      content: generateSecureStorageHelperKt(project.packageName),
+    });
+
     if (projectNeedsSaf(project)) {
       files.push({
         path: `app/src/main/java/${pkgPath}/storage/SafStorageManager.kt`,
@@ -2738,6 +2744,50 @@ ${depLines}
       language: 'xml',
       content: `<resources>
     <string name="app_name">${escapeXml(project.name)}</string>
+    <string name="action_save">Save</string>
+    <string name="action_cancel">Cancel</string>
+    <string name="action_share">Share</string>
+    <string name="action_settings">Settings</string>
+    <string name="dark_mode_label">Night Mode / Dark Theme</string>
+</resources>
+`,
+    },
+    {
+      path: 'app/src/main/res/values-hi/strings.xml',
+      language: 'xml',
+      content: `<resources>
+    <string name="app_name">${escapeXml(project.name)}</string>
+    <string name="action_save">सेव करें</string>
+    <string name="action_cancel">रद्द करें</string>
+    <string name="action_share">शेयर करें</string>
+    <string name="action_settings">सेटिंग्स</string>
+    <string name="dark_mode_label">नाइट मोड / डार्क थीम</string>
+</resources>
+`,
+    },
+    {
+      path: 'app/src/main/res/values-ur/strings.xml',
+      language: 'xml',
+      content: `<resources>
+    <string name="app_name">${escapeXml(project.name)}</string>
+    <string name="action_save">محفوظ کریں</string>
+    <string name="action_cancel">منسوخ کریں</string>
+    <string name="action_share">شیئر کریں</string>
+    <string name="action_settings">ترتیبات</string>
+    <string name="dark_mode_label">نائٹ موڈ / ڈارک تھیم</string>
+</resources>
+`,
+    },
+    {
+      path: 'app/src/main/res/values-ar/strings.xml',
+      language: 'xml',
+      content: `<resources>
+    <string name="app_name">${escapeXml(project.name)}</string>
+    <string name="action_save">حفظ</string>
+    <string name="action_cancel">إلغاء</string>
+    <string name="action_share">مشاركة</string>
+    <string name="action_settings">الإعدادات</string>
+    <string name="dark_mode_label">الوضع الليلي</string>
 </resources>
 `,
     },
@@ -2951,13 +3001,122 @@ ${limitsMd}
 `,
   });
 
-  return files.map((file) => {
+  const existingPaths = new Set(files.map((f) => f.path));
+  const mergedFiles = files.map((file) => {
     const override = project.fileOverrides[file.path];
     if (typeof override === 'string') {
       return { ...file, content: override, modified: true };
     }
     return file;
   });
+
+  // Include user-created custom files stored in project.fileOverrides
+  for (const [customPath, customContent] of Object.entries(project.fileOverrides || {})) {
+    if (!existingPaths.has(customPath) && typeof customContent === 'string') {
+      mergedFiles.push({
+        path: customPath,
+        language: inferFileLanguage(customPath),
+        content: customContent,
+        modified: true,
+      });
+    }
+  }
+
+  return mergedFiles;
+}
+
+function inferFileLanguage(path: string): GeneratedFile['language'] {
+  const lower = path.toLowerCase();
+  if (lower.endsWith('.kt')) return 'kotlin';
+  if (lower.endsWith('.java')) return 'java';
+  if (lower.endsWith('.xml')) return 'xml';
+  if (lower.endsWith('.kts') || lower.endsWith('.gradle')) return 'gradle';
+  if (lower.endsWith('.yml') || lower.endsWith('.yaml')) return 'yaml';
+  if (lower.endsWith('.md')) return 'markdown';
+  if (lower.endsWith('.properties')) return 'properties';
+  if (lower.endsWith('.pro')) return 'proguard';
+  return 'markdown';
+}
+
+function generateSecureStorageHelperKt(pkg: string): string {
+  return `package ${pkg}.security
+
+import android.content.Context
+import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyProperties
+import android.util.Base64
+import java.security.KeyStore
+import javax.crypto.Cipher
+import javax.crypto.KeyGenerator
+import javax.crypto.SecretKey
+import javax.crypto.spec.GCMParameterSpec
+
+/**
+ * Hardware-backed Android Keystore AES-256-GCM helper for sensitive local values
+ * (session tokens, small preferences). No third-party crypto dependency required.
+ */
+object SecureStorageHelper {
+    private const val KEYSTORE_PROVIDER = "AndroidKeyStore"
+    private const val KEY_ALIAS = "nice_factory_aes_key"
+    private const val PREFS_NAME = "secure_app_prefs"
+    private const val TRANSFORMATION = "AES/GCM/NoPadding"
+    private const val GCM_TAG_BITS = 128
+
+    private fun getOrCreateKey(): SecretKey {
+        val keyStore = KeyStore.getInstance(KEYSTORE_PROVIDER).apply { load(null) }
+        val existing = keyStore.getEntry(KEY_ALIAS, null) as? KeyStore.SecretKeyEntry
+        if (existing != null) return existing.secretKey
+
+        val generator = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, KEYSTORE_PROVIDER)
+        val spec = KeyGenParameterSpec.Builder(
+            KEY_ALIAS,
+            KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT
+        )
+            .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+            .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+            .setKeySize(256)
+            .build()
+        generator.init(spec)
+        return generator.generateKey()
+    }
+
+    fun putString(context: Context, key: String, value: String) {
+        val cipher = Cipher.getInstance(TRANSFORMATION)
+        cipher.init(Cipher.ENCRYPT_MODE, getOrCreateKey())
+        val iv = cipher.iv
+        val encrypted = cipher.doFinal(value.toByteArray(Charsets.UTF_8))
+        val encoded = Base64.encodeToString(iv, Base64.NO_WRAP) + ":" +
+            Base64.encodeToString(encrypted, Base64.NO_WRAP)
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putString(key, encoded)
+            .apply()
+    }
+
+    fun getString(context: Context, key: String): String? {
+        val raw = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .getString(key, null) ?: return null
+        val parts = raw.split(":")
+        if (parts.size != 2) return null
+        return try {
+            val iv = Base64.decode(parts[0], Base64.NO_WRAP)
+            val encrypted = Base64.decode(parts[1], Base64.NO_WRAP)
+            val cipher = Cipher.getInstance(TRANSFORMATION)
+            cipher.init(Cipher.DECRYPT_MODE, getOrCreateKey(), GCMParameterSpec(GCM_TAG_BITS, iv))
+            String(cipher.doFinal(encrypted), Charsets.UTF_8)
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    fun remove(context: Context, key: String) {
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .remove(key)
+            .apply()
+    }
+}
+`;
 }
 
 export async function exportAndroidProjectZip(project: AndroidProject): Promise<string> {
@@ -3174,6 +3333,46 @@ export function runProjectQualityAudit(
     check: 'Hardcoded secret / keystore check',
     status: hasCritical ? 'warning' : 'passed',
     detail: secFindings[0]?.title || 'Clean scan.',
+  });
+
+  const hasKeystoreHelper = filePaths.has(`app/src/main/java/${pkgPath}/security/SecureStorageHelper.kt`);
+  if (project.language === 'kotlin') {
+    checks.push({
+      id: 'keystore-helper',
+      area: 'Security',
+      check: 'Android Keystore AES-256-GCM helper',
+      status: hasKeystoreHelper ? 'passed' : 'warning',
+      detail: hasKeystoreHelper
+        ? 'SecureStorageHelper.kt included for hardware-backed encrypted preferences.'
+        : 'SecureStorageHelper.kt missing.',
+    });
+  }
+
+  const hasRtl = manifest.includes('android:supportsRtl="true"');
+  const hasHi = filePaths.has('app/src/main/res/values-hi/strings.xml');
+  const hasUr = filePaths.has('app/src/main/res/values-ur/strings.xml');
+  const hasAr = filePaths.has('app/src/main/res/values-ar/strings.xml');
+  checks.push({
+    id: 'rtl-localization',
+    area: 'Localization & RTL',
+    check: 'Multi-language strings (EN/HI/UR/AR) & RTL manifest flag',
+    status: hasRtl && hasHi && hasUr && hasAr ? 'passed' : 'warning',
+    detail:
+      hasRtl && hasHi && hasUr && hasAr
+        ? 'supportsRtl enabled with English, Hindi, Urdu (RTL), and Arabic (RTL) string resources.'
+        : 'One or more localized strings.xml resources or supportsRtl is missing.',
+  });
+
+  const dimens = files.find((f) => f.path === 'app/src/main/res/values/dimens.xml')?.content || '';
+  const hasTouchTarget = dimens.includes('48dp');
+  checks.push({
+    id: 'accessibility-touch',
+    area: 'Accessibility',
+    check: 'Minimum 48dp touch target dimension',
+    status: hasTouchTarget ? 'passed' : 'warning',
+    detail: hasTouchTarget
+      ? 'res/values/dimens.xml defines touch_target = 48dp for accessible tap areas.'
+      : 'Add touch_target = 48dp to res/values/dimens.xml.',
   });
 
   // Honest device-only pending checks (never fake as passed!)
