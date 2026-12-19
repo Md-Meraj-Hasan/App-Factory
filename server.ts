@@ -962,10 +962,12 @@ ${fileContent || '(No file content attached)'}`,
     res.clearCookie(STATE_COOKIE_NAME, STATE_COOKIE_BASE);
 
     if (error || !code || !consumeOAuthState(state, stateNonce, nativeClient)) {
-      res
-        .status(400)
-        .type('html')
-        .send(renderOAuthCallbackHtml(false, error || 'Invalid or expired OAuth state'));
+      const message = error || 'Invalid or expired OAuth state';
+      if (nativeClient) {
+        res.redirect(302, `com.niceappfactory.studio://oauth/callback?error=${encodeURIComponent(message)}`);
+      } else {
+        res.status(400).type('html').send(renderOAuthCallbackHtml(false, message));
+      }
       return;
     }
 
