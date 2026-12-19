@@ -11,6 +11,7 @@ import {
   Plus,
   RefreshCw,
   ShieldCheck,
+  Smartphone,
   Trash2,
   Wifi,
   WifiOff,
@@ -32,6 +33,7 @@ import {
   setSavedEngineMode,
 } from '../../services/hybridRouter';
 import { createMemoryEntry, runMultiAgentOrchestrator } from '../../services/multiAgentOrchestrator';
+import { LocalAgentTab } from './LocalAgentTab';
 
 interface ProEngineViewProps {
   project: AndroidProject;
@@ -40,7 +42,7 @@ interface ProEngineViewProps {
   onNotify: (msg: string) => void;
 }
 
-type ProTab = 'engines' | 'agents' | 'memory' | 'repair';
+type ProTab = 'engines' | 'local_pc' | 'agents' | 'memory' | 'repair';
 
 const REPAIR_PIPELINE_STEPS = [
   'Read complete Gradle / Kotlin / Logcat error log',
@@ -154,6 +156,7 @@ export const ProEngineView: React.FC<ProEngineViewProps> = ({
 
   const tabs: { id: ProTab; label: string; icon: React.ComponentType<{ className?: string }> }[] = [
     { id: 'engines', label: 'Dual Engine & Readiness', icon: Cpu },
+    { id: 'local_pc', label: 'Local PC & ADB', icon: Smartphone },
     { id: 'agents', label: '10-Agent Orchestrator', icon: Bot },
     { id: 'memory', label: 'Project Memory', icon: Brain },
     { id: 'repair', label: 'Safe Repair Pipeline', icon: ShieldCheck },
@@ -290,6 +293,11 @@ export const ProEngineView: React.FC<ProEngineViewProps> = ({
             </div>
           </div>
         </div>
+      )}
+
+      {/* TAB 1B: LOCAL PC AGENT, LOCAL AI & ADB */}
+      {tab === 'local_pc' && (
+        <LocalAgentTab project={project} files={files} onNotify={onNotify} />
       )}
 
       {/* TAB 2: 10-AGENT ORCHESTRATOR */}
