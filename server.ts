@@ -14,6 +14,7 @@ import {
   deleteGithubSession,
   getGithubSession,
   getRedirectUri,
+  getAppUrl,
   isAllowedRequestOrigin,
   renderOAuthCallbackHtml,
   saveGithubSession,
