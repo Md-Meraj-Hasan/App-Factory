@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
+  Bot,
   CheckCircle2,
   Code2,
   Cpu,
@@ -19,8 +20,8 @@ import {
   X,
 } from 'lucide-react';
 import { AndroidProject, ModuleId } from './types/factory';
-import { DEFAULT_PROJECTS } from './data/defaultProjects';
 import { exportAndroidProjectZip } from './services/androidGenerator';
+import { AgentView } from './components/factory/AgentView';
 import { ArchitectView } from './components/factory/ArchitectView';
 import { ChangesRebuildView } from './components/factory/ChangesRebuildView';
 import { DesignerView } from './components/factory/DesignerView';
@@ -31,12 +32,13 @@ import { BuildEngineView } from './components/factory/BuildEngineView';
 import { RepairView } from './components/factory/RepairView';
 import { ProjectsManagerView, SecurityView } from './components/factory/SecurityProjectsView';
 
-const STORAGE_KEY_PROJECTS = 'nice_app_factory_projects_v1';
-const STORAGE_KEY_ACTIVE = 'nice_app_factory_active_project_v1';
+const STORAGE_KEY_PROJECTS = 'nice_app_factory_agent_projects_v2';
+const STORAGE_KEY_ACTIVE = 'nice_app_factory_agent_active_v2';
 const STORAGE_KEY_THEME = 'nice_app_factory_theme_v1';
 
 const NAV_ITEMS: { id: ModuleId; label: string; icon: React.ComponentType<{ className?: string }> }[] = [
-  { id: 'architect', label: 'AI Architect', icon: Sparkles },
+  { id: 'agent', label: 'AI Agent', icon: Bot },
+  { id: 'architect', label: 'App Spec', icon: Sparkles },
   { id: 'changes', label: 'Change & Rebuild', icon: RefreshCw },
   { id: 'designer', label: 'GUI Designer', icon: LayoutGrid },
   { id: 'code', label: 'Code Studio', icon: Code2 },
@@ -53,7 +55,7 @@ function loadInitialProjects(): AndroidProject[] {
     const raw = localStorage.getItem(STORAGE_KEY_PROJECTS);
     if (raw) {
       const parsed = JSON.parse(raw);
-      if (Array.isArray(parsed) && parsed.length > 0 && parsed[0].id) {
+      if (Array.isArray(parsed)) {
         return parsed.map((p: AndroidProject) => ({
           ...p,
           revisions: Array.isArray(p.revisions) ? p.revisions : [],
@@ -63,19 +65,20 @@ function loadInitialProjects(): AndroidProject[] {
   } catch {
     // Ignore storage read errors
   }
-  return DEFAULT_PROJECTS;
+  // Start completely fresh — never force or merge a pre-made app template!
+  return [];
 }
 
 export default function App() {
   const [projects, setProjects] = useState<AndroidProject[]>(loadInitialProjects);
   const [activeProjectId, setActiveProjectId] = useState<string>(() => {
     try {
-      return localStorage.getItem(STORAGE_KEY_ACTIVE) || DEFAULT_PROJECTS[0].id;
+      return localStorage.getItem(STORAGE_KEY_ACTIVE) || '';
     } catch {
-      return DEFAULT_PROJECTS[0].id;
+      return '';
     }
   });
-  const [activeModule, setActiveModule] = useState<ModuleId>('architect');
+  const [activeModule, setActiveModule] = useState<ModuleId>('agent');
   const [theme, setTheme] = useState<'dark' | 'light'>(() => {
     try {
       return localStorage.getItem(STORAGE_KEY_THEME) === 'light' ? 'light' : 'dark';
@@ -87,7 +90,7 @@ export default function App() {
   const [toast, setToast] = useState<string | null>(null);
 
   const activeProject = useMemo(
-    () => projects.find((p) => p.id === activeProjectId) || projects[0],
+    () => projects.find((p) => p.id === activeProjectId) || projects[0] || null,
     [projects, activeProjectId]
   );
 
@@ -133,16 +136,26 @@ export default function App() {
     setProjects((prev) => prev.map((p) => (p.id === updated.id ? updated : p)));
   };
 
-  const handleCreateProject = (name: string) => {
+  const handleCreateProjectFromAgent = (created: AndroidProject) => {
+    setProjects((prev) => [created, ...prev]);
+    setActiveProjectId(created.id);
+  };
+
+  const handleCreateBlankProject = (name: string) => {
     const slug = name.toLowerCase().replace(/[^a-z0-9]+/g, '') || 'customapp';
     const created: AndroidProject = {
-      ...DEFAULT_PROJECTS[0],
       id: `proj-${Date.now()}`,
       name,
       packageName: `com.nicefactory.${slug}`,
-      summary: `Native Android workspace for ${name}. Use AI Architect or GUI Designer to customize screens, Room tables, and plugins.`,
-      planApproved: false,
-      plugins: ['room'],
+      summary: `Fresh standalone native Android workspace for ${name}.`,
+      language: 'kotlin',
+      minSdk: 24,
+      targetSdk: 35,
+      primaryColor: '#0D9488',
+      planApproved: true,
+      features: [`Native Android UI for ${name}`],
+      architectureNotes: ['Created blank from scratch (no merged templates)'],
+      plugins: [],
       screens: [
         {
           id: `scr-${Date.now()}`,
@@ -152,22 +165,21 @@ export default function App() {
           components: [
             { id: `c1-${Date.now()}`, type: 'toolbar', viewId: 'topAppBar', label: name, widthMode: 'match_parent', marginTopDp: 0 },
             { id: `c2-${Date.now()}`, type: 'text', viewId: 'welcomeText', label: `Welcome to ${name}`, widthMode: 'match_parent', marginTopDp: 16 },
-            { id: `c3-${Date.now()}`, type: 'button', viewId: 'btnGetStarted', label: 'Get Started', widthMode: 'match_parent', marginTopDp: 16 },
           ],
         },
       ],
-      tables: [
-        {
-          id: `tbl-${Date.now()}`,
-          name: 'Item',
-          tableName: 'items',
-          columns: [
-            { id: `ic1-${Date.now()}`, name: 'id', type: 'Long', isPrimary: true, nullable: false },
-            { id: `ic2-${Date.now()}`, name: 'title', type: 'String', isPrimary: false, nullable: false },
-          ],
-        },
-      ],
+      tables: [],
       workflows: [],
+      buildConfig: {
+        variant: 'debug',
+        offlineCache: true,
+        ramProfile: 'balanced',
+        minifyEnabled: false,
+        versionCode: 1,
+        versionName: '1.0.0',
+        ndkEnabled: false,
+        keystoreAlias: 'nice-release-key',
+      },
       fileOverrides: {},
       snapshots: [],
       revisions: [],
@@ -175,23 +187,27 @@ export default function App() {
     };
     setProjects((prev) => [created, ...prev]);
     setActiveProjectId(created.id);
-    setActiveModule('architect');
-    notify(`Created isolated project workspace: ${name}`);
+    setActiveModule('designer');
+    notify(`Created blank project: ${name}`);
   };
 
   const handleDeleteProject = (id: string) => {
     setProjects((prev) => {
-      if (prev.length <= 1) return prev;
       const rest = prev.filter((p) => p.id !== id);
-      if (activeProjectId === id) setActiveProjectId(rest[0].id);
+      if (activeProjectId === id) setActiveProjectId(rest[0]?.id || '');
       return rest;
     });
     notify('Removed project workspace.');
   };
 
-  const handleExportAndroidZip = async () => {
+  const handleExportAndroidZip = async (proj: AndroidProject | null = activeProject) => {
+    if (!proj) {
+      notify('Pehle AI Agent ko command dekar naya app banayein.');
+      setActiveModule('agent');
+      return;
+    }
     try {
-      const fileName = await exportAndroidProjectZip(activeProject);
+      const fileName = await exportAndroidProjectZip(proj);
       notify(`Exported ${fileName}`);
     } catch (err) {
       notify(err instanceof Error ? err.message : 'Failed to export Android project ZIP.');
@@ -208,7 +224,26 @@ export default function App() {
     notify('Downloading Nice-App-Factory-GitHub-Repo.zip...');
   };
 
-  const activeNavLabel = NAV_ITEMS.find((n) => n.id === activeModule)?.label || 'Workspace';
+  const activeNavLabel = NAV_ITEMS.find((n) => n.id === activeModule)?.label || 'AI Agent';
+
+  const renderNeedsProject = () => (
+    <div className="max-w-lg mx-auto mt-12 p-8 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-center space-y-4">
+      <Bot className="w-8 h-8 mx-auto text-teal-600 dark:text-teal-400" />
+      <h2 className="text-lg font-semibold text-slate-900 dark:text-slate-100">
+        Abhi koi app generate nahi hua hai
+      </h2>
+      <p className="text-sm text-slate-600 dark:text-slate-400">
+        AI Agent ko apna command dein taaki wo bilkul naya standalone Native Android project bana sake.
+      </p>
+      <button
+        type="button"
+        onClick={() => setActiveModule('agent')}
+        className="inline-flex items-center gap-2 px-4 py-2 text-sm font-medium text-white bg-teal-600 hover:bg-teal-500 rounded-lg cursor-pointer"
+      >
+        Open AI Agent
+      </button>
+    </div>
+  );
 
   return (
     <div className="min-h-screen flex bg-slate-50 text-slate-900 dark:bg-[#0B1120] dark:text-slate-100">
@@ -229,7 +264,7 @@ export default function App() {
         <div className="h-14 px-5 flex items-center justify-between border-b border-slate-200 dark:border-slate-800">
           <button
             type="button"
-            onClick={() => setActiveModule('architect')}
+            onClick={() => setActiveModule('agent')}
             className="text-base font-semibold tracking-tight text-slate-900 dark:text-slate-50 whitespace-nowrap shrink-0 cursor-pointer"
           >
             Nice App Factory
@@ -279,7 +314,7 @@ export default function App() {
             Download GitHub ZIP
           </button>
           <p className="text-[11px] text-slate-400 dark:text-slate-500 px-1 text-center truncate">
-            Active: {activeProject.name}
+            {activeProject ? `Active: ${activeProject.name}` : 'No app built yet'}
           </p>
         </div>
       </aside>
@@ -305,10 +340,14 @@ export default function App() {
               >
                 Projects
               </button>
-              <span className="text-slate-400 hidden sm:inline">/</span>
-              <span className="text-slate-600 dark:text-slate-300 truncate max-w-[160px] sm:max-w-[240px]">
-                {activeProject.name}
-              </span>
+              {activeProject && (
+                <>
+                  <span className="text-slate-400 hidden sm:inline">/</span>
+                  <span className="text-slate-600 dark:text-slate-300 truncate max-w-[160px] sm:max-w-[240px]">
+                    {activeProject.name}
+                  </span>
+                </>
+              )}
               <span className="text-slate-400">/</span>
               <span className="font-semibold text-slate-900 dark:text-slate-50 whitespace-nowrap shrink-0">
                 {activeNavLabel}
@@ -327,7 +366,7 @@ export default function App() {
             </button>
             <button
               type="button"
-              onClick={handleExportAndroidZip}
+              onClick={() => handleExportAndroidZip(activeProject)}
               className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-medium text-white bg-slate-900 dark:bg-teal-600 hover:bg-slate-800 dark:hover:bg-teal-500 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
             >
               <Download className="w-3.5 h-3.5" />
@@ -338,82 +377,118 @@ export default function App() {
 
         {/* Active Module Viewport */}
         <main className="flex-1 p-4 sm:p-6 lg:p-8 max-w-[1400px] w-full mx-auto">
-          {activeModule === 'architect' && (
-            <ArchitectView
-              project={activeProject}
-              onUpdateProject={handleUpdateProject}
+          {activeModule === 'agent' && (
+            <AgentView
+              activeProject={activeProject}
+              onCreateProjectFromAgent={handleCreateProjectFromAgent}
+              onUpdateProjectFromAgent={handleUpdateProject}
               onNavigate={setActiveModule}
               onExportAndroidZip={handleExportAndroidZip}
               onDownloadRepoZip={handleDownloadRepoZip}
               onNotify={notify}
             />
           )}
-          {activeModule === 'changes' && (
-            <ChangesRebuildView
-              project={activeProject}
-              onUpdateProject={handleUpdateProject}
-              onExportAndroidZip={handleExportAndroidZip}
-              onDownloadRepoZip={handleDownloadRepoZip}
-              onNotify={notify}
-            />
-          )}
-          {activeModule === 'designer' && (
-            <DesignerView
-              project={activeProject}
-              onUpdateProject={handleUpdateProject}
-              onNotify={notify}
-            />
-          )}
-          {activeModule === 'code' && (
-            <CodeStudioView
-              project={activeProject}
-              onUpdateProject={handleUpdateProject}
-              onNotify={notify}
-            />
-          )}
-          {activeModule === 'database' && (
-            <DatabaseView
-              project={activeProject}
-              onUpdateProject={handleUpdateProject}
-              onNotify={notify}
-            />
-          )}
-          {activeModule === 'logic' && (
-            <LogicPluginsView
-              project={activeProject}
-              onUpdateProject={handleUpdateProject}
-              onNotify={notify}
-            />
-          )}
-          {activeModule === 'build' && (
-            <BuildEngineView
-              project={activeProject}
-              onUpdateProject={handleUpdateProject}
-              onExportAndroidZip={handleExportAndroidZip}
-              onDownloadRepoZip={handleDownloadRepoZip}
-            />
-          )}
-          {activeModule === 'repair' && (
-            <RepairView
-              project={activeProject}
-              onUpdateProject={handleUpdateProject}
-              onNotify={notify}
-            />
-          )}
-          {activeModule === 'security' && <SecurityView project={activeProject} />}
+          {activeModule === 'architect' &&
+            (activeProject ? (
+              <ArchitectView
+                project={activeProject}
+                onUpdateProject={handleUpdateProject}
+                onNavigate={setActiveModule}
+                onExportAndroidZip={() => handleExportAndroidZip(activeProject)}
+                onDownloadRepoZip={handleDownloadRepoZip}
+                onNotify={notify}
+              />
+            ) : (
+              renderNeedsProject()
+            ))}
+          {activeModule === 'changes' &&
+            (activeProject ? (
+              <ChangesRebuildView
+                project={activeProject}
+                onUpdateProject={handleUpdateProject}
+                onExportAndroidZip={() => handleExportAndroidZip(activeProject)}
+                onDownloadRepoZip={handleDownloadRepoZip}
+                onNotify={notify}
+              />
+            ) : (
+              renderNeedsProject()
+            ))}
+          {activeModule === 'designer' &&
+            (activeProject ? (
+              <DesignerView
+                project={activeProject}
+                onUpdateProject={handleUpdateProject}
+                onNotify={notify}
+              />
+            ) : (
+              renderNeedsProject()
+            ))}
+          {activeModule === 'code' &&
+            (activeProject ? (
+              <CodeStudioView
+                project={activeProject}
+                onUpdateProject={handleUpdateProject}
+                onNotify={notify}
+              />
+            ) : (
+              renderNeedsProject()
+            ))}
+          {activeModule === 'database' &&
+            (activeProject ? (
+              <DatabaseView
+                project={activeProject}
+                onUpdateProject={handleUpdateProject}
+                onNotify={notify}
+              />
+            ) : (
+              renderNeedsProject()
+            ))}
+          {activeModule === 'logic' &&
+            (activeProject ? (
+              <LogicPluginsView
+                project={activeProject}
+                onUpdateProject={handleUpdateProject}
+                onNotify={notify}
+              />
+            ) : (
+              renderNeedsProject()
+            ))}
+          {activeModule === 'build' &&
+            (activeProject ? (
+              <BuildEngineView
+                project={activeProject}
+                onUpdateProject={handleUpdateProject}
+                onExportAndroidZip={() => handleExportAndroidZip(activeProject)}
+                onDownloadRepoZip={handleDownloadRepoZip}
+              />
+            ) : (
+              renderNeedsProject()
+            ))}
+          {activeModule === 'repair' &&
+            (activeProject ? (
+              <RepairView
+                project={activeProject}
+                onUpdateProject={handleUpdateProject}
+                onNotify={notify}
+              />
+            ) : (
+              renderNeedsProject()
+            ))}
+          {activeModule === 'security' &&
+            (activeProject ? <SecurityView project={activeProject} /> : renderNeedsProject())}
           {activeModule === 'projects' && (
             <ProjectsManagerView
               projects={projects}
-              activeProjectId={activeProject.id}
+              activeProjectId={activeProject?.id || ''}
               onSelectProject={(id) => {
                 setActiveProjectId(id);
-                setActiveModule('architect');
+                setActiveModule('agent');
               }}
-              onCreateProject={handleCreateProject}
+              onCreateProject={handleCreateBlankProject}
               onDeleteProject={handleDeleteProject}
               onImportProjects={(imported) => {
                 setProjects(imported);
-                setActiveProjectId(imported[0].id);
+                setActiveProjectId(imported[0]?.id || '');
               }}
               onNotify={notify}
             />

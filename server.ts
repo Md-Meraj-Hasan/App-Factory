@@ -83,6 +83,180 @@ async function startServer() {
   const app = express();
   app.use(express.json({ limit: '2mb' }));
 
+  // Command-driven AI Agent: Create a brand-new standalone Android app OR update the selected app
+  app.post('/api/ai/agent', async (req, res) => {
+    try {
+      const command = typeof req.body?.command === 'string' ? req.body.command.trim() : '';
+      const mode = req.body?.mode === 'modify' ? 'modify' : 'create';
+      const language = req.body?.language === 'java' ? 'java' : 'kotlin';
+      const activeProject = req.body?.activeProject || null;
+
+      if (!command) {
+        res.status(400).json({ error: 'Please enter a command describing the app you want to build.' });
+        return;
+      }
+
+      const ai = getGeminiClient();
+      const isModify = mode === 'modify' && activeProject && typeof activeProject === 'object';
+
+      const systemInstruction = isModify
+        ? `You are the Nice App Factory AI Agent running in MODIFY mode.
+Update the currently selected Native Android project strictly according to the user's command in Hindi, Hinglish, or English while keeping unrelated existing screens, database tables, plugins, and workflows intact.
+Never invent a WebView wrapper; output genuine Kotlin/Java + XML + Room SQLite architecture.
+Allowed component types: toolbar, text, button, input, card, image, list, tabs.
+Allowed plugin IDs: media3, camerax, gps, bluetooth, room, notifications, biometrics, sensors.`
+        : `You are the Nice App Factory AI Agent running in CREATE NEW APP mode.
+Build a 100% BRAND-NEW, standalone Native Android project strictly from the user's command in Hindi, Hinglish, or English.
+Do NOT reuse, reference, or merge any previous app (no music player defaults unless the user asked for music).
+Generate a fresh package name (com.nicefactory.<slug>), meaningful screens, real interactive UI components, Room SQLite tables when data persistence is needed, appropriate native plugins, and event workflows.
+Allowed component types: toolbar, text, button, input, card, image, list, tabs.
+Allowed plugin IDs: media3, camerax, gps, bluetooth, room, notifications, biometrics, sensors.`;
+
+      const userInput = isModify
+        ? `Current App Spec (to modify):
+${JSON.stringify({
+  name: activeProject.name,
+  packageName: activeProject.packageName,
+  summary: activeProject.summary,
+  primaryColor: activeProject.primaryColor,
+  features: activeProject.features,
+  plugins: activeProject.plugins,
+  screens: activeProject.screens,
+  tables: activeProject.tables,
+  workflows: activeProject.workflows,
+})}
+
+User Command: "${command}"`
+        : `Target Language: ${language.toUpperCase()}
+User Command (build a brand-new standalone Android app from scratch):
+"${command}"`;
+
+      const interaction = await ai.interactions.create({
+        model: 'gemini-helium',
+        store: false,
+        system_instruction: systemInstruction,
+        input: userInput,
+        response_format: {
+          type: 'text',
+          mime_type: 'application/json',
+          schema: {
+            type: 'object',
+            properties: {
+              actionTaken: { type: 'string', description: 'Short summary of what the agent built or changed' },
+              agentSteps: {
+                type: 'array',
+                items: { type: 'string' },
+                description: '4 to 5 concise completed engineering steps in the user language',
+              },
+              spec: {
+                type: 'object',
+                properties: {
+                  name: { type: 'string' },
+                  packageName: { type: 'string' },
+                  summary: { type: 'string' },
+                  minSdk: { type: 'integer' },
+                  targetSdk: { type: 'integer' },
+                  primaryColor: { type: 'string' },
+                  features: { type: 'array', items: { type: 'string' } },
+                  architectureNotes: { type: 'array', items: { type: 'string' } },
+                  plugins: { type: 'array', items: { type: 'string' } },
+                  screens: {
+                    type: 'array',
+                    items: {
+                      type: 'object',
+                      properties: {
+                        name: { type: 'string' },
+                        layoutName: { type: 'string' },
+                        description: { type: 'string' },
+                        components: {
+                          type: 'array',
+                          items: {
+                            type: 'object',
+                            properties: {
+                              type: { type: 'string' },
+                              viewId: { type: 'string' },
+                              label: { type: 'string' },
+                              hint: { type: 'string' },
+                              widthMode: { type: 'string' },
+                            },
+                            required: ['type', 'viewId', 'label', 'widthMode'],
+                          },
+                        },
+                      },
+                      required: ['name', 'layoutName', 'description', 'components'],
+                    },
+                  },
+                  tables: {
+                    type: 'array',
+                    items: {
+                      type: 'object',
+                      properties: {
+                        name: { type: 'string' },
+                        tableName: { type: 'string' },
+                        columns: {
+                          type: 'array',
+                          items: {
+                            type: 'object',
+                            properties: {
+                              name: { type: 'string' },
+                              type: { type: 'string' },
+                              isPrimary: { type: 'boolean' },
+                              nullable: { type: 'boolean' },
+                            },
+                            required: ['name', 'type', 'isPrimary', 'nullable'],
+                          },
+                        },
+                      },
+                      required: ['name', 'tableName', 'columns'],
+                    },
+                  },
+                  workflows: {
+                    type: 'array',
+                    items: {
+                      type: 'object',
+                      properties: {
+                        trigger: { type: 'string' },
+                        action: { type: 'string' },
+                        targetScreen: { type: 'string' },
+                        usesPlugin: { type: 'string' },
+                      },
+                      required: ['trigger', 'action', 'targetScreen'],
+                    },
+                  },
+                },
+                required: [
+                  'name',
+                  'packageName',
+                  'summary',
+                  'minSdk',
+                  'targetSdk',
+                  'primaryColor',
+                  'features',
+                  'architectureNotes',
+                  'plugins',
+                  'screens',
+                  'tables',
+                  'workflows',
+                ],
+              },
+            },
+            required: ['actionTaken', 'agentSteps', 'spec'],
+          },
+        },
+      });
+
+      const rawText = interaction.output_text?.trim();
+      if (!rawText) {
+        throw new Error('Empty response received from Gemini Agent.');
+      }
+      const parsed = JSON.parse(rawText);
+      res.json({ mode: isModify ? 'modify' : 'create', ...parsed });
+    } catch (err) {
+      const mapped = extractGeminiError(err);
+      res.status(mapped.status).json({ error: mapped.message });
+    }
+  });
+
   // AI App Architect: Generate structured Native Android Project Specification
   app.post('/api/ai/architect', async (req, res) => {
     try {
