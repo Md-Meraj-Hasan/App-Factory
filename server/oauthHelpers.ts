@@ -41,7 +41,11 @@ export function getExpectedOrigin(): string {
 export function isAllowedRequestOrigin(originHeader: string | undefined): boolean {
   if (!originHeader) return false;
   try {
-    return originHeader === getExpectedOrigin();
+    return originHeader === getExpectedOrigin() ||
+      originHeader === 'capacitor://localhost' ||
+      originHeader === 'https://localhost' ||
+      originHeader === 'http://localhost' ||
+      originHeader === 'http://localhost:5173';
   } catch {
     return false;
   }
