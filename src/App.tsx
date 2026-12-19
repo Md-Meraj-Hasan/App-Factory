@@ -140,6 +140,12 @@ export default function App() {
         return;
       }
       if (url.protocol !== 'com.niceappfactory.studio:' || url.hostname !== 'oauth' || url.pathname !== '/callback') return;
+      const oauthError = url.searchParams.get('error');
+      if (oauthError) {
+        setConnectingGithub(false);
+        setToast(oauthError);
+        return;
+      }
       const ticket = url.searchParams.get('ticket');
       if (!ticket || nativeOAuthTicketRef.current === ticket) return;
       nativeOAuthTicketRef.current = ticket;
