@@ -154,10 +154,11 @@ Update the selected Native Android project strictly according to the user's comm
 Never invent a WebView wrapper; output genuine Kotlin/Java + Material 3 XML + Room SQLite + Android SAF architecture.
 Automatic Engineering Rules:
 1. Organize tools cleanly into dedicated section screens (Home, Import, Editor, Effects, Preview, Export, Settings, etc.) — never dump every tool on one long screen.
-2. Use Android Storage Access Framework (SAF) actions for file/folder picking and saving: set actionType="open_plugin" and actionTarget to one of saf_open_file, saf_open_single_audio, saf_open_multiple_audio, saf_open_tree, saf_create_audio, saf_create_file, audio_preview_range, audio_play, audio_pause, audio_stop when applicable.
+2. Wire REAL native actions with actionType="open_plugin" and actionTarget from: saf_open_file, saf_open_single_audio, saf_open_multiple_audio, saf_open_tree, saf_create_audio, saf_create_file, mediastore_scan, audio_preview_range, audio_play, audio_pause, audio_stop, mp3_cut_export, mp3_join_export.
 3. For navigation cards/buttons, set actionType="navigate" and actionTarget to the exact target layoutName (e.g. activity_editor, activity_settings).
-4. Include version-scoped permissionNotes (avoid broad MANAGE_EXTERNAL_STORAGE), dependenciesRationale, storageStrategy, deviceCompatibility (low-RAM + flagship), and honest knownLimitations.
-5. NO DUMMY FEATURES RULE: Never claim unbundled native DSP/FFmpeg/codec/hardware features are fully working. List them honestly in knownLimitations.
+4. Room Database rule: Primary keys must use type Long or Int (never String/Boolean/Double with autoGenerate).
+5. Include version-scoped permissionNotes (avoid broad MANAGE_EXTERNAL_STORAGE), dependenciesRationale, storageStrategy, deviceCompatibility (low-RAM + flagship), and honest knownLimitations.
+6. NO DUMMY FEATURES RULE: Never hardcode fake audio/file lists or fake export history in sampleItems for audio/picker/export apps (leave sampleItems empty []). List unbundled codecs/DSP/waveform honestly in knownLimitations.
 Use Material 3 component types strictly from: toolbar, text, button, input, card, image, list, tabs, switch, chip_group, fab, stat_row.
 Use actionType strictly from: none, navigate, add_record, toggle_theme, filter, share, search, open_plugin.
 Use plugins strictly from: media3, camerax, gps, bluetooth, room, notifications, biometrics, sensors.`
@@ -166,7 +167,7 @@ Build a 100% BRAND-NEW, production-minded, standalone Native Android app strictl
 Do NOT reuse, reference, or merge any previous app.
 CRITICAL — AUTOMATIC DOMAIN DISCOVERY & REQUIREMENT ANALYSIS:
 Automatically identify every essential tool, workflow, button, Android permission, library, Internal/SD storage need, file picker/export flow, offline capability, preview flow, and low-RAM/flagship support needed for the app's domain — even when the user does not list each item individually:
-- MP3 / Audio Editor: MUST create 7 clean sections (Home, Import, Editor, Effects, Preview, Export, Settings), enable media3 + room + notifications, wire SAF Internal/SD picker & multi-import & folder selection, exact start/end selection, preview-selected-section BEFORE cut/join, trim/split/join/copy/paste/move queue, volume/fade in/fade out/undo/redo, and safe SAF copy export keeping originals untouched.
+- MP3 / Audio Editor: MUST create 7 clean sections (Home, Import, Editor, Effects, Preview, Export, Settings), enable media3 + room + notifications, wire MediaStore device scan (mediastore_scan), SAF Internal/SD picker & multi-import & folder selection, exact start/end selection, preview-selected-section BEFORE cut (audio_preview_range), REAL streaming MP3 frame-sync Cut (mp3_cut_export), REAL streaming MP3 Join (mp3_join_export), and safe SAF export copy keeping originals untouched. Set sampleItems to [] (no fake MP3 song names!).
 - Video Editor: Home, Import, Timeline, Audio, Export, Settings with media3 + room + notifications + SAF.
 - Image Editor: Home, Transform (crop/resize/rotate), Filters/Text, Export, Settings with room + camerax + SAF.
 - PDF Editor: Home, Pages/Search, Tools (merge/split/annotate), Export, Settings with room + SAF.
@@ -174,10 +175,11 @@ Automatically identify every essential tool, workflow, button, Android permissio
 - Code Editor: Home (SAF file list), Editor, Console, Settings with room + SAF.
 - Any other domain: Create focused section-wise screens (never dump all controls into one screen) plus a dedicated Settings screen with Day/Night switch.
 WIRING RULES:
-- For SAF / Media3 controls, set actionType="open_plugin" and actionTarget from: saf_open_file, saf_open_single_audio, saf_open_multiple_audio, saf_open_tree, saf_create_audio, saf_create_file, audio_preview_range, audio_play, audio_pause, audio_stop.
+- For SAF / MediaStore / Media3 / MP3 Cut & Join controls, set actionType="open_plugin" and actionTarget strictly from: saf_open_file, saf_open_single_audio, saf_open_multiple_audio, saf_open_tree, saf_create_audio, saf_create_file, mediastore_scan, audio_preview_range, audio_play, audio_pause, audio_stop, mp3_cut_export, mp3_join_export.
 - For navigation cards/buttons, set actionType="navigate" and actionTarget to the exact target screen's layoutName (e.g. activity_import, activity_editor, activity_export, activity_settings).
+- Room Database rule: Always use Long (isPrimary: true, nullable: false) for table primary keys so KSP Room compiles cleanly.
 - Never use broad MANAGE_EXTERNAL_STORAGE. Use SAF and version-scoped permissionNotes (e.g. maxApi: 32 for legacy READ_EXTERNAL_STORAGE).
-- NO DUMMY FEATURES RULE: Honestly list in knownLimitations any native codec/FFmpeg/transcoding/DSP/PDF-binary/syntax-highlighter feature that requires an extra library or real Android device verification. Never claim untested features work.
+- NO DUMMY FEATURES RULE: Never hardcode fake audio filenames or fake exports. Honestly list in knownLimitations any non-MP3 transcoding (WAV/M4A/AAC), fade/DSP rendering, bitrate re-encoding, or real-time PCM waveform features that require extra libraries or physical device verification.
 Use Material 3 component types strictly from: toolbar, text, button, input, card, image, list, tabs, switch, chip_group, fab, stat_row.
 Use actionType strictly from: none, navigate, add_record, toggle_theme, filter, share, search, open_plugin.
 Use plugins strictly from: media3, camerax, gps, bluetooth, room, notifications, biometrics, sensors.`;

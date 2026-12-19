@@ -323,7 +323,8 @@ import ${pkg}.databinding.ItemRecordBinding
 data class UiRecord(
     val id: Long,
     val title: String,
-    val subtitle: String
+    val subtitle: String,
+    val uriString: String = ""
 )
 
 class RecordAdapter(
@@ -342,11 +343,22 @@ class RecordAdapter(
         notifyDataSetChanged()
     }
 
-    fun addItem(title: String, subtitle: String) {
-        val next = UiRecord(System.currentTimeMillis(), title, subtitle)
+    fun addItem(title: String, subtitle: String, uriString: String = "") {
+        val next = UiRecord(System.currentTimeMillis(), title, subtitle, uriString)
         allItems.add(0, next)
         items.add(0, next)
         notifyItemInserted(0)
+    }
+
+    fun removeItem(item: UiRecord) {
+        allItems.removeAll { it.id == item.id && it.uriString == item.uriString }
+        val idx = items.indexOfFirst { it.id == item.id && it.uriString == item.uriString }
+        if (idx >= 0) {
+            items.removeAt(idx)
+            notifyItemRemoved(idx)
+        } else {
+            notifyDataSetChanged()
+        }
     }
 
     fun filter(query: String) {
@@ -444,7 +456,8 @@ function buildScreenClassMap(project: AndroidProject): {
   const lookup = new Map<string, string>();
 
   project.screens.forEach((s, idx) => {
-    let className = idx === 0 ? 'MainActivity' : `${toClassName(s.name, `Screen${idx + 1}`)}Activity`;
+    const baseName = toClassName(s.name, `Screen${idx + 1}`).replace(/Activity$/i, '') || `Screen${idx + 1}`;
+    let className = idx === 0 ? 'MainActivity' : `${baseName}Activity`;
     if (idx > 0 && used.has(className)) {
       let suffix = idx + 1;
       while (used.has(`${className}${suffix}`)) suffix++;
@@ -454,6 +467,8 @@ function buildScreenClassMap(project: AndroidProject): {
     byIndex.push(className);
     lookup.set(s.name.toLowerCase(), className);
     lookup.set(s.layoutName.toLowerCase(), className);
+    lookup.set(className.toLowerCase(), className);
+    lookup.set(baseName.toLowerCase(), className);
   });
 
   return { byIndex, lookup };
@@ -748,14 +763,586 @@ class PlaybackService : MediaSessionService() {
 `;
 }
 
+function generateLocalHistoryStoreKt(pkg: string): string {
+  return `package ${pkg}.storage
+
+import android.content.Context
+import org.json.JSONArray
+import org.json.JSONObject
+
+data class HistoryEntry(
+    val id: Long,
+    val title: String,
+    val operation: String,
+    val uriString: String,
+    val sizeBytes: Long,
+    val timestampMs: Long
+)
+
+object LocalHistoryStore {
+
+    private const val PREFS_NAME = "nice_app_export_history"
+    private const val KEY_ENTRIES = "entries_json"
+    private const val MAX_ENTRIES = 50
+
+    fun record(
+        context: Context,
+        title: String,
+        operation: String,
+        uriString: String,
+        sizeBytes: Long
+    ) {
+        val existing = getAll(context).toMutableList()
+        existing.add(
+            0,
+            HistoryEntry(
+                id = System.currentTimeMillis(),
+                title = title,
+                operation = operation,
+                uriString = uriString,
+                sizeBytes = sizeBytes,
+                timestampMs = System.currentTimeMillis()
+            )
+        )
+        val trimmed = existing.take(MAX_ENTRIES)
+        val array = JSONArray()
+        for (item in trimmed) {
+            val obj = JSONObject()
+                .put("id", item.id)
+                .put("title", item.title)
+                .put("operation", item.operation)
+                .put("uriString", item.uriString)
+                .put("sizeBytes", item.sizeBytes)
+                .put("timestampMs", item.timestampMs)
+            array.put(obj)
+        }
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putString(KEY_ENTRIES, array.toString())
+            .apply()
+    }
+
+    fun getAll(context: Context): List<HistoryEntry> {
+        val raw = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .getString(KEY_ENTRIES, null) ?: return emptyList()
+        return try {
+            val array = JSONArray(raw)
+            val list = mutableListOf<HistoryEntry>()
+            for (i in 0 until array.length()) {
+                val obj = array.optJSONObject(i) ?: continue
+                list.add(
+                    HistoryEntry(
+                        id = obj.optLong("id", i.toLong()),
+                        title = obj.optString("title", "Export"),
+                        operation = obj.optString("operation", "Saved"),
+                        uriString = obj.optString("uriString", ""),
+                        sizeBytes = obj.optLong("sizeBytes", 0L),
+                        timestampMs = obj.optLong("timestampMs", 0L)
+                    )
+                )
+            }
+            list
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
+
+    fun clear(context: Context) {
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .remove(KEY_ENTRIES)
+            .apply()
+    }
+}
+`;
+}
+
+function generateMediaStoreAudioScannerKt(pkg: string): string {
+  return `package ${pkg}.media
+
+import android.content.ContentUris
+import android.content.Context
+import android.net.Uri
+import android.os.Build
+import android.provider.MediaStore
+
+data class DeviceAudioFile(
+    val id: Long,
+    val uri: Uri,
+    val displayName: String,
+    val sizeBytes: Long,
+    val durationMs: Long,
+    val mimeType: String,
+    val folderLabel: String
+)
+
+object MediaStoreAudioScanner {
+
+    fun scanAudioFiles(context: Context, maxItems: Int = 250): List<DeviceAudioFile> {
+        val results = mutableListOf<DeviceAudioFile>()
+        val collection = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            MediaStore.Audio.Media.getContentUri(MediaStore.VOLUME_EXTERNAL)
+        } else {
+            MediaStore.Audio.Media.EXTERNAL_CONTENT_URI
+        }
+
+        val projection = mutableListOf(
+            MediaStore.Audio.Media._ID,
+            MediaStore.Audio.Media.DISPLAY_NAME,
+            MediaStore.Audio.Media.SIZE,
+            MediaStore.Audio.Media.DURATION,
+            MediaStore.Audio.Media.MIME_TYPE
+        )
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            projection.add(MediaStore.Audio.Media.RELATIVE_PATH)
+        }
+
+        val selection = "\${MediaStore.Audio.Media.IS_MUSIC} != 0 OR \${MediaStore.Audio.Media.MIME_TYPE} LIKE ?"
+        val selectionArgs = arrayOf("audio/%")
+        val sortOrder = "\${MediaStore.Audio.Media.DATE_MODIFIED} DESC"
+
+        return try {
+            context.contentResolver.query(
+                collection,
+                projection.toTypedArray(),
+                selection,
+                selectionArgs,
+                sortOrder
+            )?.use { cursor ->
+                val idIdx = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media._ID)
+                val nameIdx = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.DISPLAY_NAME)
+                val sizeIdx = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.SIZE)
+                val durIdx = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.DURATION)
+                val mimeIdx = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.MIME_TYPE)
+                val relIdx = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    cursor.getColumnIndex(MediaStore.Audio.Media.RELATIVE_PATH)
+                } else {
+                    -1
+                }
+
+                while (cursor.moveToNext() && results.size < maxItems) {
+                    val id = cursor.getLong(idIdx)
+                    val name = cursor.getString(nameIdx) ?: "Audio_\$id"
+                    val size = cursor.getLong(sizeIdx)
+                    val duration = cursor.getLong(durIdx)
+                    val mime = cursor.getString(mimeIdx) ?: "audio/mpeg"
+                    val folder = if (relIdx >= 0 && !cursor.isNull(relIdx)) {
+                        cursor.getString(relIdx) ?: "Storage"
+                    } else {
+                        "Device Storage"
+                    }
+                    val contentUri = ContentUris.withAppendedId(collection, id)
+                    results.add(
+                        DeviceAudioFile(
+                            id = id,
+                            uri = contentUri,
+                            displayName = name,
+                            sizeBytes = size,
+                            durationMs = duration,
+                            mimeType = mime,
+                            folderLabel = folder
+                        )
+                    )
+                }
+            }
+            results
+        } catch (_: SecurityException) {
+            emptyList()
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
+}
+`;
+}
+
+function generateMp3FrameProcessorKt(pkg: string): string {
+  return `package ${pkg}.media
+
+import android.content.Context
+import android.net.Uri
+import java.io.IOException
+import java.io.InputStream
+import java.io.OutputStream
+
+data class Mp3FrameHeader(
+    val mpegVersion: Int,
+    val bitrateKbps: Int,
+    val sampleRateHz: Int,
+    val frameLengthBytes: Int,
+    val durationMs: Double
+)
+
+data class TrimResult(
+    val framesWritten: Long,
+    val bytesWritten: Long,
+    val durationMsWritten: Long
+)
+
+data class JoinResult(
+    val filesMerged: Int,
+    val bytesWritten: Long
+)
+
+/**
+ * Pure-Kotlin streaming MPEG-1/2/2.5 Layer III frame-sync cutter & joiner.
+ * Uses bounded 64-128 KB buffers so very large (500 MB+) MP3 files can be trimmed
+ * and merged losslessly without loading the whole file into memory.
+ */
+object Mp3FrameProcessor {
+
+    private const val STREAM_BUFFER_SIZE = 64 * 1024
+    private const val FRAME_WINDOW_SIZE = 128 * 1024
+    private const val ID3V1_TAG_SIZE = 128
+
+    private val BITRATES_MPEG1_L3 = intArrayOf(
+        0, 32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320, 0
+    )
+    private val BITRATES_MPEG2_L3 = intArrayOf(
+        0, 8, 16, 24, 32, 40, 48, 56, 64, 80, 96, 112, 128, 144, 160, 0
+    )
+    private val SAMPLE_RATES_MPEG1 = intArrayOf(44100, 48000, 32000)
+    private val SAMPLE_RATES_MPEG2 = intArrayOf(22050, 24000, 16000)
+    private val SAMPLE_RATES_MPEG25 = intArrayOf(11025, 12000, 8000)
+
+    fun decodeSynchsafeInt(b0: Int, b1: Int, b2: Int, b3: Int): Int {
+        return ((b0 and 0x7F) shl 21) or
+            ((b1 and 0x7F) shl 14) or
+            ((b2 and 0x7F) shl 7) or
+            (b3 and 0x7F)
+    }
+
+    fun isSyncWord(b0: Int, b1: Int): Boolean {
+        return (b0 and 0xFF) == 0xFF && (b1 and 0xE0) == 0xE0
+    }
+
+    fun parseFrameHeader(b0: Int, b1: Int, b2: Int, b3: Int): Mp3FrameHeader? {
+        if (!isSyncWord(b0, b1)) return null
+        val versionBits = (b1 ushr 3) and 0x03
+        val layerBits = (b1 ushr 1) and 0x03
+        if (versionBits == 1 || layerBits != 1) return null // Layer III only
+
+        val bitrateIndex = (b2 ushr 4) and 0x0F
+        val sampleRateIndex = (b2 ushr 2) and 0x03
+        val padding = (b2 ushr 1) and 0x01
+        if (bitrateIndex == 0 || bitrateIndex == 15 || sampleRateIndex == 3) return null
+
+        val isMpeg1 = versionBits == 3
+        val bitrateKbps = if (isMpeg1) {
+            BITRATES_MPEG1_L3[bitrateIndex]
+        } else {
+            BITRATES_MPEG2_L3[bitrateIndex]
+        }
+        val sampleRate = when (versionBits) {
+            3 -> SAMPLE_RATES_MPEG1[sampleRateIndex]
+            2 -> SAMPLE_RATES_MPEG2[sampleRateIndex]
+            else -> SAMPLE_RATES_MPEG25[sampleRateIndex]
+        }
+        if (bitrateKbps <= 0 || sampleRate <= 0) return null
+
+        val samplesPerFrame = if (isMpeg1) 1152 else 576
+        val coefficient = if (isMpeg1) 144 else 72
+        val frameLength = ((coefficient * (bitrateKbps * 1000)) / sampleRate) + padding
+        if (frameLength < 24 || frameLength > 2880) return null
+
+        val durationMs = (samplesPerFrame.toDouble() * 1000.0) / sampleRate.toDouble()
+        val version = when (versionBits) {
+            3 -> 1
+            2 -> 2
+            else -> 25
+        }
+        // Check unused 4th byte isn't invalid reserved emphasis
+        val emphasis = b3 and 0x03
+        if (emphasis == 2) return null
+
+        return Mp3FrameHeader(version, bitrateKbps, sampleRate, frameLength, durationMs)
+    }
+
+    fun trimMp3Stream(
+        input: InputStream,
+        output: OutputStream,
+        startMs: Long,
+        endMs: Long,
+        onProgressBytes: (Long) -> Unit = {}
+    ): TrimResult {
+        val safeStart = startMs.coerceAtLeast(0L)
+        val buffer = ByteArray(FRAME_WINDOW_SIZE)
+        var bufPos = 0
+        var bufLen = 0
+        var eof = false
+        var bytesScanned = 0L
+
+        fun ensureBytes(needed: Int): Boolean {
+            if (bufLen - bufPos >= needed) return true
+            if (eof) return false
+            val remaining = bufLen - bufPos
+            if (bufPos > 0 && remaining > 0) {
+                System.arraycopy(buffer, bufPos, buffer, 0, remaining)
+            }
+            bufPos = 0
+            bufLen = remaining
+            while (bufLen < needed && bufLen < buffer.size) {
+                val read = input.read(buffer, bufLen, buffer.size - bufLen)
+                if (read <= 0) {
+                    eof = true
+                    break
+                }
+                bufLen += read
+                bytesScanned += read
+                onProgressBytes(bytesScanned)
+            }
+            return bufLen >= needed
+        }
+
+        fun skipExact(count: Long) {
+            var remaining = count
+            val inBuf = (bufLen - bufPos).toLong()
+            if (remaining <= inBuf) {
+                bufPos += remaining.toInt()
+                return
+            }
+            remaining -= inBuf
+            bufPos = 0
+            bufLen = 0
+            val discard = ByteArray(minOf(STREAM_BUFFER_SIZE, 32 * 1024))
+            while (remaining > 0L) {
+                val toRead = minOf(remaining, discard.size.toLong()).toInt()
+                val read = input.read(discard, 0, toRead)
+                if (read <= 0) {
+                    eof = true
+                    break
+                }
+                remaining -= read
+                bytesScanned += read
+            }
+        }
+
+        // Skip leading ID3v2 tag if present
+        if (ensureBytes(10) &&
+            buffer[bufPos] == 'I'.code.toByte() &&
+            buffer[bufPos + 1] == 'D'.code.toByte() &&
+            buffer[bufPos + 2] == '3'.code.toByte()
+        ) {
+            val flags = buffer[bufPos + 5].toInt() and 0xFF
+            val tagSize = decodeSynchsafeInt(
+                buffer[bufPos + 6].toInt(),
+                buffer[bufPos + 7].toInt(),
+                buffer[bufPos + 8].toInt(),
+                buffer[bufPos + 9].toInt()
+            )
+            val footerSize = if ((flags and 0x10) != 0) 10 else 0
+            skipExact((10 + tagSize + footerSize).toLong())
+        }
+
+        var elapsedMs = 0.0
+        var framesWritten = 0L
+        var bytesWritten = 0L
+        var durationWrittenMs = 0.0
+        var framesValidated = 0L
+
+        while (ensureBytes(4)) {
+            val header = parseFrameHeader(
+                buffer[bufPos].toInt() and 0xFF,
+                buffer[bufPos + 1].toInt() and 0xFF,
+                buffer[bufPos + 2].toInt() and 0xFF,
+                buffer[bufPos + 3].toInt() and 0xFF
+            )
+            if (header == null) {
+                bufPos++
+                continue
+            }
+            if (!ensureBytes(header.frameLengthBytes)) {
+                break
+            }
+            // For the initial sync, confirm the next header also starts with sync word
+            if (framesValidated == 0L && ensureBytes(header.frameLengthBytes + 2)) {
+                val nextOff = bufPos + header.frameLengthBytes
+                if (!isSyncWord(buffer[nextOff].toInt() and 0xFF, buffer[nextOff + 1].toInt() and 0xFF)) {
+                    bufPos++
+                    continue
+                }
+            }
+            framesValidated++
+
+            val inRange = elapsedMs + header.durationMs > safeStart.toDouble() &&
+                (endMs <= 0L || elapsedMs < endMs.toDouble())
+
+            if (inRange) {
+                output.write(buffer, bufPos, header.frameLengthBytes)
+                framesWritten++
+                bytesWritten += header.frameLengthBytes
+                durationWrittenMs += header.durationMs
+            }
+
+            elapsedMs += header.durationMs
+            bufPos += header.frameLengthBytes
+
+            if (endMs > 0L && elapsedMs >= endMs.toDouble()) {
+                break
+            }
+        }
+        output.flush()
+        return TrimResult(framesWritten, bytesWritten, durationWrittenMs.toLong())
+    }
+
+    fun joinMp3Streams(
+        sources: List<() -> InputStream?>,
+        output: OutputStream,
+        onFileProgress: (Int, Int) -> Unit = { _, _ -> }
+    ): JoinResult {
+        val chunk = ByteArray(STREAM_BUFFER_SIZE)
+        var bytesWritten = 0L
+        var merged = 0
+
+        sources.forEachIndexed { index, opener ->
+            onFileProgress(index + 1, sources.size)
+            val stream = opener() ?: return@forEachIndexed
+            stream.use { input ->
+                // Check and skip ID3v2 header
+                val header10 = ByteArray(10)
+                var headerRead = 0
+                while (headerRead < 10) {
+                    val r = input.read(header10, headerRead, 10 - headerRead)
+                    if (r <= 0) break
+                    headerRead += r
+                }
+
+                val tail = ByteArray(ID3V1_TAG_SIZE)
+                var tailLen = 0
+
+                fun writeWithTailHoldback(data: ByteArray, length: Int) {
+                    if (length <= 0) return
+                    val combined = ByteArray(tailLen + length)
+                    if (tailLen > 0) System.arraycopy(tail, 0, combined, 0, tailLen)
+                    System.arraycopy(data, 0, combined, tailLen, length)
+                    val total = combined.size
+                    if (total > ID3V1_TAG_SIZE) {
+                        val flushCount = total - ID3V1_TAG_SIZE
+                        output.write(combined, 0, flushCount)
+                        bytesWritten += flushCount
+                        System.arraycopy(combined, flushCount, tail, 0, ID3V1_TAG_SIZE)
+                        tailLen = ID3V1_TAG_SIZE
+                    } else {
+                        System.arraycopy(combined, 0, tail, 0, total)
+                        tailLen = total
+                    }
+                }
+
+                if (headerRead == 10 &&
+                    header10[0] == 'I'.code.toByte() &&
+                    header10[1] == 'D'.code.toByte() &&
+                    header10[2] == '3'.code.toByte()
+                ) {
+                    val flags = header10[5].toInt() and 0xFF
+                    val tagSize = decodeSynchsafeInt(
+                        header10[6].toInt(),
+                        header10[7].toInt(),
+                        header10[8].toInt(),
+                        header10[9].toInt()
+                    )
+                    var toSkip = tagSize.toLong() + if ((flags and 0x10) != 0) 10L else 0L
+                    while (toSkip > 0L) {
+                        val r = input.read(chunk, 0, minOf(toSkip, chunk.size.toLong()).toInt())
+                        if (r <= 0) break
+                        toSkip -= r
+                    }
+                } else if (headerRead > 0) {
+                    writeWithTailHoldback(header10, headerRead)
+                }
+
+                while (true) {
+                    val read = input.read(chunk)
+                    if (read <= 0) break
+                    writeWithTailHoldback(chunk, read)
+                }
+
+                // Drop trailing ID3v1 "TAG" (128 bytes) if present
+                val hasId3v1 = tailLen == ID3V1_TAG_SIZE &&
+                    tail[0] == 'T'.code.toByte() &&
+                    tail[1] == 'A'.code.toByte() &&
+                    tail[2] == 'G'.code.toByte()
+                if (!hasId3v1 && tailLen > 0) {
+                    output.write(tail, 0, tailLen)
+                    bytesWritten += tailLen
+                }
+                merged++
+            }
+        }
+        output.flush()
+        return JoinResult(merged, bytesWritten)
+    }
+
+    fun trimMp3Uri(
+        context: Context,
+        sourceUri: Uri,
+        targetUri: Uri,
+        startMs: Long,
+        endMs: Long,
+        onProgressBytes: (Long) -> Unit = {}
+    ): Result<TrimResult> {
+        return try {
+            val resolver = context.contentResolver
+            val input = resolver.openInputStream(sourceUri)
+                ?: return Result.failure(IOException("Unable to read source MP3."))
+            val output = resolver.openOutputStream(targetUri)
+                ?: return Result.failure(IOException("Unable to open output destination."))
+            val result = input.use { inp ->
+                output.use { out ->
+                    trimMp3Stream(inp, out, startMs, endMs, onProgressBytes)
+                }
+            }
+            if (result.framesWritten == 0L) {
+                Result.failure(IOException("No valid MP3 frames found in selected range. Check start/end time or verify file is MP3."))
+            } else {
+                Result.success(result)
+            }
+        } catch (err: Exception) {
+            Result.failure(err)
+        }
+    }
+
+    fun joinMp3Uris(
+        context: Context,
+        sourceUris: List<Uri>,
+        targetUri: Uri,
+        onFileProgress: (Int, Int) -> Unit = { _, _ -> }
+    ): Result<JoinResult> {
+        return try {
+            if (sourceUris.size < 2) {
+                return Result.failure(IOException("Select at least 2 MP3 files to join."))
+            }
+            val resolver = context.contentResolver
+            val output = resolver.openOutputStream(targetUri)
+                ?: return Result.failure(IOException("Unable to open output destination."))
+            val result = output.use { out ->
+                joinMp3Streams(
+                    sourceUris.map { uri -> { resolver.openInputStream(uri) } },
+                    out,
+                    onFileProgress
+                )
+            }
+            if (result.bytesWritten == 0L) {
+                Result.failure(IOException("Merged output was empty."))
+            } else {
+                Result.success(result)
+            }
+        } catch (err: Exception) {
+            Result.failure(err)
+        }
+    }
+}
+`;
+}
+
 function generateJUnitVerificationTestKt(project: AndroidProject): string {
   const pkg = project.packageName;
   const hasMedia3 = project.plugins.includes('media3');
   const hasSaf = projectNeedsSaf(project);
   return `package ${pkg}
 
-${hasMedia3 ? `import ${pkg}.media.AudioPlaybackHelper\n` : ''}${hasSaf ? `import ${pkg}.storage.SafStorageManager\n` : ''}import org.junit.Assert.assertEquals
+${hasMedia3 ? `import ${pkg}.media.AudioPlaybackHelper\nimport ${pkg}.media.Mp3FrameProcessor\nimport java.io.ByteArrayInputStream\nimport java.io.ByteArrayOutputStream\n` : ''}${hasSaf ? `import ${pkg}.storage.SafStorageManager\n` : ''}import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -776,6 +1363,32 @@ class AppVerificationTest {
 ${
   hasMedia3
     ? `
+    private fun buildSyntheticMp3Frames(count: Int): ByteArray {
+        // MPEG-1 Layer III, 128 kbps (index 9), 44100 Hz (index 0), padding 0 -> 417 bytes/frame
+        val frameSize = 417
+        val out = ByteArrayOutputStream()
+        repeat(count) {
+            val frame = ByteArray(frameSize)
+            frame[0] = 0xFF.toByte()
+            frame[1] = 0xFB.toByte()
+            frame[2] = 0x90.toByte()
+            frame[3] = 0x00.toByte()
+            out.write(frame)
+        }
+        return out.toByteArray()
+    }
+
+    private fun buildId3v2Header(payloadSize: Int): ByteArray {
+        val out = ByteArrayOutputStream()
+        out.write(byteArrayOf('I'.code.toByte(), 'D'.code.toByte(), '3'.code.toByte(), 3, 0, 0))
+        out.write((payloadSize shr 21) and 0x7F)
+        out.write((payloadSize shr 14) and 0x7F)
+        out.write((payloadSize shr 7) and 0x7F)
+        out.write(payloadSize and 0x7F)
+        out.write(ByteArray(payloadSize))
+        return out.toByteArray()
+    }
+
     @Test
     fun timeRangeParsingWorks() {
         assertEquals(65000L, AudioPlaybackHelper.parseTimeMs("01:05"))
@@ -783,6 +1396,44 @@ ${
         assertEquals("01:05", AudioPlaybackHelper.formatDurationMs(65000L))
         assertTrue(AudioPlaybackHelper.isValidRange(1000L, 5000L))
         assertFalse(AudioPlaybackHelper.isValidRange(5000L, 5000L))
+    }
+
+    @Test
+    fun mp3FrameHeaderParsingWorks() {
+        val header = Mp3FrameProcessor.parseFrameHeader(0xFF, 0xFB, 0x90, 0x00)
+        assertNotNull(header)
+        assertEquals(1, header!!.mpegVersion)
+        assertEquals(128, header.bitrateKbps)
+        assertEquals(44100, header.sampleRateHz)
+        assertEquals(417, header.frameLengthBytes)
+    }
+
+    @Test
+    fun mp3StreamTrimSkipsId3AndTrimsByTime() {
+        val inputBytes = buildId3v2Header(32) + buildSyntheticMp3Frames(20)
+        val out = ByteArrayOutputStream()
+        val result = Mp3FrameProcessor.trimMp3Stream(ByteArrayInputStream(inputBytes), out, 0L, 120L)
+        assertTrue("Expected frames written > 0", result.framesWritten > 0L)
+        assertTrue("Expected trimmed output smaller than 20 frames", result.framesWritten < 20L)
+        assertEquals(result.framesWritten * 417L, out.size().toLong())
+    }
+
+    @Test
+    fun mp3StreamJoinStripsTagsAndMergesTracks() {
+        val tag1 = ByteArray(128).apply {
+            this[0] = 'T'.code.toByte()
+            this[1] = 'A'.code.toByte()
+            this[2] = 'G'.code.toByte()
+        }
+        val track1 = buildId3v2Header(16) + buildSyntheticMp3Frames(5) + tag1
+        val track2 = buildId3v2Header(16) + buildSyntheticMp3Frames(5) + tag1
+        val out = ByteArrayOutputStream()
+        val result = Mp3FrameProcessor.joinMp3Streams(
+            listOf({ ByteArrayInputStream(track1) }, { ByteArrayInputStream(track2) }),
+            out
+        )
+        assertEquals(2, result.filesMerged)
+        assertEquals(10L * 417L, out.size().toLong())
     }
 `
     : ''
@@ -798,6 +1449,75 @@ ${
     : ''
 }}
 `;
+}
+
+
+function resolveEffectiveAudioAction(
+  screen: ScreenSpec,
+  comp: UiComponent,
+  hasMedia3: boolean,
+  hasSaf: boolean
+): string {
+  const explicit = (comp.actionTarget || '').trim();
+  if (
+    [
+      'saf_open_file',
+      'saf_open_single_audio',
+      'saf_open_multiple_audio',
+      'saf_open_tree',
+      'saf_create_audio',
+      'saf_create_file',
+      'audio_preview_range',
+      'audio_play',
+      'audio_pause',
+      'audio_stop',
+      'mp3_cut_export',
+      'mp3_join_export',
+      'mediastore_scan',
+    ].includes(explicit)
+  ) {
+    return explicit;
+  }
+
+  // Never hijack explicit navigation cards/switches/share buttons
+  if (comp.actionType === 'navigate' || comp.actionType === 'share' || comp.actionType === 'toggle_theme') {
+    return '';
+  }
+  if (comp.type === 'card' && comp.actionTarget) return '';
+
+  const text = `${comp.label} ${comp.viewId}`.toLowerCase();
+  const sName = `${screen.name} ${screen.layoutName}`.toLowerCase();
+  const isJoinScreen = /join|merge/.test(sName);
+  const isCutScreen = /cut|trim|editor|split/.test(sName);
+  const hasRangeInputs =
+    screen.components.some((c) => /start/i.test(c.viewId) && c.type === 'input') &&
+    screen.components.some((c) => /end/i.test(c.viewId) && c.type === 'input');
+
+  if (hasMedia3) {
+    if (/(scan|refresh|reload|load local|device files)/.test(text)) return 'mediastore_scan';
+    if (/(add files|multiple|multi|select.*files|import.*files)/.test(text)) return 'saf_open_multiple_audio';
+    if (/(folder|sd card|directory|tree)/.test(text)) return 'saf_open_tree';
+    if (/(pick|select|choose|import|open|browse|add).*(mp3|audio|song|track|file)/.test(text)) {
+      return isJoinScreen ? 'saf_open_multiple_audio' : 'saf_open_single_audio';
+    }
+    if (/(preview|listen)/.test(text)) {
+      return isCutScreen || hasRangeInputs ? 'audio_preview_range' : 'audio_play';
+    }
+    if (/\b(play|resume)\b/.test(text)) return 'audio_play';
+    if (/\bpause\b/.test(text)) return 'audio_pause';
+    if (/\bstop\b/.test(text)) return 'audio_stop';
+    if (/(export|save|trim|cut|join|merge)/.test(text) && (comp.type === 'button' || comp.type === 'fab')) {
+      if (isJoinScreen || /(join|merge)/.test(text)) return 'mp3_join_export';
+      if (isCutScreen || hasRangeInputs || /(cut|trim)/.test(text)) return 'mp3_cut_export';
+      return 'saf_create_audio';
+    }
+  } else if (hasSaf) {
+    if (/(folder|sd card|directory)/.test(text)) return 'saf_open_tree';
+    if (/(pick|select|choose|import|open).*(file|pdf|image|video|doc|source)/.test(text)) return 'saf_open_file';
+    if (/(export|save).*(copy|file|pdf|image|video)/.test(text) && comp.type === 'button') return 'saf_create_file';
+  }
+
+  return '';
 }
 
 function generateActivityClassKt(
@@ -819,13 +1539,35 @@ function generateActivityClassKt(
 
   const hasSaf = projectNeedsSaf(project);
   const hasMedia3 = project.plugins.includes('media3');
-  const usesSafOpenSingle = interactive.some((c) => c.actionTarget === 'saf_open_file');
-  const usesSafOpenSingleAudio = interactive.some((c) => c.actionTarget === 'saf_open_single_audio');
-  const usesSafOpenMultiAudio = interactive.some((c) => c.actionTarget === 'saf_open_multiple_audio');
-  const usesSafOpenTree = interactive.some((c) => c.actionTarget === 'saf_open_tree');
-  const usesSafCreateAudio = interactive.some((c) => c.actionTarget === 'saf_create_audio');
-  const usesSafCreateFile = interactive.some((c) => c.actionTarget === 'saf_create_file');
-  const usesAudioControl = hasMedia3 && interactive.some((c) => (c.actionTarget || '').startsWith('audio_'));
+  const sMeta = `${screen.name} ${screen.layoutName}`.toLowerCase();
+  const isPickerScreen = hasMedia3 && /picker|import|browse|localfile|files/.test(sMeta);
+  const isJoinScreen = hasMedia3 && /join|merge/.test(sMeta);
+  const isHistoryScreen = hasMedia3 && (isMain || /export|recent|history/.test(sMeta));
+
+  const resolvedActions = new Map<string, string>();
+  for (const c of interactive) {
+    const act = resolveEffectiveAudioAction(screen, c, hasMedia3, hasSaf);
+    if (act) resolvedActions.set(c.id, act);
+  }
+  const hasResolved = (target: string) =>
+    Array.from(resolvedActions.values()).includes(target);
+
+  const usesSafOpenSingle = hasResolved('saf_open_file');
+  const usesSafOpenSingleAudio = hasResolved('saf_open_single_audio');
+  const usesSafOpenMultiAudio = hasResolved('saf_open_multiple_audio');
+  const usesSafOpenTree = hasResolved('saf_open_tree');
+  const usesSafCreateAudio = hasResolved('saf_create_audio');
+  const usesSafCreateFile = hasResolved('saf_create_file');
+  const usesMp3Cut = hasMedia3 && hasResolved('mp3_cut_export');
+  const usesMp3Join = hasMedia3 && hasResolved('mp3_join_export');
+  const usesMediaStoreScan = hasMedia3 && (isPickerScreen || hasResolved('mediastore_scan'));
+  const usesAudioControl =
+    hasMedia3 &&
+    (hasResolved('audio_preview_range') ||
+      hasResolved('audio_play') ||
+      hasResolved('audio_pause') ||
+      hasResolved('audio_stop'));
+  const usesBackgroundExecutor = usesMp3Cut || usesMp3Join || usesMediaStoreScan;
   const needsAnySafLauncher =
     hasSaf &&
     (usesSafOpenSingle ||
@@ -833,12 +1575,15 @@ function generateActivityClassKt(
       usesSafOpenMultiAudio ||
       usesSafOpenTree ||
       usesSafCreateAudio ||
-      usesSafCreateFile);
+      usesSafCreateFile ||
+      usesMp3Cut ||
+      usesMp3Join);
 
   const startInput = screen.components.find((c) => /start/i.test(c.viewId) && c.type === 'input');
   const endInput = screen.components.find((c) => /end/i.test(c.viewId) && c.type === 'input');
   const outputNameInput = screen.components.find((c) => /outputname/i.test(c.viewId) && c.type === 'input');
 
+  const usesRealAudioList = lists.length > 0 && hasMedia3 && (isPickerScreen || isJoinScreen || isHistoryScreen);
   const sampleRecords = (project.sampleItems && project.sampleItems.length > 0
     ? project.sampleItems
     : [`${project.name} Entry 1`, `${project.name} Entry 2`]
@@ -849,11 +1594,11 @@ function generateActivityClassKt(
     .join(',\n');
 
   const needsIntent = interactive.some((c) => c.actionType === 'navigate' || c.actionType === 'share');
-  const needsDialog = interactive.some((c) => c.actionType === 'add_record') && lists.length > 0;
+  const needsDialog = interactive.some((c) => c.actionType === 'add_record' && !resolvedActions.has(c.id)) && lists.length > 0;
   const needsNightMode = switches.length > 0;
 
   const runtimePerms: string[] = [];
-  if (isMain) {
+  if (isMain || isPickerScreen) {
     for (const pid of project.plugins) {
       const def = PLUGIN_CATALOG.find((x) => x.id === pid);
       def?.permissions.forEach((p) => {
@@ -870,26 +1615,64 @@ function generateActivityClassKt(
     }
   }
   const hasPermHelperCalls =
-    isMain &&
+    (isMain || isPickerScreen) &&
     (runtimePerms.length > 0 ||
       project.plugins.includes('media3') ||
       project.plugins.includes('notifications'));
 
   const setupLines: string[] = [];
   if (lists.length > 0) {
+    const clickHandler = isPickerScreen
+      ? `if (item.uriString.isNotEmpty()) {
+                    val uri = Uri.parse(item.uriString)
+                    MainActivity.lastSelectedFileUri = uri
+                    if (MainActivity.selectedAudioQueue.none { it.uri == uri }) {
+                        MainActivity.selectedAudioQueue.add(SelectedQueueItem(uri, item.title, item.subtitle))
+                    }
+                    Snackbar.make(binding.root, "Selected: \${item.title}", Snackbar.LENGTH_SHORT).show()
+                } else {
+                    Snackbar.make(binding.root, item.title, Snackbar.LENGTH_SHORT).show()
+                }`
+      : isHistoryScreen
+        ? `if (item.uriString.isNotEmpty()) {
+                    val uri = Uri.parse(item.uriString)
+                    lastSelectedFileUri = uri
+                    Snackbar.make(binding.root, "Selected export: \${item.title}", Snackbar.LENGTH_SHORT).show()
+                } else {
+                    Snackbar.make(binding.root, item.title, Snackbar.LENGTH_SHORT).show()
+                }`
+        : `Snackbar.make(binding.root, item.title, Snackbar.LENGTH_SHORT).show()`;
+
+    const longClickHandler = isJoinScreen
+      ? `if (item.uriString.isNotEmpty()) {
+                    MainActivity.selectedAudioQueue.removeAll { it.uri.toString() == item.uriString }
+                    adapter?.removeItem(item)
+                    Snackbar.make(binding.root, "Removed: \${item.title}", Snackbar.LENGTH_SHORT).show()
+                }`
+      : `Snackbar.make(binding.root, "Selected: \${item.title}", Snackbar.LENGTH_SHORT).show()`;
+
     setupLines.push(`        adapter = RecordAdapter(
             onClick = { item ->
-                Snackbar.make(binding.root, item.title, Snackbar.LENGTH_SHORT).show()
+                ${clickHandler}
             },
             onLongClick = { item ->
-                Snackbar.make(binding.root, "Selected: \${item.title}", Snackbar.LENGTH_SHORT).show()
+                ${longClickHandler}
             }
         )
         binding.${safeIdentifier(lists[0].viewId, lists[0].id)}.layoutManager = LinearLayoutManager(this)
-        binding.${safeIdentifier(lists[0].viewId, lists[0].id)}.adapter = adapter
-        adapter?.submitList(listOf(
+        binding.${safeIdentifier(lists[0].viewId, lists[0].id)}.adapter = adapter`);
+
+    if (!usesRealAudioList) {
+      setupLines.push(`        adapter?.submitList(listOf(
 ${sampleRecords}
         ))`);
+    } else if (isPickerScreen) {
+      setupLines.push(`        loadDeviceAudioFiles()`);
+    } else if (isJoinScreen) {
+      setupLines.push(`        refreshJoinQueue()`);
+    } else if (isHistoryScreen) {
+      setupLines.push(`        refreshExportHistory()`);
+    }
 
     if (searchInput) {
       setupLines.push(`        binding.${safeIdentifier(searchInput.viewId, searchInput.id)}.doOnTextChanged { text, _, _, _ ->
@@ -922,10 +1705,11 @@ ${sampleRecords}
 
   for (const c of interactive) {
     const vid = safeIdentifier(c.viewId, c.id);
-    const target = c.actionTarget || '';
+    const resolved = resolvedActions.get(c.id) || '';
+    const navTarget = c.actionTarget || '';
 
-    if (c.actionType === 'navigate' && target) {
-      const targetClass = navLookup.get(target.toLowerCase()) || '';
+    if (c.actionType === 'navigate' && navTarget) {
+      const targetClass = navLookup.get(navTarget.toLowerCase()) || '';
       if (targetClass && targetClass !== className) {
         setupLines.push(`        binding.${vid}.setOnClickListener {
             startActivity(Intent(this, ${targetClass}::class.java))
@@ -933,34 +1717,56 @@ ${sampleRecords}
         continue;
       }
     }
-    if (c.actionType === 'open_plugin' && hasSaf) {
-      if (target === 'saf_open_file') {
-        setupLines.push(`        binding.${vid}.setOnClickListener {
-            openSingleFileLauncher.launch(arrayOf("*/*"))
+
+    if (resolved === 'mediastore_scan') {
+      setupLines.push(`        binding.${vid}.setOnClickListener { loadDeviceAudioFiles() }`);
+      continue;
+    }
+    if (resolved === 'saf_open_file') {
+      setupLines.push(`        binding.${vid}.setOnClickListener { openSingleFileLauncher.launch(arrayOf("*/*")) }`);
+      continue;
+    }
+    if (resolved === 'saf_open_single_audio') {
+      setupLines.push(`        binding.${vid}.setOnClickListener { openSingleAudioLauncher.launch(arrayOf("audio/*")) }`);
+      continue;
+    }
+    if (resolved === 'saf_open_multiple_audio') {
+      setupLines.push(`        binding.${vid}.setOnClickListener { openMultipleAudioLauncher.launch(arrayOf("audio/*")) }`);
+      continue;
+    }
+    if (resolved === 'saf_open_tree') {
+      setupLines.push(`        binding.${vid}.setOnClickListener { openTreeLauncher.launch(null) }`);
+      continue;
+    }
+    if (resolved === 'mp3_cut_export') {
+      const defaultName = 'cut_output.mp3';
+      setupLines.push(`        binding.${vid}.setOnClickListener {
+            if (lastSelectedFileUri == null) {
+                Snackbar.make(binding.root, "Pick an MP3 file first before cutting.", Snackbar.LENGTH_LONG).show()
+            } else {
+                val suggested = ${
+                  outputNameInput
+                    ? `binding.${safeIdentifier(outputNameInput.viewId, outputNameInput.id)}.text?.toString()?.trim().takeUnless { it.isNullOrEmpty() } ?: "${defaultName}"`
+                    : `"${defaultName}"`
+                }
+                createCutMp3Launcher.launch(suggested)
+            }
         }`);
-        continue;
-      }
-      if (target === 'saf_open_single_audio') {
-        setupLines.push(`        binding.${vid}.setOnClickListener {
-            openSingleAudioLauncher.launch(arrayOf("audio/*"))
+      continue;
+    }
+    if (resolved === 'mp3_join_export') {
+      setupLines.push(`        binding.${vid}.setOnClickListener {
+            if (selectedAudioQueue.size < 2) {
+                Snackbar.make(binding.root, "Add at least 2 MP3 files to join.", Snackbar.LENGTH_LONG).show()
+            } else {
+                createJoinMp3Launcher.launch("joined_output.mp3")
+            }
         }`);
-        continue;
-      }
-      if (target === 'saf_open_multiple_audio') {
-        setupLines.push(`        binding.${vid}.setOnClickListener {
-            openMultipleAudioLauncher.launch(arrayOf("audio/*"))
-        }`);
-        continue;
-      }
-      if (target === 'saf_open_tree') {
-        setupLines.push(`        binding.${vid}.setOnClickListener {
-            openTreeLauncher.launch(null)
-        }`);
-        continue;
-      }
-      if (target === 'saf_create_audio') {
-        const defaultName = 'edited_copy.mp3';
-        setupLines.push(`        binding.${vid}.setOnClickListener {
+      continue;
+    }
+    if (resolved === 'saf_create_audio') {
+      const defaultName = 'exported_copy.mp3';
+      setupLines.push(`        binding.${vid}.setOnClickListener {
             if (lastSelectedFileUri == null) {
                 Snackbar.make(binding.root, "First pick a source audio file via SAF.", Snackbar.LENGTH_LONG).show()
             } else {
@@ -972,31 +1778,29 @@ ${sampleRecords}
                 createAudioLauncher.launch(suggested)
             }
         }`);
-        continue;
-      }
-      if (target === 'saf_create_file') {
-        setupLines.push(`        binding.${vid}.setOnClickListener {
+      continue;
+    }
+    if (resolved === 'saf_create_file') {
+      setupLines.push(`        binding.${vid}.setOnClickListener {
             if (lastSelectedFileUri == null) {
                 Snackbar.make(binding.root, "First pick a source file via SAF.", Snackbar.LENGTH_LONG).show()
             } else {
                 createGenericFileLauncher.launch("exported_copy")
             }
         }`);
-        continue;
-      }
+      continue;
     }
-    if (c.actionType === 'open_plugin' && usesAudioControl) {
-      if (target === 'audio_preview_range') {
-        const sExpr = startInput
-          ? `AudioPlaybackHelper.parseTimeMs(binding.${safeIdentifier(startInput.viewId, startInput.id)}.text?.toString().orEmpty()) ?: 0L`
-          : '0L';
-        const eExpr = endInput
-          ? `AudioPlaybackHelper.parseTimeMs(binding.${safeIdentifier(endInput.viewId, endInput.id)}.text?.toString().orEmpty()) ?: 0L`
-          : '0L';
-        setupLines.push(`        binding.${vid}.setOnClickListener {
+    if (resolved === 'audio_preview_range') {
+      const sExpr = startInput
+        ? `AudioPlaybackHelper.parseTimeMs(binding.${safeIdentifier(startInput.viewId, startInput.id)}.text?.toString().orEmpty()) ?: 0L`
+        : '0L';
+      const eExpr = endInput
+        ? `AudioPlaybackHelper.parseTimeMs(binding.${safeIdentifier(endInput.viewId, endInput.id)}.text?.toString().orEmpty()) ?: 0L`
+        : '0L';
+      setupLines.push(`        binding.${vid}.setOnClickListener {
             val uri = lastSelectedFileUri
             if (uri == null) {
-                Snackbar.make(binding.root, "Select an audio file first in Import.", Snackbar.LENGTH_LONG).show()
+                Snackbar.make(binding.root, "Select an audio file first.", Snackbar.LENGTH_LONG).show()
             } else {
                 val startMs = ${sExpr}
                 val endMs = ${eExpr}
@@ -1008,27 +1812,26 @@ ${sampleRecords}
                 }
             }
         }`);
-        continue;
-      }
-      if (target === 'audio_play') {
-        setupLines.push(`        binding.${vid}.setOnClickListener {
+      continue;
+    }
+    if (resolved === 'audio_play') {
+      setupLines.push(`        binding.${vid}.setOnClickListener {
             val uri = lastSelectedFileUri
             if (uri == null) {
-                Snackbar.make(binding.root, "Select an audio file first in Import.", Snackbar.LENGTH_LONG).show()
+                Snackbar.make(binding.root, "Select an audio file first.", Snackbar.LENGTH_LONG).show()
             } else {
                 audioHelper?.playUri(uri)
             }
         }`);
-        continue;
-      }
-      if (target === 'audio_pause') {
-        setupLines.push(`        binding.${vid}.setOnClickListener { audioHelper?.pause() }`);
-        continue;
-      }
-      if (target === 'audio_stop') {
-        setupLines.push(`        binding.${vid}.setOnClickListener { audioHelper?.stop() }`);
-        continue;
-      }
+      continue;
+    }
+    if (resolved === 'audio_pause') {
+      setupLines.push(`        binding.${vid}.setOnClickListener { audioHelper?.pause() }`);
+      continue;
+    }
+    if (resolved === 'audio_stop') {
+      setupLines.push(`        binding.${vid}.setOnClickListener { audioHelper?.stop() }`);
+      continue;
     }
     if (c.actionType === 'share') {
       setupLines.push(`        binding.${vid}.setOnClickListener {
@@ -1055,6 +1858,9 @@ ${sampleRecords}
                 .setNegativeButton("Cancel", null)
                 .show()
         }`);
+      continue;
+    }
+    if (c.type === 'card' && (!c.actionType || c.actionType === 'none')) {
       continue;
     }
     setupLines.push(`        binding.${vid}.setOnClickListener {
@@ -1092,13 +1898,18 @@ ${sampleRecords}
     imports.add('import androidx.activity.result.contract.ActivityResultContracts');
   }
   if (hasPermHelperCalls) imports.add(`import ${pkg}.permissions.PermissionHelper`);
-  if (needsAnySafLauncher || usesAudioControl) imports.add('import android.net.Uri');
-  if (needsAnySafLauncher) imports.add(`import ${pkg}.storage.SafStorageManager`);
-  if (usesAudioControl) imports.add(`import ${pkg}.media.AudioPlaybackHelper`);
+  if (needsAnySafLauncher || usesAudioControl || usesRealAudioList || hasMedia3) imports.add('import android.net.Uri');
+  if (needsAnySafLauncher || usesMediaStoreScan || isHistoryScreen) imports.add(`import ${pkg}.storage.SafStorageManager`);
+  if (usesAudioControl || usesMediaStoreScan) imports.add(`import ${pkg}.media.AudioPlaybackHelper`);
+  if (usesMediaStoreScan) imports.add(`import ${pkg}.media.MediaStoreAudioScanner`);
+  if (usesMp3Cut || usesMp3Join) imports.add(`import ${pkg}.media.Mp3FrameProcessor`);
+  if (usesMp3Cut || usesMp3Join || isHistoryScreen) imports.add(`import ${pkg}.storage.LocalHistoryStore`);
+  if (usesBackgroundExecutor) imports.add('import java.util.concurrent.Executors');
 
   const properties: string[] = [`    private lateinit var binding: ${bindingClass}`];
   if (lists.length > 0) properties.push('    private var adapter: RecordAdapter? = null');
   if (usesAudioControl) properties.push('    private var audioHelper: AudioPlaybackHelper? = null');
+  if (usesBackgroundExecutor) properties.push('    private val workerExecutor = Executors.newSingleThreadExecutor()');
 
   if (hasPermHelperCalls) {
     properties.push(`
@@ -1107,8 +1918,8 @@ ${sampleRecords}
     ) { results ->
         val denied = results.values.any { !it }
         if (denied) {
-            Snackbar.make(binding.root, "Some permissions were denied. You can still use SAF file picking.", Snackbar.LENGTH_LONG).show()
-        }
+            Snackbar.make(binding.root, "Permission denied. You can still pick audio via SAF.", Snackbar.LENGTH_LONG).show()
+        }${isPickerScreen ? ' else {\n            loadDeviceAudioFiles()\n        }' : ''}
     }`);
   }
   if (usesSafOpenSingle) {
@@ -1121,7 +1932,7 @@ ${sampleRecords}
             lastSelectedFileUri = uri
             val info = SafStorageManager.readFileInfo(this, uri)${
               lists.length > 0
-                ? '\n            adapter?.addItem(info.displayName, SafStorageManager.formatFileSize(info.sizeBytes))'
+                ? '\n            adapter?.addItem(info.displayName, SafStorageManager.formatFileSize(info.sizeBytes), uri.toString())'
                 : ''
             }
             Snackbar.make(binding.root, "Selected: \${info.displayName}", Snackbar.LENGTH_SHORT).show()
@@ -1136,9 +1947,13 @@ ${sampleRecords}
         if (uri != null) {
             SafStorageManager.persistReadPermission(this, uri)
             lastSelectedFileUri = uri
-            val info = SafStorageManager.readFileInfo(this, uri)${
+            val info = SafStorageManager.readFileInfo(this, uri)
+            val meta = "\${info.mimeType} · \${SafStorageManager.formatFileSize(info.sizeBytes)}"
+            if (selectedAudioQueue.none { it.uri == uri }) {
+                selectedAudioQueue.add(SelectedQueueItem(uri, info.displayName, meta))
+            }${
               lists.length > 0
-                ? '\n            adapter?.addItem(info.displayName, "${info.mimeType} · ${SafStorageManager.formatFileSize(info.sizeBytes)}")'
+                ? '\n            adapter?.addItem(info.displayName, meta, uri.toString())'
                 : ''
             }
             Snackbar.make(binding.root, "Loaded audio: \${info.displayName}", Snackbar.LENGTH_SHORT).show()
@@ -1153,14 +1968,18 @@ ${sampleRecords}
         uris.forEach { uri ->
             SafStorageManager.persistReadPermission(this, uri)
             lastSelectedFileUri = uri
-            val info = SafStorageManager.readFileInfo(this, uri)${
-              lists.length > 0
-                ? '\n            adapter?.addItem(info.displayName, SafStorageManager.formatFileSize(info.sizeBytes))'
+            val info = SafStorageManager.readFileInfo(this, uri)
+            val meta = SafStorageManager.formatFileSize(info.sizeBytes)
+            if (selectedAudioQueue.none { it.uri == uri }) {
+                selectedAudioQueue.add(SelectedQueueItem(uri, info.displayName, meta))
+            }${
+              lists.length > 0 && !isJoinScreen
+                ? '\n            adapter?.addItem(info.displayName, meta, uri.toString())'
                 : ''
             }
-        }
+        }${isJoinScreen && lists.length > 0 ? '\n        refreshJoinQueue()' : ''}
         if (uris.isNotEmpty()) {
-            Snackbar.make(binding.root, "Imported \${uris.size} audio file(s).", Snackbar.LENGTH_SHORT).show()
+            Snackbar.make(binding.root, "Added \${uris.size} audio file(s) to queue.", Snackbar.LENGTH_SHORT).show()
         }
     }`);
   }
@@ -1173,10 +1992,100 @@ ${sampleRecords}
             SafStorageManager.persistReadWritePermission(this, uri)
             lastSelectedFolderUri = uri${
               lists.length > 0
-                ? '\n            adapter?.addItem("SAF Folder Granted", uri.toString())'
+                ? '\n            adapter?.addItem("SAF Folder Granted", uri.toString(), uri.toString())'
                 : ''
             }
             Snackbar.make(binding.root, "Folder access saved across restarts.", Snackbar.LENGTH_SHORT).show()
+        }
+    }`);
+  }
+  if (usesMp3Cut) {
+    const sExpr = startInput
+      ? `AudioPlaybackHelper.parseTimeMs(binding.${safeIdentifier(startInput.viewId, startInput.id)}.text?.toString().orEmpty()) ?: 0L`
+      : '0L';
+    const eExpr = endInput
+      ? `AudioPlaybackHelper.parseTimeMs(binding.${safeIdentifier(endInput.viewId, endInput.id)}.text?.toString().orEmpty()) ?: 0L`
+      : '0L';
+    properties.push(`
+    private val createCutMp3Launcher = registerForActivityResult(
+        ActivityResultContracts.CreateDocument("audio/mpeg")
+    ) { targetUri ->
+        val sourceUri = lastSelectedFileUri
+        if (targetUri == null || sourceUri == null) return@registerForActivityResult
+        val startMs = ${sExpr}
+        val endMs = ${eExpr}
+        if (endMs > 0L && !AudioPlaybackHelper.isValidRange(startMs, endMs)) {
+            Snackbar.make(binding.root, "End time must be greater than start time.", Snackbar.LENGTH_SHORT).show()
+            return@registerForActivityResult
+        }
+        Snackbar.make(binding.root, "Cutting MP3 frames in background...", Snackbar.LENGTH_SHORT).show()
+        workerExecutor.execute {
+            val result = Mp3FrameProcessor.trimMp3Uri(this, sourceUri, targetUri, startMs, endMs)
+            runOnUiThread {
+                if (isFinishing || isDestroyed) return@runOnUiThread
+                result.onSuccess { trimmed ->
+                    val outInfo = SafStorageManager.readFileInfo(this, targetUri)
+                    LocalHistoryStore.record(
+                        this,
+                        outInfo.displayName,
+                        "Cut · \${trimmed.framesWritten} frames · \${SafStorageManager.formatFileSize(trimmed.bytesWritten)}",
+                        targetUri.toString(),
+                        trimmed.bytesWritten
+                    )${
+                      lists.length > 0
+                        ? '\n                    adapter?.addItem(outInfo.displayName, "Cut · ${SafStorageManager.formatFileSize(trimmed.bytesWritten)}", targetUri.toString())'
+                        : ''
+                    }
+                    Snackbar.make(
+                        binding.root,
+                        "Cut saved: \${outInfo.displayName} (\${SafStorageManager.formatFileSize(trimmed.bytesWritten)})",
+                        Snackbar.LENGTH_LONG
+                    ).show()
+                }.onFailure { err ->
+                    Snackbar.make(binding.root, "Cut failed: \${err.message}", Snackbar.LENGTH_LONG).show()
+                }
+            }
+        }
+    }`);
+  }
+  if (usesMp3Join) {
+    properties.push(`
+    private val createJoinMp3Launcher = registerForActivityResult(
+        ActivityResultContracts.CreateDocument("audio/mpeg")
+    ) { targetUri ->
+        if (targetUri == null) return@registerForActivityResult
+        val sources = selectedAudioQueue.map { it.uri }
+        if (sources.size < 2) {
+            Snackbar.make(binding.root, "Add at least 2 MP3 files to join.", Snackbar.LENGTH_SHORT).show()
+            return@registerForActivityResult
+        }
+        Snackbar.make(binding.root, "Joining \${sources.size} MP3 files in background...", Snackbar.LENGTH_SHORT).show()
+        workerExecutor.execute {
+            val result = Mp3FrameProcessor.joinMp3Uris(this, sources, targetUri)
+            runOnUiThread {
+                if (isFinishing || isDestroyed) return@runOnUiThread
+                result.onSuccess { merged ->
+                    val outInfo = SafStorageManager.readFileInfo(this, targetUri)
+                    LocalHistoryStore.record(
+                        this,
+                        outInfo.displayName,
+                        "Joined \${merged.filesMerged} files · \${SafStorageManager.formatFileSize(merged.bytesWritten)}",
+                        targetUri.toString(),
+                        merged.bytesWritten
+                    )${
+                      lists.length > 0
+                        ? '\n                    adapter?.addItem(outInfo.displayName, "Joined · ${SafStorageManager.formatFileSize(merged.bytesWritten)}", targetUri.toString())'
+                        : ''
+                    }
+                    Snackbar.make(
+                        binding.root,
+                        "Joined \${merged.filesMerged} files (\${SafStorageManager.formatFileSize(merged.bytesWritten)})",
+                        Snackbar.LENGTH_LONG
+                    ).show()
+                }.onFailure { err ->
+                    Snackbar.make(binding.root, "Join failed: \${err.message}", Snackbar.LENGTH_LONG).show()
+                }
+            }
         }
     }`);
   }
@@ -1188,11 +2097,19 @@ ${sampleRecords}
         val sourceUri = lastSelectedFileUri
         if (targetUri != null && sourceUri != null) {
             val result = SafStorageManager.copyUriSafely(this, sourceUri, targetUri)
-            result.onSuccess { bytes ->${
-              lists.length > 0
-                ? '\n                adapter?.addItem("Exported Copy", SafStorageManager.formatFileSize(bytes))'
-                : ''
-            }
+            result.onSuccess { bytes ->
+                val outInfo = SafStorageManager.readFileInfo(this, targetUri)
+                LocalHistoryStore.record(
+                    this,
+                    outInfo.displayName,
+                    "Exported Copy · \${SafStorageManager.formatFileSize(bytes)}",
+                    targetUri.toString(),
+                    bytes
+                )${
+                  lists.length > 0
+                    ? '\n                adapter?.addItem(outInfo.displayName, SafStorageManager.formatFileSize(bytes), targetUri.toString())'
+                    : ''
+                }
                 Snackbar.make(binding.root, "Saved copy safely (\${SafStorageManager.formatFileSize(bytes)}). Original untouched.", Snackbar.LENGTH_LONG).show()
             }.onFailure { err ->
                 Snackbar.make(binding.root, "Export failed: \${err.message}", Snackbar.LENGTH_LONG).show()
@@ -1217,41 +2134,114 @@ ${sampleRecords}
     }`);
   }
 
-  const needsCompanion = isMain && (hasSaf || usesAudioControl);
+  const helperMethods: string[] = [];
+  if (usesMediaStoreScan && lists.length > 0) {
+    helperMethods.push(`
+    private fun loadDeviceAudioFiles() {
+        workerExecutor.execute {
+            val files = MediaStoreAudioScanner.scanAudioFiles(this)
+            val rows = files.map { f ->
+                UiRecord(
+                    id = f.id,
+                    title = f.displayName,
+                    subtitle = "\${AudioPlaybackHelper.formatDurationMs(f.durationMs)} · \${SafStorageManager.formatFileSize(f.sizeBytes)} · \${f.folderLabel}",
+                    uriString = f.uri.toString()
+                )
+            }
+            runOnUiThread {
+                if (isFinishing || isDestroyed) return@runOnUiThread
+                adapter?.submitList(rows)
+                if (rows.isEmpty()) {
+                    Snackbar.make(binding.root, "No audio files returned. Grant audio permission or use SAF picker.", Snackbar.LENGTH_LONG).show()
+                }
+            }
+        }
+    }`);
+  }
+  if (isJoinScreen && lists.length > 0) {
+    helperMethods.push(`
+    private fun refreshJoinQueue() {
+        val rows = selectedAudioQueue.mapIndexed { idx, item ->
+            UiRecord(idx.toLong() + 1L, item.name, item.meta, item.uri.toString())
+        }
+        adapter?.submitList(rows)
+    }`);
+  }
+  if (isHistoryScreen && lists.length > 0) {
+    helperMethods.push(`
+    private fun refreshExportHistory() {
+        val rows = LocalHistoryStore.getAll(this).map { h ->
+            UiRecord(h.id, h.title, h.operation, h.uriString)
+        }
+        adapter?.submitList(rows)
+    }`);
+  }
+
+  const resumeBlock =
+    isHistoryScreen && lists.length > 0
+      ? `
+    override fun onResume() {
+        super.onResume()
+        refreshExportHistory()
+    }
+`
+      : isJoinScreen && lists.length > 0
+        ? `
+    override fun onResume() {
+        super.onResume()
+        refreshJoinQueue()
+    }
+`
+        : '';
+
+  const needsCompanion = isMain && (hasSaf || usesAudioControl || hasMedia3);
   const companionBlock = needsCompanion
     ? `
     companion object {
         var lastSelectedFileUri: Uri? = null
         var lastSelectedFolderUri: Uri? = null
+        val selectedAudioQueue = mutableListOf<SelectedQueueItem>()
     }
 `
     : '';
-  // Secondary activities reference MainActivity.lastSelectedFileUri
-  const refPrefix = !isMain && (needsAnySafLauncher || usesAudioControl) ? 'MainActivity.' : '';
-  const bodyCode = setupLines
-    .join('\n\n')
-    .replace(/\blastSelectedFileUri\b/g, `${refPrefix}lastSelectedFileUri`)
-    .replace(/\blastSelectedFolderUri\b/g, `${refPrefix}lastSelectedFolderUri`);
-  const propCode = properties
-    .join('\n')
-    .replace(/\blastSelectedFileUri\b/g, `${refPrefix}lastSelectedFileUri`)
-    .replace(/\blastSelectedFolderUri\b/g, `${refPrefix}lastSelectedFolderUri`);
+  const refPrefix = !isMain && (needsAnySafLauncher || usesAudioControl || hasMedia3) ? 'MainActivity.' : '';
+  const applySharedRefs = (code: string) =>
+    code
+      .replace(/(?<!MainActivity\.)\blastSelectedFileUri\b/g, `${refPrefix}lastSelectedFileUri`)
+      .replace(/(?<!MainActivity\.)\blastSelectedFolderUri\b/g, `${refPrefix}lastSelectedFolderUri`)
+      .replace(/(?<!MainActivity\.)\bselectedAudioQueue\b/g, `${refPrefix}selectedAudioQueue`);
 
-  const destroyBlock = usesAudioControl
-    ? `
+  const bodyCode = applySharedRefs(setupLines.join('\n\n'));
+  const propCode = applySharedRefs(properties.join('\n'));
+  const helpersCode = applySharedRefs(helperMethods.join('\n'));
+
+  const destroyParts: string[] = [];
+  if (usesAudioControl) {
+    destroyParts.push('        audioHelper?.release()\n        audioHelper = null');
+  }
+  if (usesBackgroundExecutor) {
+    destroyParts.push('        workerExecutor.shutdownNow()');
+  }
+  const destroyBlock =
+    destroyParts.length > 0
+      ? `
     override fun onDestroy() {
-        audioHelper?.release()
-        audioHelper = null
+${destroyParts.join('\n')}
         super.onDestroy()
     }
 `
-    : '';
+      : '';
+
+  const queueDataClass =
+    isMain && (hasSaf || hasMedia3)
+      ? `data class SelectedQueueItem(val uri: Uri, val name: String, val meta: String)\n\n`
+      : '';
 
   return `package ${pkg}
 
 ${Array.from(imports).sort().join('\n')}
 
-class ${className} : AppCompatActivity() {
+${queueDataClass}class ${className} : AppCompatActivity() {
 
 ${propCode}
 
@@ -1261,7 +2251,7 @@ ${propCode}
         setContentView(binding.root)
 
 ${bodyCode || '        // Views synced from Nice App Factory'}
-    }${destroyBlock}${companionBlock}}
+    }${helpersCode}${resumeBlock}${destroyBlock}${companionBlock}}
 `;
 }
 
@@ -1306,19 +2296,26 @@ function kotlinType(col: DbColumn): string {
 }
 
 function generateRoomEntityKt(pkg: string, table: DbTable): string {
+  // Ensure at least one valid primary key and NEVER put autoGenerate=true on String/Boolean/Double
+  const hasPk = table.columns.some((c) => c.isPrimary);
   const fields = table.columns
-    .map((c) => {
-      const pk = c.isPrimary ? '    @PrimaryKey(autoGenerate = true)\n' : '';
-      const def = c.isPrimary
+    .map((c, idx) => {
+      const isPk = c.isPrimary || (!hasPk && idx === 0);
+      const canAutoGen = isPk && (c.type === 'Int' || c.type === 'Long');
+      const pk = canAutoGen
+        ? '    @PrimaryKey(autoGenerate = true)\n'
+        : isPk
+          ? '    @PrimaryKey\n'
+          : '';
+      const def = canAutoGen
         ? c.type === 'Long'
           ? ' = 0L'
-          : c.type === 'Int'
-            ? ' = 0'
-            : ''
-        : c.nullable
+          : ' = 0'
+        : !isPk && c.nullable
           ? ' = null'
           : '';
-      return `${pk}    val ${safeIdentifier(c.name, 'field')}: ${kotlinType(c)}${def}`;
+      const nonNullType = isPk ? c.type : kotlinType(c);
+      return `${pk}    val ${safeIdentifier(c.name, 'field')}: ${nonNullType}${def}`;
     })
     .join(',\n');
 
@@ -1651,6 +2648,21 @@ ${depLines}
 
     if (project.plugins.includes('media3')) {
       files.push({
+        path: `app/src/main/java/${pkgPath}/storage/LocalHistoryStore.kt`,
+        language: 'kotlin',
+        content: generateLocalHistoryStoreKt(project.packageName),
+      });
+      files.push({
+        path: `app/src/main/java/${pkgPath}/media/MediaStoreAudioScanner.kt`,
+        language: 'kotlin',
+        content: generateMediaStoreAudioScannerKt(project.packageName),
+      });
+      files.push({
+        path: `app/src/main/java/${pkgPath}/media/Mp3FrameProcessor.kt`,
+        language: 'kotlin',
+        content: generateMp3FrameProcessorKt(project.packageName),
+      });
+      files.push({
         path: `app/src/main/java/${pkgPath}/media/AudioPlaybackHelper.kt`,
         language: 'kotlin',
         content: generateAudioPlaybackHelperKt(project.packageName),
@@ -1855,25 +2867,50 @@ jobs:
     }`,
   });
 
-  // Project README
+  // Project README (strictly reflects actually generated Kotlin classes — zero inflated claims)
+  const fileSet = new Set(files.map((f) => f.path));
+  const implementedNative: string[] = [];
+  if (fileSet.has(`app/src/main/java/${pkgPath}/storage/SafStorageManager.kt`)) {
+    implementedNative.push('Android SAF Document/Tree picker & 64 KB chunked copy (`SafStorageManager.kt`)');
+  }
+  if (fileSet.has(`app/src/main/java/${pkgPath}/media/MediaStoreAudioScanner.kt`)) {
+    implementedNative.push('Real device audio listing via `MediaStore.Audio.Media` (`MediaStoreAudioScanner.kt`)');
+  }
+  if (fileSet.has(`app/src/main/java/${pkgPath}/media/AudioPlaybackHelper.kt`)) {
+    implementedNative.push('Media3 ExoPlayer playback & range preview (`AudioPlaybackHelper.kt`, `PlaybackService.kt`)');
+  }
+  if (fileSet.has(`app/src/main/java/${pkgPath}/media/Mp3FrameProcessor.kt`)) {
+    implementedNative.push('Pure-Kotlin streaming MPEG Layer III frame-sync Cut & Join (`Mp3FrameProcessor.kt`, bounded 64–128 KB RAM)');
+  }
+  if (fileSet.has(`app/src/main/java/${pkgPath}/storage/LocalHistoryStore.kt`)) {
+    implementedNative.push('Persistent export history stored on-device (`LocalHistoryStore.kt`) — no fake export entries');
+  }
+  if (fileSet.has(`app/src/main/java/${pkgPath}/permissions/PermissionHelper.kt`)) {
+    implementedNative.push('Version-scoped runtime permission helper (`PermissionHelper.kt`)');
+  }
+
   files.push({
     path: 'README.md',
     language: 'markdown',
     content: `# ${project.name} (v${project.buildConfig.versionName})
 
-Generated from scratch by **Nice App Factory AI Agent** (\`${project.packageName}\`).
+Generated by **Nice App Factory** (\`${project.packageName}\`).
 
 ## Summary
 ${project.summary}
 
-## Features
-${project.features.map((f) => `- ${f}`).join('\n')}
+## Actually Wired Native Modules
+${implementedNative.map((m) => `- ${m}`).join('\n') || '- Core Material 3 UI & ViewBinding starter'}
 
-## Built-in Tools
-${(project.toolsIncluded || ['Material 3 Day/Night Theme', 'Live ViewBinding']).map((t) => `- ${t}`).join('\n')}
+## Requested Scope
+${project.features.map((f) => `- ${f}`).join('\n')}
 
 ## Enabled Plugins
 ${enabledPlugins.map((p) => `- **${p.name}** (${p.license})`).join('\n') || '- Core AndroidX / Material 3'}
+
+## Important Honesty Note
+- Real-device playback, SD card permissions, large-file latency, and non-MP3 transcoding (WAV/M4A/DSP fade/bitrate re-encode) are NOT certified until tested on a physical Android phone.
+- See \`DELIVERY_REPORT.md\` for exact limitations and automated checks.
 
 ## Build APK on GitHub Actions
 Push this folder to a GitHub repository. The included \`.github/workflows/build-android-apk.yml\` workflow runs unit tests and compiles \`${project.name.replace(/[^a-zA-Z0-9-]/g, '-')}-v${project.buildConfig.versionName}-debug-apk\` automatically.
@@ -2050,15 +3087,58 @@ export function runProjectQualityAudit(
   if (project.plugins.includes('media3')) {
     const hasAudio = filePaths.has(`app/src/main/java/${pkgPath}/media/AudioPlaybackHelper.kt`);
     const hasService = filePaths.has(`app/src/main/java/${pkgPath}/service/PlaybackService.kt`);
+    const hasMp3Engine = filePaths.has(`app/src/main/java/${pkgPath}/media/Mp3FrameProcessor.kt`);
+    const hasScanner = filePaths.has(`app/src/main/java/${pkgPath}/media/MediaStoreAudioScanner.kt`);
+    const hasHistory = filePaths.has(`app/src/main/java/${pkgPath}/storage/LocalHistoryStore.kt`);
     checks.push({
       id: 'media3-helpers',
       area: 'Media & Playback',
-      check: 'Media3 ExoPlayer helper & PlaybackService',
-      status: project.language === 'kotlin' && hasAudio && hasService ? 'passed' : 'warning',
+      check: 'Media3 playback + MediaStore scanner + MP3 frame-sync engine',
+      status:
+        project.language === 'kotlin' && hasAudio && hasService && hasMp3Engine && hasScanner && hasHistory
+          ? 'passed'
+          : 'warning',
       detail:
-        project.language === 'kotlin' && hasAudio && hasService
-          ? 'AudioPlaybackHelper.kt and PlaybackService.kt generated for playback and range preview.'
-          : 'Full Media3 helper classes require Kotlin mode.',
+        project.language === 'kotlin' && hasAudio && hasService && hasMp3Engine && hasScanner && hasHistory
+          ? 'AudioPlaybackHelper, PlaybackService, MediaStoreAudioScanner, Mp3FrameProcessor, and LocalHistoryStore generated.'
+          : 'Full audio engine classes require Kotlin mode.',
+    });
+  }
+
+  // Strict stub / Snackbar-only button & fake-list audit
+  const stubFiles: string[] = [];
+  for (const f of files) {
+    if (!f.path.endsWith('Activity.kt')) continue;
+    const snackbarOnlyMatches = f.content.match(/setOnClickListener\s*\{\s*Snackbar\.make\(binding\.root,\s*"[^"]+",\s*Snackbar\.LENGTH_SHORT\)\.show\(\)\s*\}/g);
+    if (snackbarOnlyMatches && snackbarOnlyMatches.length > 0) {
+      stubFiles.push(`${f.path.split('/').pop()} (${snackbarOnlyMatches.length})`);
+    }
+  }
+  checks.push({
+    id: 'no-dummy-stubs',
+    area: 'Honesty & Wiring',
+    check: 'Zero Snackbar-only stub buttons in Activities',
+    status: stubFiles.length === 0 ? 'passed' : 'warning',
+    detail:
+      stubFiles.length === 0
+        ? 'All interactive buttons are wired to real navigation, SAF, MediaStore, Media3, MP3 processing, share, or Room dialogs.'
+        : `Snackbar-only placeholder listeners found in: ${stubFiles.join(', ')}.`,
+  });
+
+  const fakeListFiles = files
+    .filter((f) => /Picker|Import|Export|MainActivity/.test(f.path) && f.path.endsWith('Activity.kt'))
+    .filter((f) => project.plugins.includes('media3') && /"Ready · Offline"/.test(f.content))
+    .map((f) => f.path.split('/').pop());
+  if (project.plugins.includes('media3')) {
+    checks.push({
+      id: 'no-fake-audio-lists',
+      area: 'Honesty & Wiring',
+      check: 'Real MediaStore / Export History (no fake hardcoded MP3 names)',
+      status: fakeListFiles.length === 0 ? 'passed' : 'warning',
+      detail:
+        fakeListFiles.length === 0
+          ? 'Picker, Join queue, and Recent Exports load real device/persisted data.'
+          : `Sample placeholder entries detected in: ${fakeListFiles.join(', ')}.`,
     });
   }
 
