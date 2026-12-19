@@ -1,4 +1,6 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { App as CapacitorApp } from '@capacitor/app';
+import { Browser } from '@capacitor/browser';
 import {
   Bot,
   CheckCircle2,
@@ -24,7 +26,7 @@ import {
 } from 'lucide-react';
 import { AndroidProject, ModuleId } from './types/factory';
 import { exportAndroidProjectZip } from './services/androidGenerator';
-import { getApiJson } from './services/aiClient';
+import { getApiJson, getApiUrl, isNativeApk } from './services/aiClient';
 import { AgentView } from './components/factory/AgentView';
 import { ArchitectView } from './components/factory/ArchitectView';
 import { ChangesRebuildView } from './components/factory/ChangesRebuildView';
@@ -96,8 +98,9 @@ export default function App() {
   const [toast, setToast] = useState<string | null>(null);
   const [githubUser, setGithubUser] = useState<string | null>(null);
   const [connectingGithub, setConnectingGithub] = useState(false);
-  const oauthPopupRef = React.useRef<Window | null>(null);
-  const oauthPollRef = React.useRef<number | null>(null);
+  const oauthPopupRef = useRef<Window | null>(null);
+  const oauthPollRef = useRef<number | null>(null);
+  const nativeOAuthTicketRef = useRef<string | null>(null);
 
   const activeProject = useMemo(
     () => projects.find((p) => p.id === activeProjectId) || projects[0] || null,
@@ -124,6 +127,57 @@ export default function App() {
   useEffect(() => {
     void checkGithubStatus();
   }, [checkGithubStatus]);
+
+  useEffect(() => {
+    if (!isNativeApk()) return;
+    let active = true;
+    const handleNativeOAuthUrl = async (rawUrl?: string) => {
+      if (!rawUrl) return;
+      let url: URL;
+      try {
+        url = new URL(rawUrl);
+      } catch {
+        return;
+      }
+      if (url.protocol !== 'com.niceappfactory.studio:' || url.hostname !== 'oauth' || url.pathname !== '/callback') return;
+      const ticket = url.searchParams.get('ticket');
+      if (!ticket || nativeOAuthTicketRef.current === ticket) return;
+      nativeOAuthTicketRef.current = ticket;
+      setConnectingGithub(true);
+      try {
+        await Browser.close().catch(() => undefined);
+        const response = await fetch(getApiUrl('/api/auth/native-exchange'), {
+          method: 'POST',
+          credentials: 'include',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ ticket }),
+        });
+        const payload = await response.json().catch(() => ({}));
+        if (!response.ok) throw new Error(payload?.error || `GitHub sign-in failed (${response.status}).`);
+        if (!active) return;
+        setGithubUser(payload?.user?.login || null);
+        setToast('GitHub connected successfully.');
+      } catch (err) {
+        nativeOAuthTicketRef.current = null;
+        if (active) setToast(err instanceof Error ? err.message : 'GitHub connection failed. Please try again.');
+      } finally {
+        if (active) setConnectingGithub(false);
+      }
+    };
+    let listener: { remove: () => Promise<void> } | undefined;
+    void CapacitorApp.addListener('appUrlOpen', (event) => {
+      void handleNativeOAuthUrl(event.url);
+    }).then((registered) => {
+      listener = registered;
+    });
+    void CapacitorApp.getLaunchUrl().then((launch) => {
+      if (active && launch?.url) void handleNativeOAuthUrl(launch.url);
+    }).catch(() => undefined);
+    return () => {
+      active = false;
+      void listener?.remove();
+    };
+  }, []);
 
   useEffect(() => {
     const onMsg = (event: MessageEvent) => {
@@ -155,7 +209,9 @@ export default function App() {
       return;
     }
     setConnectingGithub(true);
-    const res = await getApiJson<{ url: string }>('/api/auth/url');
+    const nativeClient = isNativeApk();
+    const endpoint = nativeClient ? '/api/auth/url?platform=native' : '/api/auth/url';
+    const res = await getApiJson<{ url: string }>(endpoint);
     if (!res.ok) {
       setConnectingGithub(false);
       setActiveModule('settings');
@@ -164,6 +220,15 @@ export default function App() {
           ? 'Open Settings to configure your Cloud Build Server URL and GitHub setup.'
           : res.error
       );
+      return;
+    }
+    if (nativeClient) {
+      try {
+        await Browser.open({ url: res.data.url, presentationStyle: 'fullscreen' });
+      } catch (err) {
+        setConnectingGithub(false);
+        setToast(err instanceof Error ? err.message : 'Could not open the secure browser for GitHub.');
+      }
       return;
     }
     const popup = window.open(res.data.url, 'github_oauth_popup', 'width=600,height=700');
