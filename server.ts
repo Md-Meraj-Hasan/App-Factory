@@ -1032,11 +1032,13 @@ ${fileContent || '(No file content attached)'}`,
       res.type('html').send(renderOAuthCallbackHtml(true));
     } catch (err) {
       console.error('GitHub OAuth callback error:', err);
-      // Never return 502/503/504 from /auth/callback (Nginx intercepts with warmup.html)
-      res
-        .status(500)
-        .type('html')
-        .send(renderOAuthCallbackHtml(false, 'GitHub sign-in failed. Please try again.'));
+      const message = 'GitHub sign-in failed. Please try again.';
+      if (nativeClient) {
+        res.redirect(302, `com.niceappfactory.studio://oauth/callback?error=${encodeURIComponent(message)}`);
+      } else {
+        // Never return 502/503/504 from /auth/callback (Nginx intercepts with warmup.html)
+        res.status(500).type('html').send(renderOAuthCallbackHtml(false, message));
+      }
     }
   });
 
