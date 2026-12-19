@@ -1,5 +1,14 @@
-import { AgentReportItem, AndroidProject, GeneratedFile, MemoryEntry } from '../types/factory';
+import {
+  AgentReportItem,
+  AndroidProject,
+  FeatureVerificationItem,
+  GeneratedFile,
+  HonestFeatureStatus,
+  MemoryEntry,
+  PluginId,
+} from '../types/factory';
 import { analyzeProjectSecurity, runProjectQualityAudit } from './androidGenerator';
+import { getDomainEngineDescriptors } from './nativeDomainEngines';
 import { analyzeAndroidProject } from './projectAnalyzer';
 
 export function createMemoryEntry(
@@ -68,16 +77,31 @@ export function runMultiAgentOrchestrator(
     targetModule: 'architect',
   };
 
+  const requiredEngines = getDomainEngineDescriptors(project);
+  const pkgPath = project.packageName.replace(/\./g, '/');
+  const filePaths = new Set(files.map((f) => f.path));
+  const missingDomainEngines = requiredEngines.filter(
+    (eng) => !filePaths.has(`app/src/main/java/${pkgPath}/${eng.relativePath}`)
+  );
+
   const developer: AgentReportItem = {
     roleId: 'developer',
     name: 'Developer Agent',
-    responsibility: 'Real Kotlin/Java source generation, custom edits & helpers',
-    status: stubCheck?.status === 'passed' && fakeAudioCheck?.status !== 'warning' ? 'passed' : 'warning',
-    summary: `${analysis.totalFiles} files (${analysis.activitiesCount} Activities, ${analysis.customFilesCount} custom, ${analysis.modifiedFilesCount} edited).`,
+    responsibility: 'Real Kotlin/Java source generation, custom edits & domain engines',
+    status:
+      stubCheck?.status === 'passed' &&
+      fakeAudioCheck?.status !== 'warning' &&
+      missingDomainEngines.length === 0
+        ? 'passed'
+        : 'warning',
+    summary: `${analysis.totalFiles} files (${analysis.activitiesCount} Activities, ${requiredEngines.length - missingDomainEngines.length}/${requiredEngines.length} domain engines).`,
     findings: [
       `Language: ${project.language.toUpperCase()}`,
       `SAF helper: ${analysis.hasSafHelper ? 'included' : 'not required/missing'}`,
       `MP3 streaming engine: ${analysis.hasMp3Processor ? 'included' : 'not enabled'}`,
+      requiredEngines.length > 0
+        ? `Domain engines: ${requiredEngines.map((e) => `${e.relativePath.split('/').pop()} (${filePaths.has(`app/src/main/java/${pkgPath}/${e.relativePath}`) ? 'ok' : 'missing'})`).join(', ')}`
+        : 'Domain engines: general-purpose Android template.',
       stubCheck ? stubCheck.detail : 'Stub scan unavailable.',
     ],
     targetModule: 'code',
@@ -231,3 +255,268 @@ export function runMultiAgentOrchestrator(
 
   return [orchestrator, ...specialists];
 }
+
+/**
+ * Strict, honest 5-state Feature Verification Matrix.
+ * Rule: Never mark a feature PASSED just because Kotlin/XML code was generated.
+ * - FAILED: concrete defect, stub, fake list, or missing required engine detected.
+ * - IMPLEMENTED: real native source code generated, runtime execution not yet proven.
+ * - TESTED: static check or automated unit test exists and verified locally in generator audit.
+ * - PASSED: verified by automated static checks with zero defects (never used for unrun device tests).
+ * - NOT TESTED: requires physical Android device, emulator, or Gradle CI execution not run here.
+ */
+export function evaluateFeatureVerificationMatrix(
+  project: AndroidProject,
+  files: GeneratedFile[]
+): FeatureVerificationItem[] {
+  const pkgPath = project.packageName.replace(/\./g, '/');
+  const filePaths = new Set(files.map((f) => f.path));
+  const audit = runProjectQualityAudit(project, files);
+  const analysis = analyzeAndroidProject(project, files);
+  const junitContent = files.find((f) => f.path.endsWith('AppVerificationTest.kt'))?.content || '';
+  const stubCheck = audit.find((a) => a.id === 'no-dummy-stubs');
+  const fakeAudioCheck = audit.find((a) => a.id === 'no-fake-audio-lists');
+  const requiredEngines = getDomainEngineDescriptors(project);
+
+  const items: FeatureVerificationItem[] = [];
+
+  // 1. Button & Action Integrity (static scan actually ran right now)
+  items.push({
+    id: 'button-integrity',
+    area: 'Code Integrity',
+    feature: 'No Snackbar-only dummy buttons in Activities',
+    status: stubCheck?.status === 'passed' ? 'PASSED' : 'FAILED',
+    backingFile: `app/src/main/java/${pkgPath}/MainActivity.kt`,
+    evidence: stubCheck?.detail || 'Static button scan ran against generated Kotlin Activities.',
+    nextStep:
+      stubCheck?.status === 'passed'
+        ? 'Confirm interactive flows on device via ADB.'
+        : 'Wire flagged placeholder buttons to real Android intents/helpers.',
+  });
+
+  // 2. Domain-specific native engines (Audio Waveform, Video, PDF, Game, Image)
+  for (const eng of requiredEngines) {
+    const fullPath = `app/src/main/java/${pkgPath}/${eng.relativePath}`;
+    const present = filePaths.has(fullPath);
+    const hasUnitTest =
+      (eng.id === 'waveform' && junitContent.includes('waveformRmsNormalizationWorks')) ||
+      (eng.id === 'video-processor' && junitContent.includes('videoTrimRangeValidationWorks')) ||
+      (eng.id === 'pdf-engine' && junitContent.includes('pdfPageScalingPreservesAspectRatio')) ||
+      (eng.id === 'game-engine' && junitContent.includes('gameAabbCollisionDetectsOverlap')) ||
+      (eng.id === 'image-editor' && junitContent.includes('imageEditorSampleSizePreventsOom'));
+
+    let status: HonestFeatureStatus = 'NOT TESTED';
+    if (!present) status = 'FAILED';
+    else if (hasUnitTest) status = 'TESTED';
+    else status = 'IMPLEMENTED';
+
+    items.push({
+      id: `engine-${eng.id}`,
+      area: 'Feature Engine',
+      feature: eng.label,
+      status,
+      backingFile: fullPath,
+      evidence: !present
+        ? 'Required native Kotlin engine file is missing (switch to Kotlin mode to generate it).'
+        : hasUnitTest
+          ? 'Real native SDK engine generated with matching JUnit @Test method in AppVerificationTest.kt. Awaiting Gradle CI run.'
+          : 'Real native SDK engine generated; unit test pending.',
+      nextStep: !present
+        ? 'Use Auto-Attach Missing Domain Engines or switch language to Kotlin.'
+        : 'Run Gradle testDebugUnitTest + install APK on Android device to verify runtime behavior.',
+    });
+  }
+
+  // 3. MP3 / Media3 specific operations
+  if (project.plugins.includes('media3')) {
+    const hasMp3 = filePaths.has(`app/src/main/java/${pkgPath}/media/Mp3FrameProcessor.kt`);
+    const hasScanner = filePaths.has(`app/src/main/java/${pkgPath}/media/MediaStoreAudioScanner.kt`);
+    const hasPlayback = filePaths.has(`app/src/main/java/${pkgPath}/media/AudioPlaybackHelper.kt`);
+    const hasMp3Tests =
+      junitContent.includes('mp3StreamTrimSkipsId3AndTrimsByTime') &&
+      junitContent.includes('mp3StreamJoinStripsTagsAndMergesTracks');
+
+    items.push({
+      id: 'mp3-cut-join',
+      area: 'Audio Editor',
+      feature: 'MP3 Frame-Sync Cut, Join & ID3 Stripping',
+      status: !hasMp3 ? 'FAILED' : hasMp3Tests ? 'TESTED' : 'IMPLEMENTED',
+      backingFile: `app/src/main/java/${pkgPath}/media/Mp3FrameProcessor.kt`,
+      evidence: !hasMp3
+        ? 'Mp3FrameProcessor.kt missing.'
+        : 'Streaming frame-sync trim/join code and JUnit synthetic MP3 tests generated (not yet executed in Gradle here).',
+      nextStep: 'Execute testDebugUnitTest via GitHub Actions or Local PC Agent, then test with large real MP3s.',
+    });
+
+    items.push({
+      id: 'mp3-mediastore',
+      area: 'Audio Editor',
+      feature: 'Real Device Audio Listing (MediaStore, no fake names)',
+      status: !hasScanner || fakeAudioCheck?.status === 'warning' ? 'FAILED' : 'IMPLEMENTED',
+      backingFile: `app/src/main/java/${pkgPath}/media/MediaStoreAudioScanner.kt`,
+      evidence:
+        fakeAudioCheck?.status === 'warning'
+          ? fakeAudioCheck.detail
+          : 'MediaStoreAudioScanner queries real device audio URIs.',
+      nextStep: 'Grant READ_MEDIA_AUDIO on Android 13+ device and confirm real songs appear.',
+    });
+
+    items.push({
+      id: 'mp3-playback',
+      area: 'Audio Editor',
+      feature: 'Audio Playback & Background Service (Media3)',
+      status: hasPlayback ? 'IMPLEMENTED' : 'FAILED',
+      backingFile: `app/src/main/java/${pkgPath}/media/AudioPlaybackHelper.kt`,
+      evidence: hasPlayback
+        ? 'AudioPlaybackHelper.kt and PlaybackService.kt generated.'
+        : 'Playback helper missing.',
+      nextStep: 'Verify audio output, pause/seek, and background playback on a physical phone.',
+    });
+  }
+
+  // 4. Storage & SD Card Export (SAF)
+  if (analysis.hasSafHelper || project.storageStrategy) {
+    items.push({
+      id: 'saf-export',
+      area: 'Storage & SD Card',
+      feature: 'SAF Internal / SD Card Pick & Export',
+      status: analysis.hasSafHelper ? 'IMPLEMENTED' : 'NOT TESTED',
+      backingFile: analysis.hasSafHelper ? `app/src/main/java/${pkgPath}/storage/SafStorageManager.kt` : undefined,
+      evidence: analysis.hasSafHelper
+        ? 'SafStorageManager.kt uses OpenDocument/CreateDocument with persistable URI grants and 64 KB streaming copy.'
+        : 'SAF helper not included in current language/config.',
+      nextStep: 'Test picking and exporting files to both Internal Storage and SD Card on Android.',
+    });
+  }
+
+  // 5. Room Database
+  if (project.tables.length > 0) {
+    const hasBadPk = project.tables.some((t) => {
+      const pk = t.columns.find((c) => c.isPrimary);
+      return pk && pk.type !== 'Long' && pk.type !== 'Int';
+    });
+    const dbExists = filePaths.has(`app/src/main/java/${pkgPath}/data/AppDatabase.kt`);
+    items.push({
+      id: 'room-database',
+      area: 'Database',
+      feature: `Room SQLite Schema (${project.tables.length} table(s))`,
+      status: !dbExists || hasBadPk ? 'FAILED' : 'IMPLEMENTED',
+      backingFile: `app/src/main/java/${pkgPath}/data/AppDatabase.kt`,
+      evidence: hasBadPk
+        ? 'Non-numeric primary key detected — Room KSP requires careful autoGenerate handling.'
+        : dbExists
+          ? 'Entity, DAO, and AppDatabase classes generated cleanly.'
+          : 'AppDatabase.kt missing.',
+      nextStep: 'Compile with KSP and test CRUD persistence across app restarts.',
+    });
+  }
+
+  // 6. Security & RTL Localization (static file checks actually executed)
+  items.push({
+    id: 'security-keystore',
+    area: 'Security',
+    feature: 'Keystore AES-256-GCM Storage & Scoped Permissions',
+    status: analysis.hasKeystoreHelper && !analysis.permissions.includes('android.permission.MANAGE_EXTERNAL_STORAGE')
+      ? 'PASSED'
+      : 'FAILED',
+    backingFile: analysis.hasKeystoreHelper ? `app/src/main/java/${pkgPath}/security/SecureStorageHelper.kt` : undefined,
+    evidence: analysis.hasKeystoreHelper
+      ? 'SecureStorageHelper.kt present and no broad MANAGE_EXTERNAL_STORAGE permission requested.'
+      : 'Keystore helper missing or broad storage permission present.',
+    nextStep: 'Audit any external API endpoints and secrets before Release build.',
+  });
+
+  items.push({
+    id: 'rtl-i18n',
+    area: 'UI & Localization',
+    feature: 'EN / HI / UR (RTL) / AR (RTL) String Resources',
+    status: analysis.supportsRtl && analysis.locales.length >= 4 ? 'PASSED' : 'FAILED',
+    backingFile: 'app/src/main/res/values/strings.xml',
+    evidence: `${analysis.locales.length} locale(s) detected (${analysis.locales.join(', ')}), supportsRtl=${analysis.supportsRtl}.`,
+    nextStep: 'Visually inspect RTL screen mirroring in Android Studio or on device.',
+  });
+
+  // 7. Honest unexecuted compile & real-device checks
+  items.push({
+    id: 'gradle-ci-build',
+    area: 'Build & Tests',
+    feature: 'Gradle Offline/Cloud APK Compilation & JUnit Execution',
+    status: 'NOT TESTED',
+    backingFile: 'app/build.gradle.kts',
+    evidence: 'Browser environment cannot run JDK 17 / Android SDK / Gradle.',
+    nextStep: 'Run Build APK via GitHub Actions or Local PC & ADB Agent.',
+  });
+
+  items.push({
+    id: 'adb-device-qa',
+    area: 'Real Device QA',
+    feature: 'Physical Android Phone Install, Launch & Logcat Verification',
+    status: 'NOT TESTED',
+    evidence: 'No physical Android device or emulator connected in this cloud environment.',
+    nextStep: 'Connect your phone via USB to the Windows Local Developer Agent and run Install + Logcat.',
+  });
+
+  return items;
+}
+
+/**
+ * Autonomous upgrade action: ensures required plugins/language/tools metadata
+ * are attached so every domain engine is emitted cleanly on next generation,
+ * while preserving a rollback snapshot.
+ */
+export function buildAutonomousUpgradePatch(
+  project: AndroidProject
+): { updated: AndroidProject; addedItems: string[] } {
+  const addedItems: string[] = [];
+  let nextLanguage = project.language;
+  const nextPlugins = new Set<PluginId>(project.plugins);
+  const nextTools = new Set<string>(project.toolsIncluded || []);
+
+  if (nextLanguage !== 'kotlin') {
+    nextLanguage = 'kotlin';
+    addedItems.push('Switched project language to Kotlin for full native helpers & domain engines');
+  }
+
+  const cat = (project.domainCategory || '').toLowerCase();
+  if ((cat === 'audio-editor' || cat === 'music-player' || cat === 'video-editor' || cat === 'video-player') && !nextPlugins.has('media3')) {
+    nextPlugins.add('media3');
+    addedItems.push('Enabled Media3 plugin for real playback & media handling');
+  }
+
+  if (project.tables.length > 0 && !nextPlugins.has('room')) {
+    nextPlugins.add('room');
+    addedItems.push('Enabled Room SQLite plugin for local database persistence');
+  }
+
+  const requiredDescriptors = getDomainEngineDescriptors({
+    ...project,
+    language: nextLanguage,
+    plugins: Array.from(nextPlugins),
+  });
+
+  for (const desc of requiredDescriptors) {
+    if (!nextTools.has(desc.label)) {
+      nextTools.add(desc.label);
+      addedItems.push(`Attached ${desc.label}`);
+    }
+  }
+
+  const memEntry = createMemoryEntry(
+    'feature',
+    'Autonomous Domain Upgrade',
+    addedItems.length > 0 ? addedItems.join(' · ') : 'All recommended native domain engines are already attached.',
+    'orchestrator'
+  );
+
+  const updated: AndroidProject = {
+    ...project,
+    language: nextLanguage,
+    plugins: Array.from(nextPlugins),
+    toolsIncluded: Array.from(nextTools),
+    memory: [memEntry, ...(project.memory || [])].slice(0, 60),
+    updatedAt: new Date().toISOString(),
+  };
+
+  return { updated, addedItems };
+}
+

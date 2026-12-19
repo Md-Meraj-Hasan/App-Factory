@@ -10,6 +10,12 @@ import {
   UiComponent,
 } from '../types/factory';
 import { PLUGIN_CATALOG } from '../data/plugins';
+import {
+  generateDomainEngineFiles,
+  getDomainEngineDescriptors,
+  getDomainEngineJUnitImports,
+  getDomainEngineJUnitTests,
+} from './nativeDomainEngines';
 
 function toPackagePath(packageName: string): string {
   return packageName.replace(/\./g, '/');
@@ -1338,9 +1344,11 @@ function generateJUnitVerificationTestKt(project: AndroidProject): string {
   const pkg = project.packageName;
   const hasMedia3 = project.plugins.includes('media3');
   const hasSaf = projectNeedsSaf(project);
+  const domainImports = getDomainEngineJUnitImports(project);
+  const domainTests = getDomainEngineJUnitTests(project);
   return `package ${pkg}
 
-${hasMedia3 ? `import ${pkg}.media.AudioPlaybackHelper\nimport ${pkg}.media.Mp3FrameProcessor\nimport java.io.ByteArrayInputStream\nimport java.io.ByteArrayOutputStream\n` : ''}${hasSaf ? `import ${pkg}.storage.SafStorageManager\n` : ''}import org.junit.Assert.assertEquals
+${hasMedia3 ? `import ${pkg}.media.AudioPlaybackHelper\nimport ${pkg}.media.Mp3FrameProcessor\nimport java.io.ByteArrayInputStream\nimport java.io.ByteArrayOutputStream\n` : ''}${hasSaf ? `import ${pkg}.storage.SafStorageManager\n` : ''}${domainImports.length > 0 ? `${domainImports.join('\n')}\n` : ''}import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
@@ -1447,7 +1455,7 @@ ${
     }
 `
     : ''
-}}
+}${domainTests ? `${domainTests}\n` : ''}}
 `;
 }
 
@@ -2680,6 +2688,12 @@ ${depLines}
       });
     }
 
+    // Domain-specific native Android engines (Waveform, Video, PDF, Game, Image)
+    const domainFiles = generateDomainEngineFiles(project, pkgPath);
+    if (domainFiles.length > 0) {
+      files.push(...domainFiles);
+    }
+
     if (project.screens.some((s) => s.components.some((c) => c.type === 'list'))) {
       files.push({
         path: `app/src/main/java/${pkgPath}/ui/RecordAdapter.kt`,
@@ -3290,6 +3304,25 @@ export function runProjectQualityAudit(
         project.language === 'kotlin' && hasAudio && hasService && hasMp3Engine && hasScanner && hasHistory
           ? 'AudioPlaybackHelper, PlaybackService, MediaStoreAudioScanner, Mp3FrameProcessor, and LocalHistoryStore generated.'
           : 'Full audio engine classes require Kotlin mode.',
+    });
+  }
+
+  const requiredEngines = getDomainEngineDescriptors(project);
+  if (requiredEngines.length > 0) {
+    const missingEngines = requiredEngines.filter(
+      (eng) => !filePaths.has(`app/src/main/java/${pkgPath}/${eng.relativePath}`)
+    );
+    checks.push({
+      id: 'domain-engines',
+      area: 'Feature-Specific Engine',
+      check: `Native domain engine(s): ${requiredEngines.map((e) => e.id).join(', ')}`,
+      status: project.language === 'kotlin' && missingEngines.length === 0 ? 'passed' : 'warning',
+      detail:
+        project.language !== 'kotlin'
+          ? 'Switch language to Kotlin to emit native domain engines (Waveform, Video, PDF, Game, Image).'
+          : missingEngines.length === 0
+            ? requiredEngines.map((e) => e.label).join(' · ')
+            : `Missing native engine(s): ${missingEngines.map((e) => e.relativePath).join(', ')}.`,
     });
   }
 

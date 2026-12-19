@@ -38,6 +38,18 @@ export interface AgentReportItem {
   targetModule?: ModuleId;
 }
 
+export type HonestFeatureStatus = 'IMPLEMENTED' | 'TESTED' | 'PASSED' | 'FAILED' | 'NOT TESTED';
+
+export interface FeatureVerificationItem {
+  id: string;
+  area: string;
+  feature: string;
+  status: HonestFeatureStatus;
+  backingFile?: string;
+  evidence: string;
+  nextStep: string;
+}
+
 export interface MemoryEntry {
   id: string;
   category: 'architecture' | 'feature' | 'bugfix' | 'decision' | 'note';

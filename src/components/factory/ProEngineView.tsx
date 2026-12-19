@@ -20,6 +20,7 @@ import {
   AgentReportItem,
   AndroidProject,
   EngineMode,
+  HonestFeatureStatus,
   MemoryEntry,
   ModuleId,
 } from '../../types/factory';
@@ -32,7 +33,12 @@ import {
   ReadinessState,
   setSavedEngineMode,
 } from '../../services/hybridRouter';
-import { createMemoryEntry, runMultiAgentOrchestrator } from '../../services/multiAgentOrchestrator';
+import {
+  buildAutonomousUpgradePatch,
+  createMemoryEntry,
+  evaluateFeatureVerificationMatrix,
+  runMultiAgentOrchestrator,
+} from '../../services/multiAgentOrchestrator';
 import { LocalAgentTab } from './LocalAgentTab';
 
 interface ProEngineViewProps {
@@ -63,6 +69,14 @@ function readinessClass(state: ReadinessState): string {
   return 'text-rose-600 dark:text-rose-400';
 }
 
+function honestStatusClass(status: HonestFeatureStatus): string {
+  if (status === 'PASSED') return 'text-teal-600 dark:text-teal-400';
+  if (status === 'TESTED') return 'text-sky-600 dark:text-sky-400';
+  if (status === 'IMPLEMENTED') return 'text-indigo-600 dark:text-indigo-400';
+  if (status === 'FAILED') return 'text-rose-600 dark:text-rose-400';
+  return 'text-slate-500 dark:text-slate-400';
+}
+
 export const ProEngineView: React.FC<ProEngineViewProps> = ({
   project,
   onUpdateProject,
@@ -85,6 +99,7 @@ export const ProEngineView: React.FC<ProEngineViewProps> = ({
 
   const files = useMemo(() => generateProjectFiles(project), [project]);
   const readiness = useMemo(() => computeOfflineReadiness(project, files), [project, files]);
+  const featureMatrix = useMemo(() => evaluateFeatureVerificationMatrix(project, files), [project, files]);
 
   useEffect(() => {
     let active = true;
@@ -130,6 +145,16 @@ export const ProEngineView: React.FC<ProEngineViewProps> = ({
       updatedAt: new Date().toISOString(),
     });
     onNotify('All 10 specialized agents completed real project audit.');
+  };
+
+  const handleAutoUpgrade = () => {
+    const { updated, addedItems } = buildAutonomousUpgradePatch(project);
+    onUpdateProject(updated);
+    onNotify(
+      addedItems.length > 0
+        ? `Autonomous upgrade applied: ${addedItems[0]}${addedItems.length > 1 ? ` (+${addedItems.length - 1} more)` : ''}.`
+        : 'All recommended native domain engines are already attached.'
+    );
   };
 
   const handleAddMemory = (e: React.FormEvent) => {
@@ -307,14 +332,60 @@ export const ProEngineView: React.FC<ProEngineViewProps> = ({
             <div className="text-xs text-slate-600 dark:text-slate-400">
               Runs all 10 specialized agents (Architect, Developer, UI/UX, Database, API, Security, Testing, Debug, Performance & Main Orchestrator) directly on <strong className="text-slate-900 dark:text-slate-100">{project.name}</strong>.
             </div>
-            <button
-              type="button"
-              onClick={handleRunAgents}
-              className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium text-white bg-teal-600 hover:bg-teal-500 rounded-lg cursor-pointer shrink-0"
-            >
-              <CheckCircle2 className="w-3.5 h-3.5" />
-              Run All 10 Agents
-            </button>
+            <div className="flex flex-wrap gap-2">
+              <button
+                type="button"
+                onClick={handleAutoUpgrade}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium rounded-lg border border-teal-500/40 text-teal-700 dark:text-teal-300 hover:bg-teal-500/10 cursor-pointer shrink-0"
+              >
+                <Layers className="w-3.5 h-3.5" />
+                Auto-Attach Domain Engines
+              </button>
+              <button
+                type="button"
+                onClick={handleRunAgents}
+                className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium text-white bg-teal-600 hover:bg-teal-500 rounded-lg cursor-pointer shrink-0"
+              >
+                <CheckCircle2 className="w-3.5 h-3.5" />
+                Run All 10 Agents
+              </button>
+            </div>
+          </div>
+
+          {/* HONEST 5-STATE FEATURE VERIFICATION MATRIX */}
+          <div className="rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 overflow-hidden">
+            <div className="px-4 py-3 border-b border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2">
+              <span className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+                Honest Feature Verification Matrix
+              </span>
+              <span className="font-mono text-[11px] text-slate-500 dark:text-slate-400">
+                {featureMatrix.filter((i) => i.status === 'PASSED').length} PASSED ·{' '}
+                {featureMatrix.filter((i) => i.status === 'TESTED').length} TESTED ·{' '}
+                {featureMatrix.filter((i) => i.status === 'IMPLEMENTED').length} IMPLEMENTED ·{' '}
+                {featureMatrix.filter((i) => i.status === 'FAILED').length} FAILED ·{' '}
+                {featureMatrix.filter((i) => i.status === 'NOT TESTED').length} NOT TESTED
+              </span>
+            </div>
+            <div className="divide-y divide-slate-200 dark:divide-slate-800">
+              {featureMatrix.map((item) => (
+                <div key={item.id} className="px-4 py-3 flex flex-wrap items-start justify-between gap-3 text-xs">
+                  <div className="min-w-0 flex-1 space-y-0.5">
+                    <div className="font-medium text-slate-900 dark:text-slate-100">
+                      <span className="font-mono text-[10px] uppercase text-slate-400 mr-2">{item.area}</span>
+                      {item.feature}
+                    </div>
+                    <div className="text-slate-500 dark:text-slate-400">{item.evidence}</div>
+                    {item.backingFile && (
+                      <div className="font-mono text-[10px] text-slate-400 truncate">{item.backingFile}</div>
+                    )}
+                    <div className="text-[11px] text-slate-500 dark:text-slate-400">Next: {item.nextStep}</div>
+                  </div>
+                  <span className={`font-mono text-[11px] font-semibold shrink-0 ${honestStatusClass(item.status)}`}>
+                    {item.status}
+                  </span>
+                </div>
+              ))}
+            </div>
           </div>
 
           {agentReports ? (
