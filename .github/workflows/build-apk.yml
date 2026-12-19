@@ -83,7 +83,7 @@ jobs:
           import re
           manifest = Path("android/app/src/main/AndroidManifest.xml")
           xml = manifest.read_text(encoding="utf-8")
-          match = re.search(r'(<activity\\b[^>]*android:name="[^"]*MainActivity"[^>]*>)', xml)
+          match = re.search(r'(<activity\b[^>]*android:name="[^"]*MainActivity"[^>]*>)', xml)
           if not match:
               raise SystemExit("Could not locate Capacitor MainActivity in AndroidManifest.xml")
           opening = match.group(1)
