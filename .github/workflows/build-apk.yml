@@ -128,9 +128,23 @@ jobs:
 
           plugin_src = Path("scripts/android-native/MobileBuilderPlugin.java")
           if plugin_src.exists():
-              plugin_dst = Path("android/app/src/main/java/com/niceappfactory/studio/plugins/MobileBuilderPlugin.java")
-              plugin_dst.parent.mkdir(parents=True, exist_ok=True)
-              shutil.copy2(plugin_src, plugin_dst)
+              plugin_dir = Path("android/app/src/main/java/com/niceappfactory/studio/plugins")
+              plugin_dir.mkdir(parents=True, exist_ok=True)
+              for jf in ("MobileBuilderPlugin.java", "ToolchainDownloader.java", "OnDeviceApkCompiler.java"):
+                  src_file = Path("scripts/android-native") / jf
+                  if src_file.exists():
+                      shutil.copy2(src_file, plugin_dir / jf)
+
+              app_gradle = Path("android/app/build.gradle")
+              if app_gradle.exists():
+                  gtxt = app_gradle.read_text(encoding="utf-8")
+                  if "useLegacyPackaging" not in gtxt and "android {" in gtxt:
+                      gtxt = gtxt.replace(
+                          "android {",
+                          "android {\n    packagingOptions {\n        jniLibs {\n            useLegacyPackaging = true\n        }\n    }",
+                          1
+                      )
+                      app_gradle.write_text(gtxt, encoding="utf-8")
 
               main_act = Path("android/app/src/main/java/com/niceappfactory/studio/MainActivity.java")
               if main_act.exists():

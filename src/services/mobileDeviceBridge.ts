@@ -3,6 +3,33 @@ import { GeneratedFile } from '../types/factory';
 import { isNativeApk } from './aiClient';
 
 export type NativeComponentSlot = 'sdk' | 'compilers' | 'jdk' | 'signer' | 'gradle-cache' | 'aapt2';
+export type ToolchainArtifactId = 'ecj' | 'kotlinc' | 'd8' | 'apksig';
+
+export interface ToolchainCatalogItem {
+  id: ToolchainArtifactId;
+  slot: NativeComponentSlot;
+  fileName: string;
+  label: string;
+  sourceHost: string;
+}
+
+export interface BuildProgressEvent {
+  stage: string;
+  percent: number;
+  message: string;
+}
+
+export interface OnDeviceBuildOutcome {
+  success: boolean;
+  verified: boolean;
+  stage: string;
+  apkPath: string;
+  sizeBytes: number;
+  sha256: string;
+  packageName: string;
+  versionName: string;
+  error?: string;
+}
 
 export interface NativeEngineComponent {
   id: NativeComponentSlot;
@@ -81,6 +108,22 @@ interface MobileBuilderNative {
     sizeBytes: number;
     sha256: string;
   }>;
+  downloadToolchainComponent(params: { artifactId: ToolchainArtifactId }): Promise<{
+    ok: boolean;
+    artifactId: ToolchainArtifactId;
+    filePath: string;
+    sizeBytes: number;
+    sha256: string;
+    error?: string;
+  }>;
+  resolveMavenDependency(params: { coordinate: string }): Promise<{
+    ok: boolean;
+    coordinate: string;
+    filePath: string;
+    sizeBytes: number;
+    sha256: string;
+  }>;
+  compileApkOnDevice(params: { slug: string; minify?: boolean }): Promise<OnDeviceBuildOutcome>;
   saveProjectFilesToDevice(params: {
     slug: string;
     files: Array<{ path: string; content: string }>;
@@ -95,9 +138,46 @@ interface MobileBuilderNative {
   pickSafFolder(): Promise<{ uri: string }>;
   installApk(params: { apkPath?: string; contentUri?: string }): Promise<{ launched: boolean; uri: string }>;
   openTermux(): Promise<{ launched: boolean }>;
+  addListener(
+    eventName: 'buildProgress',
+    listenerFunc: (event: BuildProgressEvent) => void
+  ): Promise<{ remove: () => Promise<void> }>;
 }
 
 const MobileBuilder = registerPlugin<MobileBuilderNative>('MobileBuilder');
+
+const SAFE_MAVEN_COORD = /^[A-Za-z0-9._-]+:[A-Za-z0-9._-]+:[A-Za-z0-9._+-]+$/;
+
+export const TOOLCHAIN_DOWNLOAD_CATALOG: ToolchainCatalogItem[] = [
+  {
+    id: 'ecj',
+    slot: 'compilers',
+    fileName: 'ecj-3.38.0.jar',
+    label: 'ECJ Java Compiler (3.38.0)',
+    sourceHost: 'repo.maven.apache.org',
+  },
+  {
+    id: 'kotlinc',
+    slot: 'compilers',
+    fileName: 'kotlin-compiler-embeddable-2.0.21.jar',
+    label: 'Kotlin Compiler (2.0.21)',
+    sourceHost: 'repo.maven.apache.org',
+  },
+  {
+    id: 'd8',
+    slot: 'jdk',
+    fileName: 'r8-8.7.18.jar',
+    label: 'D8 / R8 DEX Compiler (8.7.18)',
+    sourceHost: 'dl.google.com',
+  },
+  {
+    id: 'apksig',
+    slot: 'signer',
+    fileName: 'apksig-8.7.3.jar',
+    label: 'APK Signer apksig (8.7.3)',
+    sourceHost: 'dl.google.com',
+  },
+];
 
 /**
  * Default catalog shown honestly in the In-App Setup Wizard when inspecting from a web browser
@@ -107,7 +187,7 @@ export const DEFAULT_NATIVE_COMPONENTS: NativeEngineComponent[] = [
   { id: 'sdk', name: 'Android SDK Platform (android.jar)', installed: false, fileCount: 0, sizeBytes: 0, path: 'filesDir/build-engine/sdk' },
   { id: 'compilers', name: 'Kotlin / Java Compiler (ECJ / kotlinc JAR)', installed: false, fileCount: 0, sizeBytes: 0, path: 'filesDir/build-engine/compilers' },
   { id: 'jdk', name: 'JDK Runtime / D8-R8 DEX Compiler', installed: false, fileCount: 0, sizeBytes: 0, path: 'filesDir/build-engine/jdk' },
-  { id: 'signer', name: 'APK Signer (apksig / debug keystore)', installed: false, fileCount: 0, sizeBytes: 0, path: 'filesDir/build-engine/signer' },
+  { id: 'signer', name: 'APK Signer (apksig / debug.p12 keystore)', installed: false, fileCount: 0, sizeBytes: 0, path: 'filesDir/build-engine/signer' },
   { id: 'gradle-cache', name: 'Offline Maven / Gradle Dependency Cache', installed: false, fileCount: 0, sizeBytes: 0, path: 'filesDir/build-engine/gradle-cache' },
   { id: 'aapt2', name: 'Bundled Native AAPT2 (nativeLibraryDir)', installed: false, fileCount: 0, sizeBytes: 0, path: 'nativeLibraryDir/libaapt2.so' },
 ];
@@ -255,6 +335,121 @@ export async function importNativeComponent(slot: NativeComponentSlot): Promise<
   }
 }
 
+export async function downloadToolchainJar(artifactId: ToolchainArtifactId): Promise<
+  | { ok: true; artifactId: ToolchainArtifactId; filePath: string; sizeBytes: number; sha256: string }
+  | { ok: false; error: string }
+> {
+  if (!isNativeApk()) {
+    return {
+      ok: false,
+      error: 'Automatic HTTPS toolchain download runs inside the installed Nice App Factory Android APK (no Termux or PC needed).',
+    };
+  }
+  try {
+    const res = await MobileBuilder.downloadToolchainComponent({ artifactId });
+    if (!res.ok) return { ok: false, error: res.error || `Failed downloading ${artifactId}.` };
+    return {
+      ok: true,
+      artifactId: res.artifactId,
+      filePath: res.filePath,
+      sizeBytes: res.sizeBytes,
+      sha256: res.sha256,
+    };
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : `Failed downloading ${artifactId}.` };
+  }
+}
+
+export async function resolveMavenDep(coordinate: string): Promise<
+  | { ok: true; coordinate: string; filePath: string; sizeBytes: number; sha256: string }
+  | { ok: false; error: string }
+> {
+  const cleaned = coordinate.trim();
+  if (!SAFE_MAVEN_COORD.test(cleaned)) {
+    return { ok: false, error: 'Enter a valid Maven coordinate (group:artifact:version).' };
+  }
+  if (!isNativeApk()) {
+    return {
+      ok: false,
+      error: 'Maven dependency caching runs inside the installed Nice App Factory Android APK.',
+    };
+  }
+  try {
+    const res = await MobileBuilder.resolveMavenDependency({ coordinate: cleaned });
+    return {
+      ok: true,
+      coordinate: res.coordinate,
+      filePath: res.filePath,
+      sizeBytes: res.sizeBytes,
+      sha256: res.sha256,
+    };
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : 'Maven dependency resolution failed.' };
+  }
+}
+
+export async function runOnDeviceApkBuild(
+  slug: string,
+  minify = false
+): Promise<OnDeviceBuildOutcome> {
+  if (!isNativeApk()) {
+    return {
+      success: false,
+      verified: false,
+      stage: 'environment',
+      apkPath: '',
+      sizeBytes: 0,
+      sha256: '',
+      packageName: '',
+      versionName: '',
+      error:
+        '7-stage on-device APK compilation runs inside the installed Nice App Factory Android APK. Use GitHub Actions Cloud Build from the browser.',
+    };
+  }
+  try {
+    const res = await MobileBuilder.compileApkOnDevice({ slug, minify });
+    // Strict honesty gate: never report success unless verified APK exists with valid metadata.
+    const strictlyVerified =
+      res.success === true && res.verified === true && res.sizeBytes > 0 && Boolean(res.packageName);
+    return {
+      ...res,
+      success: strictlyVerified,
+      verified: strictlyVerified,
+      error: strictlyVerified
+        ? undefined
+        : res.error || `Build stopped at stage '${res.stage}' without a verified APK.`,
+    };
+  } catch (err) {
+    return {
+      success: false,
+      verified: false,
+      stage: 'bridge',
+      apkPath: '',
+      sizeBytes: 0,
+      sha256: '',
+      packageName: '',
+      versionName: '',
+      error: err instanceof Error ? err.message : 'Native compiler invocation failed.',
+    };
+  }
+}
+
+export async function subscribeBuildProgress(
+  listener: (event: BuildProgressEvent) => void
+): Promise<() => Promise<void>> {
+  if (!isNativeApk()) {
+    return async () => {};
+  }
+  try {
+    const handle = await MobileBuilder.addListener('buildProgress', listener);
+    return async () => {
+      await handle.remove();
+    };
+  } catch {
+    return async () => {};
+  }
+}
+
 export async function saveProjectToPhoneStorage(
   slug: string,
   files: GeneratedFile[]
@@ -374,11 +569,11 @@ export function getPhoneFirstCapabilityMatrix(
     },
     {
       id: 'in-app-engine',
-      capability: 'In-App Native Build Engine (filesDir + jniLibs, No Termux)',
+      capability: '7-Stage On-Device APK Compiler (AAPT2, ECJ/kotlinc, D8/R8, apksig, Verify)',
       status: !isNative ? 'SETUP REQUIRED' : allComponentsPresent ? 'IMPLEMENTED (UNTESTED ON PHONE)' : 'SETUP REQUIRED',
       detail: engine?.hasNativeAapt2
-        ? 'Native AAPT2 detected. Complete component setup and physically verify an APK compile on device.'
-        : 'Uses app-private storage for SDK/compiler JARs and requires bundled native libaapt2.so (jniLibs) for Android 10+ W^X compliance.',
+        ? 'Native libaapt2.so detected. Compile & verify a real APK on a physical phone before marking tested.'
+        : 'Compiler engine implemented without Termux/PC; requires bundled ARM64 libaapt2.so (jniLibs), android.jar, debug.p12 keystore, and physical phone verification.',
     },
     {
       id: 'saf-sdcard',

@@ -346,6 +346,9 @@ public class MobileBuilderPlugin extends Plugin {
             while ((n = in.read(buf)) > 0) {
                 out.write(buf, 0, n);
             }
+            if (safeName.toLowerCase(Locale.US).endsWith(".jar")) {
+                target.setReadOnly();
+            }
             String sha = computeSha256(target);
             appendBuildLog(ctx, "Imported component '" + safeName + "' into slot '" + slot + "' (" + target.length() + " bytes, SHA-256: " + sha + ").");
 
@@ -454,6 +457,119 @@ public class MobileBuilderPlugin extends Plugin {
         ret.put("summary", summary);
         ret.put("logPath", logFile.getAbsolutePath());
         call.resolve(ret);
+    }
+
+    @PluginMethod
+    public void downloadToolchainComponent(PluginCall call) {
+        String artifactId = call.getString("artifactId", "").trim().toLowerCase(Locale.US);
+        if (!ToolchainDownloader.CATALOG.containsKey(artifactId)) {
+            call.reject("Unknown toolchain artifactId: " + artifactId);
+            return;
+        }
+        Context ctx = getContext();
+        new Thread(() -> {
+            ToolchainDownloader.DownloadResult res = ToolchainDownloader.downloadArtifact(
+                    ctx,
+                    artifactId,
+                    (id, pct, msg) -> {
+                        appendBuildLog(ctx, msg);
+                        JSObject ev = new JSObject();
+                        ev.put("stage", "download-" + id);
+                        ev.put("percent", pct);
+                        ev.put("message", msg);
+                        notifyListeners("buildProgress", ev);
+                    }
+            );
+            JSObject out = new JSObject();
+            out.put("ok", res.ok);
+            out.put("artifactId", artifactId);
+            out.put("filePath", res.filePath);
+            out.put("sizeBytes", res.sizeBytes);
+            out.put("sha256", res.sha256);
+            if (res.error != null) out.put("error", res.error);
+            if (res.ok) call.resolve(out);
+            else call.reject(res.error != null ? res.error : "Download failed.");
+        }, "NiceToolchainDownload-" + artifactId).start();
+    }
+
+    @PluginMethod
+    public void resolveMavenDependency(PluginCall call) {
+        String coordinate = call.getString("coordinate", "").trim();
+        if (coordinate.isEmpty()) {
+            call.reject("Provide a Maven coordinate (group:artifact:version).");
+            return;
+        }
+        Context ctx = getContext();
+        new Thread(() -> {
+            ToolchainDownloader.DownloadResult res = ToolchainDownloader.downloadMavenCoordinate(
+                    ctx,
+                    coordinate,
+                    (id, pct, msg) -> {
+                        appendBuildLog(ctx, msg);
+                        JSObject ev = new JSObject();
+                        ev.put("stage", "dep");
+                        ev.put("percent", pct);
+                        ev.put("message", msg);
+                        notifyListeners("buildProgress", ev);
+                    }
+            );
+            if (res.ok) {
+                JSObject out = new JSObject();
+                out.put("ok", true);
+                out.put("coordinate", coordinate);
+                out.put("filePath", res.filePath);
+                out.put("sizeBytes", res.sizeBytes);
+                out.put("sha256", res.sha256);
+                call.resolve(out);
+            } else {
+                call.reject(res.error != null ? res.error : "Dependency download failed.");
+            }
+        }, "NiceMavenResolve").start();
+    }
+
+    @PluginMethod
+    public void compileApkOnDevice(PluginCall call) {
+        String slug = call.getString("slug", "").trim().toLowerCase(Locale.US);
+        boolean minify = call.getBoolean("minify", false);
+        if (!SAFE_SLUG.matcher(slug).matches()) {
+            call.reject("Invalid project slug.");
+            return;
+        }
+        Context ctx = getContext();
+        new Thread(() -> {
+            File logFile = latestLogFile(ctx);
+            if (logFile.exists()) logFile.delete();
+            appendBuildLog(ctx, "=== Real On-Device APK Compilation Started: " + slug + " ===");
+
+            OnDeviceApkCompiler.BuildOutcome outcome = OnDeviceApkCompiler.buildApk(
+                    ctx,
+                    slug,
+                    minify,
+                    (stage, pct, line) -> {
+                        appendBuildLog(ctx, line);
+                        JSObject ev = new JSObject();
+                        ev.put("stage", stage);
+                        ev.put("percent", pct);
+                        ev.put("message", line);
+                        notifyListeners("buildProgress", ev);
+                    }
+            );
+
+            JSObject out = new JSObject();
+            out.put("success", outcome.success && outcome.verified);
+            out.put("verified", outcome.verified);
+            out.put("stage", outcome.stage);
+            out.put("apkPath", outcome.apkPath);
+            out.put("sizeBytes", outcome.sizeBytes);
+            out.put("sha256", outcome.sha256);
+            out.put("packageName", outcome.packageName);
+            out.put("versionName", outcome.versionName);
+            if (outcome.error != null) {
+                appendBuildLog(ctx, "BUILD FAILED at stage '" + outcome.stage + "': " + outcome.error);
+                out.put("error", outcome.error);
+            }
+            call.resolve(out);
+        }, "NiceOnDeviceBuild-" + slug).start();
     }
 
     @PluginMethod
