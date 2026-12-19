@@ -78,6 +78,32 @@ jobs:
             npx cap add android
           fi
           npx cap sync android
+          python3 - <<'PY'
+          from pathlib import Path
+          import re
+          manifest = Path("android/app/src/main/AndroidManifest.xml")
+          xml = manifest.read_text(encoding="utf-8")
+          match = re.search(r'(<activity\\b[^>]*android:name="[^"]*MainActivity"[^>]*>)', xml)
+          if not match:
+              raise SystemExit("Could not locate Capacitor MainActivity in AndroidManifest.xml")
+          opening = match.group(1)
+          if 'android:launchMode=' not in opening:
+              opening = opening[:-1] + ' android:launchMode="singleTask">'
+          if 'android:exported=' not in opening:
+              opening = opening[:-1] + ' android:exported="true">'
+          xml = xml[:match.start()] + opening + xml[match.end():]
+          if 'android:scheme="com.niceappfactory.studio"' not in xml:
+              intent_filter = """
+                  <intent-filter>
+                      <action android:name="android.intent.action.VIEW" />
+                      <category android:name="android.intent.category.DEFAULT" />
+                      <category android:name="android.intent.category.BROWSABLE" />
+                      <data android:scheme="com.niceappfactory.studio" android:host="oauth" android:path="/callback" />
+                  </intent-filter>"""
+              insert_at = match.start() + len(opening)
+              xml = xml[:insert_at] + intent_filter + xml[insert_at:]
+          manifest.write_text(xml, encoding="utf-8")
+          PY
           SDK_DIR="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
           if [ -z "$SDK_DIR" ]; then
             echo "ERROR: ANDROID_HOME / ANDROID_SDK_ROOT not found"
