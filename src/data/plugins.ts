@@ -1,0 +1,163 @@
+import { PluginDefinition } from '../types/factory';
+
+export const PLUGIN_CATALOG: PluginDefinition[] = [
+  {
+    id: 'media3',
+    name: 'Media3 ExoPlayer & Audio Session',
+    category: 'Media',
+    description: 'Offline audio playback, background service, lock-screen media controls, and equalizer hooks.',
+    gradleDeps: [
+      'implementation("androidx.media3:media3-exoplayer:1.4.1")',
+      'implementation("androidx.media3:media3-session:1.4.1")',
+      'implementation("androidx.media3:media3-ui:1.4.1")',
+    ],
+    permissions: [
+      'android.permission.FOREGROUND_SERVICE',
+      'android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK',
+      'android.permission.READ_MEDIA_AUDIO',
+      'android.permission.WAKE_LOCK',
+    ],
+    license: 'Apache-2.0',
+    riskLevel: 'low',
+  },
+  {
+    id: 'room',
+    name: 'Room SQLite Persistence',
+    category: 'Database',
+    description: 'Type-safe SQLite ORM with compile-time query verification, Flow observation, and migrations.',
+    gradleDeps: [
+      'implementation("androidx.room:room-runtime:2.6.1")',
+      'implementation("androidx.room:room-ktx:2.6.1")',
+      'ksp("androidx.room:room-compiler:2.6.1")',
+    ],
+    permissions: [],
+    license: 'Apache-2.0',
+    riskLevel: 'low',
+  },
+  {
+    id: 'notifications',
+    name: 'Notification Controls',
+    category: 'System',
+    description: 'Media style notifications, sleep timer alerts, and background task progress updates.',
+    gradleDeps: ['implementation("androidx.core:core-ktx:1.13.1")'],
+    permissions: ['android.permission.POST_NOTIFICATIONS'],
+    license: 'Apache-2.0',
+    riskLevel: 'low',
+  },
+  {
+    id: 'camerax',
+    name: 'CameraX Capture & Preview',
+    category: 'Hardware',
+    description: 'Lifecycle-aware native camera preview, image capture, and QR/barcode analyzer hooks.',
+    gradleDeps: [
+      'implementation("androidx.camera:camera-core:1.3.4")',
+      'implementation("androidx.camera:camera-camera2:1.3.4")',
+      'implementation("androidx.camera:camera-lifecycle:1.3.4")',
+      'implementation("androidx.camera:camera-view:1.3.4")',
+    ],
+    permissions: ['android.permission.CAMERA'],
+    license: 'Apache-2.0',
+    riskLevel: 'medium',
+  },
+  {
+    id: 'gps',
+    name: 'GPS & Fused Location',
+    category: 'Location',
+    description: 'Native foreground location tracking with battery-aware accuracy modes.',
+    gradleDeps: ['implementation("com.google.android.gms:play-services-location:21.3.0")'],
+    permissions: [
+      'android.permission.ACCESS_COARSE_LOCATION',
+      'android.permission.ACCESS_FINE_LOCATION',
+    ],
+    license: 'Android SDK License',
+    riskLevel: 'high',
+  },
+  {
+    id: 'bluetooth',
+    name: 'Bluetooth Audio & BLE',
+    category: 'Connectivity',
+    description: 'Detect Bluetooth headphones, pause on disconnect, and scan nearby BLE accessories.',
+    gradleDeps: ['implementation("androidx.core:core-ktx:1.13.1")'],
+    permissions: ['android.permission.BLUETOOTH_CONNECT', 'android.permission.BLUETOOTH_SCAN'],
+    license: 'Apache-2.0',
+    riskLevel: 'medium',
+  },
+  {
+    id: 'biometrics',
+    name: 'Biometric App Lock',
+    category: 'Security',
+    description: 'Fingerprint and device credential prompt backed by Android Keystore.',
+    gradleDeps: ['implementation("androidx.biometric:biometric:1.1.0")'],
+    permissions: ['android.permission.USE_BIOMETRIC'],
+    license: 'Apache-2.0',
+    riskLevel: 'low',
+  },
+  {
+    id: 'sensors',
+    name: 'Hardware Sensors',
+    category: 'Hardware',
+    description: 'Accelerometer and proximity sensors for shake-to-shuffle and pocket mode.',
+    gradleDeps: ['implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.8.6")'],
+    permissions: [],
+    license: 'Apache-2.0',
+    riskLevel: 'low',
+  },
+];
+
+export const PERMISSION_EXPLANATIONS: Record<string, { label: string; risk: 'low' | 'medium' | 'high'; note: string }> = {
+  'android.permission.READ_MEDIA_AUDIO': {
+    label: 'Read Audio Files',
+    risk: 'medium',
+    note: 'Required on Android 13+ to index local MP3/FLAC/WAV music files offline.',
+  },
+  'android.permission.FOREGROUND_SERVICE': {
+    label: 'Foreground Service',
+    risk: 'low',
+    note: 'Allows continuous playback or local tasks while the app is minimized.',
+  },
+  'android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK': {
+    label: 'Media Playback Service',
+    risk: 'low',
+    note: 'Mandatory Android 14+ declaration for background audio services.',
+  },
+  'android.permission.WAKE_LOCK': {
+    label: 'Wake Lock',
+    risk: 'low',
+    note: 'Prevents CPU sleep while decoding audio streams.',
+  },
+  'android.permission.POST_NOTIFICATIONS': {
+    label: 'Post Notifications',
+    risk: 'low',
+    note: 'Runtime permission on Android 13+ for playback controls and timer alerts.',
+  },
+  'android.permission.CAMERA': {
+    label: 'Camera Access',
+    risk: 'medium',
+    note: 'Sensitive runtime permission. Request only when user opens camera capture.',
+  },
+  'android.permission.ACCESS_FINE_LOCATION': {
+    label: 'Precise GPS Location',
+    risk: 'high',
+    note: 'High-sensitivity permission. Requires clear user disclosure and Play justification.',
+  },
+  'android.permission.ACCESS_COARSE_LOCATION': {
+    label: 'Approximate Location',
+    risk: 'medium',
+    note: 'Used for city/region level positioning with lower battery cost.',
+  },
+  'android.permission.BLUETOOTH_CONNECT': {
+    label: 'Bluetooth Connect',
+    risk: 'medium',
+    note: 'Runtime permission on Android 12+ to detect paired audio devices.',
+  },
+  'android.permission.BLUETOOTH_SCAN': {
+    label: 'Bluetooth Scan',
+    risk: 'medium',
+    note: 'Add neverForLocation flag if BLE scanning is not used for positioning.',
+  },
+  'android.permission.USE_BIOMETRIC': {
+    label: 'Biometric Authentication',
+    risk: 'low',
+    note: 'Uses system BiometricPrompt without storing fingerprint data.',
+  },
+};

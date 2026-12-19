@@ -1,0 +1,145 @@
+export type ModuleId =
+  | 'architect'
+  | 'designer'
+  | 'code'
+  | 'database'
+  | 'logic'
+  | 'build'
+  | 'repair'
+  | 'security'
+  | 'projects';
+
+export type CodeLanguage = 'kotlin' | 'java';
+
+export type ComponentType =
+  | 'toolbar'
+  | 'text'
+  | 'button'
+  | 'input'
+  | 'card'
+  | 'image'
+  | 'list'
+  | 'tabs';
+
+export type PluginId =
+  | 'media3'
+  | 'camerax'
+  | 'gps'
+  | 'bluetooth'
+  | 'room'
+  | 'notifications'
+  | 'biometrics'
+  | 'sensors';
+
+export interface UiComponent {
+  id: string;
+  type: ComponentType;
+  viewId: string;
+  label: string;
+  hint?: string;
+  widthMode: 'match_parent' | 'wrap_content';
+  marginTopDp?: number;
+  textSizeSp?: number;
+}
+
+export interface ScreenSpec {
+  id: string;
+  name: string;
+  layoutName: string;
+  description: string;
+  components: UiComponent[];
+}
+
+export interface DbColumn {
+  id: string;
+  name: string;
+  type: 'Int' | 'Long' | 'String' | 'Boolean' | 'Double';
+  isPrimary: boolean;
+  nullable: boolean;
+}
+
+export interface DbTable {
+  id: string;
+  name: string;
+  tableName: string;
+  columns: DbColumn[];
+}
+
+export interface WorkflowRule {
+  id: string;
+  trigger: string;
+  action: string;
+  targetScreen: string;
+  usesPlugin?: string;
+}
+
+export interface FileSnapshot {
+  id: string;
+  timestamp: string;
+  filePath: string;
+  reason: string;
+  previousContent: string;
+  newContent: string;
+}
+
+export interface BuildConfig {
+  variant: 'debug' | 'release';
+  offlineCache: boolean;
+  ramProfile: 'low-ram' | 'balanced' | 'performance';
+  minifyEnabled: boolean;
+  versionCode: number;
+  versionName: string;
+  ndkEnabled: boolean;
+  keystoreAlias: string;
+}
+
+export interface AndroidProject {
+  id: string;
+  name: string;
+  packageName: string;
+  summary: string;
+  language: CodeLanguage;
+  minSdk: number;
+  targetSdk: number;
+  primaryColor: string;
+  planApproved: boolean;
+  features: string[];
+  architectureNotes: string[];
+  plugins: PluginId[];
+  screens: ScreenSpec[];
+  tables: DbTable[];
+  workflows: WorkflowRule[];
+  buildConfig: BuildConfig;
+  fileOverrides: Record<string, string>;
+  snapshots: FileSnapshot[];
+  updatedAt: string;
+}
+
+export interface GeneratedFile {
+  path: string;
+  language: 'kotlin' | 'java' | 'xml' | 'gradle' | 'yaml' | 'markdown' | 'properties' | 'proguard';
+  content: string;
+  modified?: boolean;
+}
+
+export interface PluginDefinition {
+  id: PluginId;
+  name: string;
+  category: string;
+  description: string;
+  gradleDeps: string[];
+  permissions: string[];
+  license: string;
+  riskLevel: 'low' | 'medium' | 'high';
+}
+
+export interface RepairProposal {
+  errorCategory: string;
+  rootCause: string;
+  impactCheck: string;
+  recommendedSteps: string[];
+  targetFile: string;
+  patchedContent: string;
+  patchSummary: string;
+  verifyCommand: string;
+}

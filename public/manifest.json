@@ -1,0 +1,20 @@
+{
+  "id": "/",
+  "name": "Nice App Factory — Native Android IDE",
+  "short_name": "NiceFactory",
+  "description": "Modular Native Android app factory with AI Architect, GUI Designer, Room Database Studio, Code Studio, AI Repair, and GitHub ZIP export.",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "any",
+  "background_color": "#0b1120",
+  "theme_color": "#0d9488",
+  "icons": [
+    {
+      "src": "/icon.svg",
+      "sizes": "192x192 512x512",
+      "type": "image/svg+xml",
+      "purpose": "any"
+    }
+  ]
+}

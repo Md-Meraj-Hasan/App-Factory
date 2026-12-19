@@ -1,0 +1,6 @@
+{
+  "name": "Nice App Factory - Native Android IDE & APK Builder",
+  "description": "Modular Native Android development workspace with AI Architect, live XML GUI Designer, Room Database Studio, Kotlin/Java code generator, AI automatic error repair, and GitHub-ready APK project ZIP export.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
