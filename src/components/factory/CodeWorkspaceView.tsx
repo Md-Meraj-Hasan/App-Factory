@@ -7,7 +7,8 @@ type WorkspaceFile = { path: string; content: string };
 type Mode = 'offline' | 'online_pro';
 type MobileBuilderSafPlugin = {
   pickSafFolder(): Promise<{ uri: string }>;
-  readWorkspaceFilesFromSaf(options: { treeUri: string }): Promise<{ ok: boolean; files: WorkspaceFile[]; count: number; totalBytes: number }>;\n  saveWorkspaceFilesToSaf(options: { treeUri: string; projectName: string; files: WorkspaceFile[] }): Promise<{ ok: boolean; written: number; projectName: string }>;
+  readWorkspaceFilesFromSaf(options: { treeUri: string }): Promise<{ ok: boolean; files: WorkspaceFile[]; count: number; totalBytes: number }>;
+  saveWorkspaceFilesToSaf(options: { treeUri: string; projectName: string; files: WorkspaceFile[] }): Promise<{ ok: boolean; written: number; projectName: string }>;
 };
 const MobileBuilderSaf = registerPlugin<MobileBuilderSafPlugin>('MobileBuilder');
 
