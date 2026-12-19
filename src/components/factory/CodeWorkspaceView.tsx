@@ -3,7 +3,7 @@ import { Download, FilePlus2, FolderOpen, Sparkles, WandSparkles, X } from 'luci
 import { postAiJson } from '../../services/aiClient';
 
 type WorkspaceFile = { path: string; content: string };
-type Mode = 'offline' | 'online';
+type Mode = 'offline' | 'online_pro';
 
 const OFFLINE_STARTERS: Array<{ id: string; title: string; description: string; path: string; code: string }> = [
   {
