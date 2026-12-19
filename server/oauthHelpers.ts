@@ -4,10 +4,13 @@ const STATE_TTL_MS = 10 * 60 * 1000; // 10 minutes
 const MAX_PENDING_STATES = 1000;
 const SESSION_TTL_MS = 7 * 24 * 60 * 60 * 1000; // 7 days
 const MAX_SESSIONS = 5000;
+const NATIVE_TICKET_TTL_MS = 2 * 60 * 1000;
+const nativeTickets = new Map<string, { session: Omit<GithubSessionEntry, 'expiresAt'>; expiresAt: number }>();
 
 interface PendingStateEntry {
   nonceHash: string;
   expiresAt: number;
+  native: boolean;
 }
 
 export interface GithubSessionEntry {
@@ -59,7 +62,7 @@ function sha256Hex(value: string): string {
   return crypto.createHash('sha256').update(value, 'utf8').digest('hex');
 }
 
-export function createOAuthState(): { state: string; nonce: string } {
+export function createOAuthState(native = false): { state: string; nonce: string } {
   const now = Date.now();
   for (const [key, entry] of pendingStates.entries()) {
     if (entry.expiresAt <= now) pendingStates.delete(key);
@@ -74,19 +77,23 @@ export function createOAuthState(): { state: string; nonce: string } {
   pendingStates.set(state, {
     nonceHash: sha256Hex(nonce),
     expiresAt: now + STATE_TTL_MS,
+    native,
   });
   return { state, nonce };
 }
 
 export function consumeOAuthState(
   incomingState: string | undefined,
-  cookieNonce: string | undefined
+  cookieNonce: string | undefined,
+  allowNativeWithoutCookie = false
 ): boolean {
-  if (!incomingState || !cookieNonce) return false;
+  if (!incomingState) return false;
   const entry = pendingStates.get(incomingState);
   if (!entry) return false;
   pendingStates.delete(incomingState); // Single-use
   if (entry.expiresAt <= Date.now()) return false;
+  if (entry.native && allowNativeWithoutCookie && !cookieNonce) return true;
+  if (!cookieNonce) return false;
 
   const expectedBuf = Buffer.from(entry.nonceHash, 'utf8');
   const actualBuf = Buffer.from(sha256Hex(cookieNonce), 'utf8');
@@ -94,6 +101,39 @@ export function consumeOAuthState(
     expectedBuf.length === actualBuf.length &&
     crypto.timingSafeEqual(expectedBuf, actualBuf)
   );
+}
+
+
+export function isNativeOAuthState(state: string | undefined): boolean {
+  if (!state) return false;
+  const entry = pendingStates.get(state);
+  return Boolean(entry && entry.native && entry.expiresAt > Date.now());
+}
+
+export function createNativeOAuthTicket(data: {
+  accessToken: string;
+  login: string;
+  avatarUrl: string;
+}): string {
+  const now = Date.now();
+  for (const [key, entry] of nativeTickets.entries()) {
+    if (entry.expiresAt <= now) nativeTickets.delete(key);
+  }
+  const ticket = crypto.randomBytes(32).toString('hex');
+  nativeTickets.set(ticket, {
+    session: { ...data, selectedRepo: null },
+    expiresAt: now + NATIVE_TICKET_TTL_MS,
+  });
+  return ticket;
+}
+
+export function consumeNativeOAuthTicket(ticket: string | undefined): Omit<GithubSessionEntry, 'expiresAt'> | null {
+  if (!ticket) return null;
+  const entry = nativeTickets.get(ticket);
+  if (!entry) return null;
+  nativeTickets.delete(ticket);
+  if (entry.expiresAt <= Date.now()) return null;
+  return entry.session;
 }
 
 export function saveGithubSession(
