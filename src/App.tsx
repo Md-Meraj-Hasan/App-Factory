@@ -360,23 +360,25 @@ export default function App() {
               type="button"
               onClick={() => setTheme(theme === 'dark' ? 'light' : 'dark')}
               aria-label="Toggle theme"
-              className="p-2 rounded-lg text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer"
+              className="min-h-[40px] min-w-[40px] inline-flex items-center justify-center rounded-lg text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer"
             >
               {theme === 'dark' ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
             </button>
-            <button
-              type="button"
-              onClick={() => handleExportAndroidZip(activeProject)}
-              className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-medium text-white bg-slate-900 dark:bg-teal-600 hover:bg-slate-800 dark:hover:bg-teal-500 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-            >
-              <Download className="w-3.5 h-3.5" />
-              Export ZIP
-            </button>
+            {activeModule !== 'agent' && activeProject && (
+              <button
+                type="button"
+                onClick={() => handleExportAndroidZip(activeProject)}
+                className="min-h-[40px] inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-medium text-white bg-slate-900 dark:bg-teal-600 hover:bg-slate-800 dark:hover:bg-teal-500 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                <Download className="w-3.5 h-3.5" />
+                Export ZIP
+              </button>
+            )}
           </div>
         </header>
 
         {/* Active Module Viewport */}
-        <main className="flex-1 p-4 sm:p-6 lg:p-8 max-w-[1400px] w-full mx-auto">
+        <main className="flex-1 p-3.5 sm:p-6 lg:p-8 max-w-[1400px] w-full mx-auto">
           {activeModule === 'agent' && (
             <AgentView
               activeProject={activeProject}
@@ -384,7 +386,6 @@ export default function App() {
               onUpdateProjectFromAgent={handleUpdateProject}
               onNavigate={setActiveModule}
               onExportAndroidZip={handleExportAndroidZip}
-              onDownloadRepoZip={handleDownloadRepoZip}
               onNotify={notify}
             />
           )}

@@ -4,7 +4,6 @@ import {
   Check,
   Code2,
   Download,
-  FolderArchive,
   LayoutGrid,
   Loader2,
   Send,
@@ -13,6 +12,8 @@ import {
 import { AndroidProject, CodeLanguage, ModuleId, PluginId } from '../../types/factory';
 import { PLUGIN_CATALOG } from '../../data/plugins';
 import { analyzeProjectSecurity, generateProjectFiles } from '../../services/androidGenerator';
+import { postAiJson } from '../../services/aiClient';
+import { AgentApiPayload, buildLocalAgentResponse } from '../../services/localAgentEngine';
 
 interface AgentViewProps {
   activeProject: AndroidProject | null;
@@ -20,13 +21,13 @@ interface AgentViewProps {
   onUpdateProjectFromAgent: (project: AndroidProject) => void;
   onNavigate: (module: ModuleId) => void;
   onExportAndroidZip: (project: AndroidProject) => void;
-  onDownloadRepoZip: () => void;
   onNotify: (msg: string) => void;
 }
 
 interface AgentLogItem {
   id: string;
   mode: 'create' | 'modify';
+  source: 'cloud' | 'local';
   command: string;
   actionTaken: string;
   steps: string[];
@@ -38,12 +39,6 @@ interface AgentLogItem {
   securityNote: string;
   timestamp: string;
 }
-
-const EXAMPLE_COMMANDS = [
-  'Ek offline Attendance Register app banao jisme Student list, Present/Absent toggle, date picker aur monthly summary ho.',
-  'Ek Simple Offline Expense Tracker app banao jisme income/expense entry, category filter aur Room SQLite storage ho.',
-  'Build a standalone native Android QR & Document Notes app using CameraX and local SQLite database.',
-];
 
 function bumpPatch(versionName: string): string {
   const parts = versionName.split('.').map((n) => parseInt(n, 10));
@@ -59,7 +54,6 @@ export const AgentView: React.FC<AgentViewProps> = ({
   onUpdateProjectFromAgent,
   onNavigate,
   onExportAndroidZip,
-  onDownloadRepoZip,
   onNotify,
 }) => {
   const [command, setCommand] = useState('');
@@ -86,19 +80,29 @@ export const AgentView: React.FC<AgentViewProps> = ({
     setErrorMsg(null);
 
     try {
-      const res = await fetch('/api/ai/agent', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          command: text,
-          mode: effectiveMode,
-          language,
-          activeProject: effectiveMode === 'modify' ? activeProject : null,
-        }),
+      const result = await postAiJson<AgentApiPayload>('/api/ai/agent', {
+        command: text,
+        mode: effectiveMode,
+        language,
+        activeProject: effectiveMode === 'modify' ? activeProject : null,
       });
-      const data = await res.json();
-      if (!res.ok) {
-        throw new Error(data?.error || 'AI Agent failed to process command.');
+
+      let data: AgentApiPayload;
+      let runSource: 'cloud' | 'local' = 'cloud';
+
+      if (result.ok) {
+        data = result.data;
+        runSource = data.source === 'local' ? 'local' : 'cloud';
+      } else if (result.fallbackToLocal) {
+        data = buildLocalAgentResponse(
+          text,
+          effectiveMode,
+          language,
+          effectiveMode === 'modify' ? activeProject : null
+        );
+        runSource = 'local';
+      } else {
+        throw new Error(result.error);
       }
 
       const spec = data.spec;
@@ -191,7 +195,9 @@ export const AgentView: React.FC<AgentViewProps> = ({
           summary: spec.summary || activeProject.summary,
           primaryColor: spec.primaryColor || activeProject.primaryColor,
           secondaryColor: spec.secondaryColor || activeProject.secondaryColor,
-          navigationType: ['bottom_nav', 'tabs', 'single', 'drawer'].includes(spec.navigationType)
+          navigationType: ['bottom_nav', 'tabs', 'single', 'drawer'].includes(
+            spec.navigationType || ''
+          )
             ? spec.navigationType
             : activeProject.navigationType || 'single',
           toolsIncluded: Array.isArray(spec.toolsIncluded)
@@ -220,7 +226,7 @@ export const AgentView: React.FC<AgentViewProps> = ({
               versionName: activeProject.buildConfig.versionName,
               timestamp: new Date().toISOString(),
               prompt: text,
-              summary: data.actionTaken || 'Updated via AI Agent command.',
+              summary: data.actionTaken || 'Updated app.',
               changedAreas: ['Screens', 'Code', 'Manifest'],
               snapshotSpec: {
                 name: activeProject.name,
@@ -240,7 +246,7 @@ export const AgentView: React.FC<AgentViewProps> = ({
         };
 
         onUpdateProjectFromAgent(resultProject);
-        onNotify(`Updated ${resultProject.name} to v${nextVersionName}.`);
+        onNotify(`Updated ${resultProject.name} to v${nextVersionName}`);
       } else {
         const slug =
           (spec.name || 'custom-app')
@@ -252,13 +258,15 @@ export const AgentView: React.FC<AgentViewProps> = ({
           id: `proj-${Date.now()}`,
           name: spec.name || 'Custom Android App',
           packageName: spec.packageName || `com.nicefactory.${slug}`,
-          summary: spec.summary || `Standalone native Android app generated from command: ${text}`,
+          summary: spec.summary || text.slice(0, 140),
           language,
           minSdk: Number(spec.minSdk) || 24,
           targetSdk: Number(spec.targetSdk) || 35,
           primaryColor: spec.primaryColor || '#0D9488',
           secondaryColor: spec.secondaryColor || '#334155',
-          navigationType: ['bottom_nav', 'tabs', 'single', 'drawer'].includes(spec.navigationType)
+          navigationType: ['bottom_nav', 'tabs', 'single', 'drawer'].includes(
+            spec.navigationType || ''
+          )
             ? spec.navigationType
             : 'single',
           toolsIncluded: Array.isArray(spec.toolsIncluded) ? spec.toolsIncluded : [],
@@ -289,7 +297,7 @@ export const AgentView: React.FC<AgentViewProps> = ({
               versionName: '1.0.0',
               timestamp: new Date().toISOString(),
               prompt: text,
-              summary: data.actionTaken || 'Created brand-new native Android project from command.',
+              summary: data.actionTaken || 'Created new native Android project.',
               changedAreas: ['Screens', 'Code', 'Gradle', 'Manifest'],
               snapshotSpec: {
                 name: spec.name || 'Custom Android App',
@@ -308,7 +316,11 @@ export const AgentView: React.FC<AgentViewProps> = ({
         };
 
         onCreateProjectFromAgent(resultProject);
-        onNotify(`Built brand-new standalone project: ${resultProject.name}`);
+        onNotify(
+          runSource === 'local'
+            ? `Built ${resultProject.name} offline on-device`
+            : `Built ${resultProject.name}`
+        );
       }
 
       const generatedFiles = generateProjectFiles(resultProject);
@@ -317,8 +329,9 @@ export const AgentView: React.FC<AgentViewProps> = ({
       const logItem: AgentLogItem = {
         id: `log-${Date.now()}`,
         mode: effectiveMode,
+        source: runSource,
         command: text,
-        actionTaken: data.actionTaken || 'Generated complete native Android project.',
+        actionTaken: data.actionTaken || 'Generated Android project.',
         steps: Array.isArray(data.agentSteps) ? data.agentSteps : [],
         appName: resultProject.name,
         packageName: resultProject.packageName,
@@ -332,77 +345,56 @@ export const AgentView: React.FC<AgentViewProps> = ({
       setLogs((prev) => [logItem, ...prev]);
       setCommand('');
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Agent command failed.');
+      setErrorMsg(err instanceof Error ? err.message : 'Could not generate app.');
     } finally {
       setIsRunning(false);
     }
   };
 
   return (
-    <div className="space-y-8">
-      {/* Header */}
-      <section className="flex flex-col lg:flex-row lg:items-end justify-between gap-4 pb-6 border-b border-slate-200 dark:border-slate-800">
-        <div className="max-w-2xl">
-          <p className="text-xs font-medium text-teal-600 dark:text-teal-400 mb-1.5">
-            Command-Driven Native Android Agent
-          </p>
-          <h1 className="text-2xl sm:text-3xl font-semibold tracking-tight text-slate-900 dark:text-slate-50 text-balance">
-            Command दो, बिल्कुल नया Android App बनाओ
-          </h1>
-          <p className="mt-2 text-sm leading-relaxed text-slate-600 dark:text-slate-400">
-            कोई पुराना ऐप merge नहीं होगा। आप जो command लिखेंगे, AI Agent बिल्कुल शुरुआत से उसी के लिए नया Kotlin/Java + XML + Room SQLite + GitHub Actions APK प्रोजेक्ट बनाएगा।
-          </p>
-        </div>
-
-        <button
-          type="button"
-          onClick={onDownloadRepoZip}
-          className="inline-flex items-center gap-2 px-4 py-2 text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-800 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-        >
-          <FolderArchive className="w-4 h-4" />
-          Download Factory Repo ZIP
-        </button>
-      </section>
-
-      {/* Main Agent Command Composer */}
-      <section className="p-5 sm:p-6 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 space-y-4">
+    <div className="flex flex-col gap-6 max-w-4xl mx-auto">
+      {/* Main Command Workspace */}
+      <form
+        onSubmit={handleRunAgent}
+        className="flex flex-col gap-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-4 sm:p-6"
+      >
         <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="flex items-center gap-1 p-1 rounded-lg bg-slate-100 dark:bg-slate-800">
+          <div className="flex items-center gap-1 p-1 rounded-xl bg-slate-100 dark:bg-slate-800">
             <button
               type="button"
               onClick={() => setMode('create')}
-              className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+              className={`min-h-[38px] px-3.5 text-xs sm:text-sm font-medium rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                 mode === 'create'
-                  ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 shadow-sm'
+                  ? 'bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 shadow-sm'
                   : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
               }`}
             >
-              Build Brand-New App
+              New App
             </button>
             <button
               type="button"
               disabled={!activeProject}
               onClick={() => setMode('modify')}
-              className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${
+              className={`min-h-[38px] px-3.5 text-xs sm:text-sm font-medium rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${
                 mode === 'modify'
-                  ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 shadow-sm'
+                  ? 'bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 shadow-sm'
                   : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
               }`}
             >
-              {activeProject ? `Modify: ${activeProject.name}` : 'Modify Active App'}
+              {activeProject ? `Update ${activeProject.name}` : 'Update App'}
             </button>
           </div>
 
-          <div className="flex items-center gap-1 p-1 rounded-lg bg-slate-100 dark:bg-slate-800">
+          <div className="flex items-center gap-1 p-1 rounded-xl bg-slate-100 dark:bg-slate-800">
             {(['kotlin', 'java'] as const).map((lang) => (
               <button
                 key={lang}
                 type="button"
                 onClick={() => setLanguage(lang)}
-                className={`px-3 py-1 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                className={`min-h-[38px] px-3.5 text-xs sm:text-sm font-medium rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                   language === lang
-                    ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 shadow-sm'
-                    : 'text-slate-600 dark:text-slate-400'
+                    ? 'bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 shadow-sm'
+                    : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
                 }`}
               >
                 {lang === 'kotlin' ? 'Kotlin' : 'Java'}
@@ -411,171 +403,136 @@ export const AgentView: React.FC<AgentViewProps> = ({
           </div>
         </div>
 
-        <form onSubmit={handleRunAgent} className="space-y-3">
-          <textarea
-            value={command}
-            onChange={(e) => setCommand(e.target.value)}
-            rows={4}
-            placeholder={
-              mode === 'modify' && activeProject
-                ? `Command लिखें: "${activeProject.name}" में क्या नया जोड़ना या बदलना है?`
-                : 'अपना command लिखें — जैसे: "Ek offline Attendance Register app banao jisme Student list, Present/Absent button aur SQLite report ho."'
-            }
-            className="w-full px-4 py-3 text-sm rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-teal-500/40 focus:border-teal-500 resize-y"
-          />
-
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <div className="flex flex-wrap items-center gap-3 text-xs">
-              {EXAMPLE_COMMANDS.map((ex, i) => (
-                <button
-                  key={i}
-                  type="button"
-                  onClick={() => {
-                    setMode('create');
-                    setCommand(ex);
-                  }}
-                  className="text-slate-500 dark:text-slate-400 hover:text-teal-600 dark:hover:text-teal-400 underline underline-offset-4 cursor-pointer"
-                >
-                  Idea {i + 1}
-                </button>
-              ))}
-            </div>
-
-            <button
-              type="submit"
-              disabled={isRunning || !command.trim()}
-              className="inline-flex items-center gap-2 px-5 py-2.5 text-sm font-medium text-white bg-teal-600 hover:bg-teal-500 rounded-lg transition-colors disabled:opacity-50 whitespace-nowrap shrink-0 cursor-pointer"
-            >
-              {isRunning ? <Loader2 className="w-4 h-4 animate-spin" /> : <Send className="w-4 h-4" />}
-              {isRunning
-                ? mode === 'modify'
-                  ? 'Updating app...'
-                  : 'Building new app...'
-                : mode === 'modify'
-                  ? 'Apply Command to App'
-                  : 'Generate Standalone App'}
-            </button>
-          </div>
-        </form>
+        <textarea
+          value={command}
+          onChange={(e) => setCommand(e.target.value)}
+          aria-label="App command"
+          placeholder={
+            mode === 'modify' && activeProject
+              ? `Describe changes for ${activeProject.name}...`
+              : 'Describe your Android app and list every feature you want...'
+          }
+          className="w-full min-h-[340px] sm:min-h-[380px] lg:min-h-[420px] px-4 py-4 text-[15px] leading-relaxed rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:outline-none focus:ring-2 focus:ring-teal-500/40 focus:border-teal-500 resize-y"
+        />
 
         {errorMsg && (
-          <div className="flex items-start gap-2.5 p-3 rounded-lg bg-rose-500/10 border border-rose-500/30 text-xs text-rose-700 dark:text-rose-300">
+          <div className="flex items-start gap-2.5 px-3.5 py-3 rounded-xl bg-rose-500/10 border border-rose-500/30 text-xs sm:text-sm text-rose-700 dark:text-rose-300">
             <AlertCircle className="w-4 h-4 mt-0.5 shrink-0" />
             <span>{errorMsg}</span>
           </div>
         )}
-      </section>
 
-      {/* Active Generated App Summary & Built-in Tools */}
+        <div className="flex items-center justify-end">
+          <button
+            type="submit"
+            disabled={isRunning || !command.trim()}
+            className="w-full sm:w-auto min-h-[48px] inline-flex items-center justify-center gap-2 px-6 py-3 text-sm font-semibold text-white bg-teal-600 hover:bg-teal-500 active:scale-[0.99] rounded-xl transition-all disabled:opacity-45 whitespace-nowrap shrink-0 cursor-pointer"
+          >
+            {isRunning ? <Loader2 className="w-4 h-4 animate-spin" /> : <Send className="w-4 h-4" />}
+            {isRunning
+              ? mode === 'modify'
+                ? 'Updating App...'
+                : 'Generating App...'
+              : mode === 'modify'
+                ? 'Apply Update'
+                : 'Generate App'}
+          </button>
+        </div>
+      </form>
+
+      {/* Generated App Summary (hidden until an app exists) */}
       {activeProject && (
-        <section className="p-5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 space-y-4">
-          <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-5">
-            <div className="space-y-1.5 min-w-0">
-              <div className="text-xs font-mono text-teal-600 dark:text-teal-400 tabular-nums">
-                Active Standalone App · v{activeProject.buildConfig.versionName} (build{' '}
-                {activeProject.buildConfig.versionCode})
-              </div>
-              <h2 className="text-lg font-semibold text-slate-900 dark:text-slate-50 truncate">
+        <section className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-4 sm:p-5 space-y-4">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+            <div className="space-y-1 min-w-0">
+              <h2 className="text-base font-semibold text-slate-900 dark:text-slate-50 truncate">
                 {activeProject.name}
               </h2>
-              <p className="text-xs text-slate-500 dark:text-slate-400 font-mono truncate">
-                {activeProject.packageName} · {activeProject.screens.length} screens ·{' '}
-                {activeProject.tables.length} tables · {activeFileCount} native files
+              <p className="text-xs font-mono text-slate-500 dark:text-slate-400 tabular-nums truncate">
+                v{activeProject.buildConfig.versionName} · {activeProject.screens.length} screens ·{' '}
+                {activeProject.tables.length} tables · {activeFileCount} files
               </p>
             </div>
 
-            <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
               <button
                 type="button"
                 onClick={() => onExportAndroidZip(activeProject)}
-                className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium text-white bg-teal-600 hover:bg-teal-500 rounded-lg whitespace-nowrap shrink-0 cursor-pointer"
+                className="min-h-[40px] inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-teal-600 hover:bg-teal-500 rounded-xl whitespace-nowrap shrink-0 cursor-pointer"
               >
                 <Download className="w-3.5 h-3.5" />
-                Download APK Project ZIP
+                Save Project ZIP
               </button>
               <button
                 type="button"
                 onClick={() => onNavigate('designer')}
-                className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 whitespace-nowrap shrink-0 cursor-pointer"
+                className="min-h-[40px] inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium rounded-xl border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 whitespace-nowrap shrink-0 cursor-pointer"
               >
                 <LayoutGrid className="w-3.5 h-3.5" />
-                GUI Designer
+                Designer
               </button>
               <button
                 type="button"
                 onClick={() => onNavigate('code')}
-                className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 whitespace-nowrap shrink-0 cursor-pointer"
+                className="min-h-[40px] inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium rounded-xl border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 whitespace-nowrap shrink-0 cursor-pointer"
               >
                 <Code2 className="w-3.5 h-3.5" />
-                Source Code
+                Code
               </button>
             </div>
           </div>
 
           {activeProject.toolsIncluded && activeProject.toolsIncluded.length > 0 && (
             <div className="pt-3 border-t border-slate-200 dark:border-slate-800 text-xs text-slate-600 dark:text-slate-400">
-              <span className="font-medium text-slate-900 dark:text-slate-200 mr-2">
-                Included tools:
-              </span>
               {activeProject.toolsIncluded.join(' · ')}
             </div>
           )}
         </section>
       )}
 
-      {/* Live Agent Execution History */}
-      <section className="space-y-3">
-        <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
-          Agent Execution Log
-        </h2>
-
-        {logs.length === 0 ? (
-          <div className="p-8 rounded-xl border border-dashed border-slate-300 dark:border-slate-800 text-center text-sm text-slate-500 dark:text-slate-400">
-            ऊपर कोई command लिखकर <strong>Generate Standalone App</strong> दबाएँ। Agent बिल्कुल नया, स्वतंत्र Android प्रोजेक्ट तैयार करेगा और यहाँ हर step का report दिखाएगा।
-          </div>
-        ) : (
-          <div className="space-y-3">
-            {logs.map((log) => (
-              <div
-                key={log.id}
-                className="p-5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 space-y-3"
-              >
-                <div className="flex flex-wrap items-start justify-between gap-2">
-                  <div>
-                    <div className="text-xs font-mono text-teal-600 dark:text-teal-400">
-                      {log.mode === 'create' ? 'Created Brand-New App' : 'Modified Existing App'} ·{' '}
-                      {log.packageName}
-                    </div>
-                    <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100 mt-0.5">
-                      {log.appName} — {log.actionTaken}
-                    </h3>
-                    <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-                      Command: “{log.command}”
-                    </p>
+      {/* Build Log (hidden when empty) */}
+      {logs.length > 0 && (
+        <section className="space-y-3">
+          {logs.map((log) => (
+            <div
+              key={log.id}
+              className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-4 sm:p-5 space-y-3"
+            >
+              <div className="flex flex-wrap items-start justify-between gap-2">
+                <div className="min-w-0">
+                  <div className="text-xs font-mono text-teal-600 dark:text-teal-400">
+                    {log.mode === 'create' ? 'New App' : 'Updated'} ·{' '}
+                    {log.source === 'local' ? 'On-Device' : 'AI'} · {log.packageName}
                   </div>
-                  <div className="text-xs font-mono text-slate-400 tabular-nums whitespace-nowrap">
-                    {log.screenCount} screens · {log.tableCount} tables · {log.fileCount} files
-                  </div>
+                  <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100 mt-0.5">
+                    {log.appName}
+                  </h3>
+                  <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                    {log.actionTaken}
+                  </p>
                 </div>
-
-                <ul className="space-y-1.5 text-xs text-slate-700 dark:text-slate-300">
-                  {log.steps.map((step, idx) => (
-                    <li key={idx} className="flex items-start gap-2">
-                      <Check className="w-3.5 h-3.5 text-teal-600 dark:text-teal-400 mt-0.5 shrink-0" />
-                      <span>{step}</span>
-                    </li>
-                  ))}
-                </ul>
-
-                <div className="pt-2.5 border-t border-slate-200 dark:border-slate-800 flex items-center gap-2 text-xs text-slate-500 dark:text-slate-400">
-                  <ShieldCheck className="w-3.5 h-3.5 text-teal-600 dark:text-teal-400 shrink-0" />
-                  <span>{log.securityNote}</span>
+                <div className="text-xs font-mono text-slate-400 tabular-nums whitespace-nowrap">
+                  {log.screenCount} screens · {log.fileCount} files
                 </div>
               </div>
-            ))}
-          </div>
-        )}
-      </section>
+
+              <ul className="space-y-1.5 text-xs text-slate-700 dark:text-slate-300">
+                {log.steps.map((step, idx) => (
+                  <li key={idx} className="flex items-start gap-2">
+                    <Check className="w-3.5 h-3.5 text-teal-600 dark:text-teal-400 mt-0.5 shrink-0" />
+                    <span>{step}</span>
+                  </li>
+                ))}
+              </ul>
+
+              <div className="pt-2.5 border-t border-slate-200 dark:border-slate-800 flex items-center gap-2 text-xs text-slate-500 dark:text-slate-400">
+                <ShieldCheck className="w-3.5 h-3.5 text-teal-600 dark:text-teal-400 shrink-0" />
+                <span>{log.securityNote}</span>
+              </div>
+            </div>
+          ))}
+        </section>
+      )}
     </div>
   );
 };

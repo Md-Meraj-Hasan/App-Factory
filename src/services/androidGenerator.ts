@@ -1,5 +1,5 @@
 import JSZip from 'jszip';
-import { saveAs } from 'file-saver';
+import { saveOrShareBlob } from './aiClient';
 import {
   AndroidProject,
   DbColumn,
@@ -1204,7 +1204,7 @@ export async function exportAndroidProjectZip(project: AndroidProject): Promise<
       .replace(/[^a-z0-9]+/g, '-')
       .replace(/^-|-$/g, '') || 'android-app';
   const fileName = `${slug}-v${project.buildConfig.versionName}-build${project.buildConfig.versionCode}.zip`;
-  saveAs(blob, fileName);
+  await saveOrShareBlob(blob, fileName);
   return fileName;
 }
 

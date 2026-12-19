@@ -2,6 +2,8 @@ import React, { useMemo, useState } from 'react';
 import { AlertCircle, Check, History, Loader2, RotateCcw } from 'lucide-react';
 import { AndroidProject, RepairProposal } from '../../types/factory';
 import { generateProjectFiles } from '../../services/androidGenerator';
+import { postAiJson } from '../../services/aiClient';
+import { buildLocalRepairResponse } from '../../services/localAgentEngine';
 
 interface RepairViewProps {
   project: AndroidProject;
@@ -47,17 +49,23 @@ export const RepairView: React.FC<RepairViewProps> = ({
     setApiError(null);
     setProposal(null);
     try {
-      const res = await fetch('/api/ai/repair', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          errorLog: errorLog.trim(),
-          filePath: selectedFilePath,
-          fileContent: targetFile?.content || '',
-        }),
+      const result = await postAiJson<RepairProposal>('/api/ai/repair', {
+        errorLog: errorLog.trim(),
+        filePath: selectedFilePath,
+        fileContent: targetFile?.content || '',
       });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data?.error || 'Repair analysis failed.');
+      let data: RepairProposal;
+      if (result.ok) {
+        data = result.data;
+      } else if (result.fallbackToLocal) {
+        data = buildLocalRepairResponse(
+          errorLog.trim(),
+          selectedFilePath,
+          targetFile?.content || ''
+        );
+      } else {
+        throw new Error(result.error);
+      }
       setProposal(data);
     } catch (err) {
       setApiError(err instanceof Error ? err.message : 'Failed to analyze build error.');

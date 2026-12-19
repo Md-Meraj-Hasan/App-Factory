@@ -11,6 +11,8 @@ import {
 } from 'lucide-react';
 import { AndroidProject, ComponentType, ScreenSpec, UiComponent } from '../../types/factory';
 import { generateLayoutXml } from '../../services/androidGenerator';
+import { postAiJson } from '../../services/aiClient';
+import { buildLocalDesignResponse } from '../../services/localAgentEngine';
 
 interface DesignerViewProps {
   project: AndroidProject;
@@ -162,17 +164,22 @@ export const DesignerView: React.FC<DesignerViewProps> = ({
     setIsDesigning(true);
     setAiError(null);
     try {
-      const res = await fetch('/api/ai/design', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
+      const result = await postAiJson<{ primaryColor?: string; summary?: string; components?: any[] }>(
+        '/api/ai/design',
+        {
           prompt: aiPrompt.trim(),
           screenName: activeScreen.name,
           existingComponents: activeScreen.components,
-        }),
-      });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data?.error || 'AI design update failed.');
+        }
+      );
+      let data: { primaryColor?: string; summary?: string; components?: any[] };
+      if (result.ok) {
+        data = result.data;
+      } else if (result.fallbackToLocal) {
+        data = buildLocalDesignResponse(aiPrompt.trim(), activeScreen.name, project.primaryColor);
+      } else {
+        throw new Error(result.error);
+      }
 
       const nextComponents: UiComponent[] = (data.components || []).map((c: any, idx: number) => ({
         id: `ai-${Date.now()}-${idx}`,

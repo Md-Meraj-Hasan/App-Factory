@@ -12,6 +12,8 @@ import {
 } from 'lucide-react';
 import { AndroidProject, ModuleId, PluginId } from '../../types/factory';
 import { PLUGIN_CATALOG } from '../../data/plugins';
+import { postAiJson } from '../../services/aiClient';
+import { buildLocalAgentResponse } from '../../services/localAgentEngine';
 
 interface ArchitectViewProps {
   project: AndroidProject;
@@ -56,14 +58,18 @@ export const ArchitectView: React.FC<ArchitectViewProps> = ({
     setIsGenerating(true);
     setErrorMsg(null);
     try {
-      const res = await fetch('/api/ai/architect', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ prompt: idea, language: project.language }),
+      const result = await postAiJson<{ spec: any }>('/api/ai/architect', {
+        prompt: idea,
+        language: project.language,
       });
-      const data = await res.json();
-      if (!res.ok) {
-        throw new Error(data?.error || 'Could not generate project specification.');
+      let data: { spec: any };
+      if (result.ok) {
+        data = result.data;
+      } else if (result.fallbackToLocal) {
+        const local = buildLocalAgentResponse(idea, 'create', project.language, null);
+        data = { spec: local.spec };
+      } else {
+        throw new Error(result.error);
       }
 
       const spec = data.spec;

@@ -9,6 +9,8 @@ import {
 } from 'lucide-react';
 import { AndroidProject, PluginId, RevisionEntry } from '../../types/factory';
 import { PLUGIN_CATALOG } from '../../data/plugins';
+import { postAiJson } from '../../services/aiClient';
+import { buildLocalAgentResponse } from '../../services/localAgentEngine';
 
 interface ChangesRebuildViewProps {
   project: AndroidProject;
@@ -61,17 +63,26 @@ export const ChangesRebuildView: React.FC<ChangesRebuildViewProps> = ({
     setLastSummary(null);
 
     try {
-      const res = await fetch('/api/ai/modify', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          changeRequest: request,
-          currentProject: project,
-        }),
+      const result = await postAiJson<{
+        spec: any;
+        changeSummary?: string;
+        changedAreas?: string[];
+      }>('/api/ai/modify', {
+        changeRequest: request,
+        currentProject: project,
       });
-      const data = await res.json();
-      if (!res.ok) {
-        throw new Error(data?.error || 'Could not apply changes to project.');
+      let data: { spec: any; changeSummary?: string; changedAreas?: string[] };
+      if (result.ok) {
+        data = result.data;
+      } else if (result.fallbackToLocal) {
+        const local = buildLocalAgentResponse(request, 'modify', project.language, project);
+        data = {
+          spec: local.spec,
+          changeSummary: local.actionTaken,
+          changedAreas: ['Screens', 'Code', 'Manifest'],
+        };
+      } else {
+        throw new Error(result.error);
       }
 
       const spec = data.spec;
