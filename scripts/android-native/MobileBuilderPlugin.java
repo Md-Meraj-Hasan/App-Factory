@@ -11,6 +11,8 @@ import android.os.Build;
 import android.os.Environment;
 import android.os.StatFs;
 import android.provider.Settings;
+import android.provider.DocumentsContract;
+import android.database.Cursor;
 
 import androidx.activity.result.ActivityResult;
 import androidx.core.content.FileProvider;
@@ -626,6 +628,90 @@ public class MobileBuilderPlugin extends Plugin {
         JSObject ret = new JSObject();
         ret.put("uri", treeUri.toString());
         call.resolve(ret);
+    }
+
+
+    private Uri findOrCreateSafChild(Uri treeUri, Uri parentUri, String displayName, String mimeType) throws Exception {
+        Uri childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri,
+                DocumentsContract.getDocumentId(parentUri));
+        try (Cursor cursor = getContext().getContentResolver().query(
+                childrenUri,
+                new String[]{DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+                        DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+                        DocumentsContract.Document.COLUMN_MIME_TYPE},
+                null, null, null)) {
+            if (cursor != null) {
+                while (cursor.moveToNext()) {
+                    String name = cursor.getString(1);
+                    String existingMime = cursor.getString(2);
+                    if (displayName.equals(name) && mimeType.equals(existingMime)) {
+                        return DocumentsContract.buildDocumentUriUsingTree(treeUri, cursor.getString(0));
+                    }
+                }
+            }
+        }
+        Uri created = DocumentsContract.createDocument(
+                getContext().getContentResolver(), parentUri, mimeType, displayName);
+        if (created == null) throw new Exception("Could not create " + displayName);
+        return created;
+    }
+
+    @PluginMethod
+    public void saveWorkspaceFilesToSaf(PluginCall call) {
+        String treeValue = call.getString("treeUri", "");
+        String projectName = call.getString("projectName", "Coding Project");
+        JSArray files = call.getArray("files");
+        if (treeValue == null || treeValue.trim().isEmpty() || files == null || files.length() == 0) {
+            call.reject("Choose a destination folder and provide project files.");
+            return;
+        }
+        if (projectName == null) projectName = "Coding Project";
+        projectName = projectName.replaceAll("[^A-Za-z0-9._ -]", "_").trim();
+        if (projectName.isEmpty()) projectName = "Coding Project";
+        if (projectName.length() > 64) projectName = projectName.substring(0, 64);
+        try {
+            Uri treeUri = Uri.parse(treeValue);
+            Uri root = DocumentsContract.buildDocumentUriUsingTree(
+                    treeUri, DocumentsContract.getTreeDocumentId(treeUri));
+            Uri projectDir = findOrCreateSafChild(treeUri, root, projectName,
+                    DocumentsContract.Document.MIME_TYPE_DIR);
+            int written = 0;
+            for (int i = 0; i < files.length(); i++) {
+                JSObject item = JSObject.fromJSONObject(files.getJSONObject(i));
+                String rel = item.getString("path", "");
+                String content = item.getString("content", "");
+                if (rel == null || rel.trim().isEmpty() || rel.startsWith("/")
+                        || rel.contains("..") || rel.contains("\\\\") || rel.length() > 500) {
+                    continue;
+                }
+                String[] parts = rel.split("/");
+                Uri parent = projectDir;
+                boolean valid = true;
+                for (int p = 0; p < parts.length - 1; p++) {
+                    String folder = parts[p].trim();
+                    if (folder.isEmpty() || folder.equals(".") || folder.length() > 100) { valid = false; break; }
+                    parent = findOrCreateSafChild(treeUri, parent, folder,
+                            DocumentsContract.Document.MIME_TYPE_DIR);
+                }
+                String fileName = parts[parts.length - 1].trim();
+                if (!valid || fileName.isEmpty() || fileName.equals(".") || fileName.length() > 180) continue;
+                Uri target = findOrCreateSafChild(treeUri, parent, fileName, "text/plain");
+                try (java.io.OutputStream out = getContext().getContentResolver().openOutputStream(target, "wt")) {
+                    if (out == null) throw new Exception("Could not write " + rel);
+                    out.write(content.getBytes(StandardCharsets.UTF_8));
+                    out.flush();
+                }
+                written++;
+            }
+            JSObject response = new JSObject();
+            response.put("ok", true);
+            response.put("written", written);
+            response.put("projectName", projectName);
+            response.put("treeUri", treeValue);
+            call.resolve(response);
+        } catch (Exception e) {
+            call.reject("Could not save workspace files to selected folder: " + e.getMessage());
+        }
     }
 
     @PluginMethod
