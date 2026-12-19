@@ -9,7 +9,8 @@ export type ModuleId =
   | 'build'
   | 'repair'
   | 'security'
-  | 'projects';
+  | 'projects'
+  | 'settings';
 
 export type CodeLanguage = 'kotlin' | 'java';
 

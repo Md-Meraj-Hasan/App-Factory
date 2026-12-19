@@ -8,7 +8,48 @@ export type ApiCallResult<T> =
   | { ok: false; fallbackToLocal: true; reason: string }
   | { ok: false; fallbackToLocal: false; error: string };
 
+export const SERVER_URL_STORAGE_KEY = 'nice_app_factory_server_url_v1';
+
+export function isValidBackendUrl(raw: string): boolean {
+  const trimmed = raw.trim();
+  if (!trimmed) return false;
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol === 'https:') return true;
+    if (parsed.protocol === 'http:' && (parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1')) {
+      return true;
+    }
+    return false;
+  } catch {
+    return false;
+  }
+}
+
+export function getSavedServerUrl(): string {
+  try {
+    const stored = localStorage.getItem(SERVER_URL_STORAGE_KEY) || '';
+    return isValidBackendUrl(stored) ? stored.trim().replace(/\/+$/, '') : '';
+  } catch {
+    return '';
+  }
+}
+
+export function setSavedServerUrl(raw: string): void {
+  const trimmed = raw.trim().replace(/\/+$/, '');
+  try {
+    if (!trimmed) {
+      localStorage.removeItem(SERVER_URL_STORAGE_KEY);
+    } else if (isValidBackendUrl(trimmed)) {
+      localStorage.setItem(SERVER_URL_STORAGE_KEY, trimmed);
+    }
+  } catch {
+    // Ignore storage errors
+  }
+}
+
 function getApiBaseUrl(): string {
+  const saved = getSavedServerUrl();
+  if (saved) return saved;
   const configured =
     typeof import.meta !== 'undefined' && import.meta.env?.VITE_API_BASE_URL
       ? String(import.meta.env.VITE_API_BASE_URL).trim()
@@ -39,7 +80,7 @@ export async function getApiJson<T>(endpoint: string): Promise<ApiCallResult<T>>
     };
   }
   try {
-    const res = await fetch(getApiUrl(endpoint));
+    const res = await fetch(getApiUrl(endpoint), { credentials: 'include' });
     const contentType = res.headers.get('content-type') || '';
     const rawText = await res.text();
     const trimmed = rawText.trim();
@@ -83,6 +124,7 @@ export async function postAiJson<T>(endpoint: string, body: unknown): Promise<Ap
   try {
     const res = await fetch(url, {
       method: 'POST',
+      credentials: 'include',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(body),
     });

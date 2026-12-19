@@ -8,10 +8,13 @@ import {
   Download,
   FolderArchive,
   FolderKanban,
+  Github,
   LayoutGrid,
+  Loader2,
   Menu,
   Moon,
   RefreshCw,
+  Settings,
   ShieldCheck,
   Sparkles,
   Sun,
@@ -21,6 +24,7 @@ import {
 } from 'lucide-react';
 import { AndroidProject, ModuleId } from './types/factory';
 import { exportAndroidProjectZip } from './services/androidGenerator';
+import { getApiJson } from './services/aiClient';
 import { AgentView } from './components/factory/AgentView';
 import { ArchitectView } from './components/factory/ArchitectView';
 import { ChangesRebuildView } from './components/factory/ChangesRebuildView';
@@ -31,6 +35,7 @@ import { LogicPluginsView } from './components/factory/LogicPluginsView';
 import { BuildEngineView } from './components/factory/BuildEngineView';
 import { RepairView } from './components/factory/RepairView';
 import { ProjectsManagerView, SecurityView } from './components/factory/SecurityProjectsView';
+import { SettingsView } from './components/factory/SettingsView';
 
 const STORAGE_KEY_PROJECTS = 'nice_app_factory_agent_projects_v2';
 const STORAGE_KEY_ACTIVE = 'nice_app_factory_agent_active_v2';
@@ -48,6 +53,7 @@ const NAV_ITEMS: { id: ModuleId; label: string; icon: React.ComponentType<{ clas
   { id: 'repair', label: 'AI Repair', icon: Wrench },
   { id: 'security', label: 'Security', icon: ShieldCheck },
   { id: 'projects', label: 'Projects', icon: FolderKanban },
+  { id: 'settings', label: 'Settings', icon: Settings },
 ];
 
 function loadInitialProjects(): AndroidProject[] {
@@ -88,11 +94,94 @@ export default function App() {
   });
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
+  const [githubUser, setGithubUser] = useState<string | null>(null);
+  const [connectingGithub, setConnectingGithub] = useState(false);
+  const oauthPopupRef = React.useRef<Window | null>(null);
+  const oauthPollRef = React.useRef<number | null>(null);
 
   const activeProject = useMemo(
     () => projects.find((p) => p.id === activeProjectId) || projects[0] || null,
     [projects, activeProjectId]
   );
+
+  const stopOAuthPoll = () => {
+    if (oauthPollRef.current !== null) {
+      window.clearInterval(oauthPollRef.current);
+      oauthPollRef.current = null;
+    }
+  };
+
+  const checkGithubStatus = React.useCallback(async () => {
+    const res = await getApiJson<{
+      connected: boolean;
+      user: { login: string } | null;
+    }>('/api/auth/status');
+    if (res.ok) {
+      setGithubUser(res.data.connected && res.data.user ? res.data.user.login : null);
+    }
+  }, []);
+
+  useEffect(() => {
+    void checkGithubStatus();
+  }, [checkGithubStatus]);
+
+  useEffect(() => {
+    const onMsg = (event: MessageEvent) => {
+      if (event.origin !== window.location.origin) return;
+      if (!oauthPopupRef.current || event.source !== oauthPopupRef.current) return;
+      if (event.data?.type === 'OAUTH_AUTH_SUCCESS') {
+        stopOAuthPoll();
+        oauthPopupRef.current = null;
+        setConnectingGithub(false);
+        setToast('GitHub connected.');
+        void checkGithubStatus();
+      } else if (event.data?.type === 'OAUTH_AUTH_ERROR') {
+        stopOAuthPoll();
+        oauthPopupRef.current = null;
+        setConnectingGithub(false);
+        setToast(event.data?.error || 'GitHub connection failed.');
+      }
+    };
+    window.addEventListener('message', onMsg);
+    return () => {
+      window.removeEventListener('message', onMsg);
+      stopOAuthPoll();
+    };
+  }, [checkGithubStatus]);
+
+  const handleHeaderGithubClick = async () => {
+    if (githubUser) {
+      setActiveModule('settings');
+      return;
+    }
+    setConnectingGithub(true);
+    const res = await getApiJson<{ url: string }>('/api/auth/url');
+    if (!res.ok) {
+      setConnectingGithub(false);
+      setActiveModule('settings');
+      setToast(
+        res.fallbackToLocal
+          ? 'Open Settings to configure your Cloud Build Server URL and GitHub setup.'
+          : res.error
+      );
+      return;
+    }
+    const popup = window.open(res.data.url, 'github_oauth_popup', 'width=600,height=700');
+    if (!popup) {
+      setConnectingGithub(false);
+      setToast('Popup blocked. Please allow popups to connect GitHub.');
+      return;
+    }
+    oauthPopupRef.current = popup;
+    stopOAuthPoll();
+    oauthPollRef.current = window.setInterval(() => {
+      if (!popup.closed) return;
+      stopOAuthPoll();
+      oauthPopupRef.current = null;
+      setConnectingGithub(false);
+      void checkGithubStatus();
+    }, 500);
+  };
 
   useEffect(() => {
     const root = document.documentElement;
@@ -364,7 +453,7 @@ export default function App() {
             >
               {theme === 'dark' ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
             </button>
-            {activeModule !== 'agent' && activeProject && (
+            {activeModule !== 'agent' && activeModule !== 'settings' && activeProject ? (
               <button
                 type="button"
                 onClick={() => handleExportAndroidZip(activeProject)}
@@ -372,6 +461,20 @@ export default function App() {
               >
                 <Download className="w-3.5 h-3.5" />
                 Export ZIP
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={() => void handleHeaderGithubClick()}
+                disabled={connectingGithub}
+                className="min-h-[40px] inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold text-white bg-slate-900 dark:bg-teal-600 hover:bg-slate-800 dark:hover:bg-teal-500 rounded-lg transition-colors whitespace-nowrap shrink-0 disabled:opacity-50 cursor-pointer"
+              >
+                {connectingGithub ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <Github className="w-3.5 h-3.5" />
+                )}
+                <span>{githubUser ? `@${githubUser}` : 'Connect GitHub'}</span>
               </button>
             )}
           </div>
@@ -493,6 +596,9 @@ export default function App() {
               }}
               onNotify={notify}
             />
+          )}
+          {activeModule === 'settings' && (
+            <SettingsView theme={theme} onSetTheme={setTheme} onNotify={notify} />
           )}
         </main>
       </div>

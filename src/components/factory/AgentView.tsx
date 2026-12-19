@@ -1,13 +1,15 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
   Check,
   Code2,
   Download,
   ExternalLink,
+  Github,
   Hammer,
   LayoutGrid,
   Loader2,
+  LogOut,
   Send,
   ShieldCheck,
 } from 'lucide-react';
@@ -61,6 +63,15 @@ interface CloudBuildRun {
   artifacts: Array<{ id: number; name: string; sizeInBytes: number }>;
 }
 
+interface GithubAuthStatus {
+  oauthConfigured: boolean;
+  serverSecretConfigured: boolean;
+  connected: boolean;
+  user: { login: string; avatarUrl: string } | null;
+  defaultRepo: string | null;
+  callbackUrl?: string;
+}
+
 export const AgentView: React.FC<AgentViewProps> = ({
   activeProject,
   onCreateProjectFromAgent,
@@ -80,30 +91,138 @@ export const AgentView: React.FC<AgentViewProps> = ({
   const [apkBuildError, setApkBuildError] = useState<string | null>(null);
   const [apkRuns, setApkRuns] = useState<CloudBuildRun[]>([]);
   const [pollingApk, setPollingApk] = useState(false);
+  const [githubAuth, setGithubAuth] = useState<GithubAuthStatus>({
+    oauthConfigured: false,
+    serverSecretConfigured: false,
+    connected: false,
+    user: null,
+    defaultRepo: null,
+  });
+  const [connectingGithub, setConnectingGithub] = useState(false);
+  const popupRef = useRef<Window | null>(null);
+  const pollTimerRef = useRef<number | null>(null);
 
   const activeFileCount = useMemo(
     () => (activeProject ? generateProjectFiles(activeProject).length : 0),
     [activeProject]
   );
 
-  const refreshCloudBuildStatus = async () => {
-    const res = await getApiJson<{ configured: boolean; runs: CloudBuildRun[] }>(
-      '/api/cloud-build/status'
+  const stopPopupPolling = () => {
+    if (pollTimerRef.current !== null) {
+      window.clearInterval(pollTimerRef.current);
+      pollTimerRef.current = null;
+    }
+  };
+
+  const refreshCloudBuildStatus = useCallback(async (repoOverride?: string | null) => {
+    const query = repoOverride ? `?repo=${encodeURIComponent(repoOverride)}` : '';
+    const res = await getApiJson<{ configured: boolean; repo?: string; runs: CloudBuildRun[] }>(
+      `/api/cloud-build/status${query}`
     );
     if (res.ok && res.data.configured) {
       setApkRuns(res.data.runs || []);
       const hasActive = (res.data.runs || []).some((r) => r.status !== 'completed');
       setPollingApk(hasActive);
     }
-  };
+  }, []);
+
+  const refreshGithubAuthStatus = useCallback(async () => {
+    const res = await getApiJson<GithubAuthStatus>('/api/auth/status');
+    if (res.ok) {
+      setGithubAuth(res.data);
+      if (res.data.connected || res.data.serverSecretConfigured) {
+        void refreshCloudBuildStatus(res.data.defaultRepo);
+      }
+    }
+  }, [refreshCloudBuildStatus]);
+
+  useEffect(() => {
+    void refreshGithubAuthStatus();
+  }, [refreshGithubAuthStatus]);
+
+  useEffect(() => {
+    const handleMessage = (event: MessageEvent) => {
+      // Strict exact same-origin check (never trust wildcard origins)
+      if (event.origin !== window.location.origin) return;
+      if (!popupRef.current || event.source !== popupRef.current) return;
+      if (event.data?.type === 'OAUTH_AUTH_SUCCESS') {
+        stopPopupPolling();
+        popupRef.current = null;
+        setConnectingGithub(false);
+        setApkBuildError(null);
+        onNotify('GitHub account connected.');
+        void refreshGithubAuthStatus();
+      } else if (event.data?.type === 'OAUTH_AUTH_ERROR') {
+        stopPopupPolling();
+        popupRef.current = null;
+        setConnectingGithub(false);
+        setApkBuildError(event.data?.error || 'GitHub connection failed.');
+      }
+    };
+    window.addEventListener('message', handleMessage);
+    return () => {
+      window.removeEventListener('message', handleMessage);
+      stopPopupPolling();
+    };
+  }, [onNotify, refreshGithubAuthStatus]);
 
   useEffect(() => {
     if (!pollingApk) return;
     const timer = setInterval(() => {
-      void refreshCloudBuildStatus();
+      void refreshCloudBuildStatus(githubAuth.defaultRepo);
     }, 8000);
     return () => clearInterval(timer);
-  }, [pollingApk]);
+  }, [pollingApk, githubAuth.defaultRepo, refreshCloudBuildStatus]);
+
+  const handleConnectGithub = async () => {
+    setApkBuildError(null);
+    setConnectingGithub(true);
+    try {
+      const res = await getApiJson<{ url: string }>('/api/auth/url');
+      if (!res.ok) {
+        setConnectingGithub(false);
+        setApkBuildError(
+          res.fallbackToLocal
+            ? 'Open the web version of Nice App Factory to connect your GitHub account via OAuth.'
+            : res.error
+        );
+        return;
+      }
+
+      const popup = window.open(res.data.url, 'github_oauth_popup', 'width=600,height=700');
+      if (!popup) {
+        setConnectingGithub(false);
+        setApkBuildError('Popup was blocked. Please allow popups and click Connect GitHub again.');
+        return;
+      }
+
+      popupRef.current = popup;
+      stopPopupPolling();
+      pollTimerRef.current = window.setInterval(() => {
+        if (!popup.closed) return;
+        stopPopupPolling();
+        popupRef.current = null;
+        setConnectingGithub(false);
+        void refreshGithubAuthStatus();
+      }, 500);
+    } catch (err) {
+      setConnectingGithub(false);
+      setApkBuildError(err instanceof Error ? err.message : 'Could not start GitHub connection.');
+    }
+  };
+
+  const handleDisconnectGithub = async () => {
+    const res = await postAiJson<{ ok: boolean }>('/api/auth/logout', {});
+    if (res.ok) {
+      setGithubAuth((prev) => ({ ...prev, connected: false, user: null, defaultRepo: null }));
+      setApkRuns([]);
+      setApkBuildNotice(null);
+      setPollingApk(false);
+      onNotify('Disconnected GitHub account.');
+    } else if (!res.fallbackToLocal) {
+      setApkBuildError(res.error);
+    }
+  };
 
   const handleBuildApk = async () => {
     if (!activeProject) return;
@@ -132,19 +251,21 @@ export const AgentView: React.FC<AgentViewProps> = ({
         appName: activeProject.name,
         projectSlug: slug,
         targetSdk: activeProject.targetSdk,
+        repo: githubAuth.defaultRepo || undefined,
         files,
       });
 
       if (res.ok) {
+        setGithubAuth((prev) => ({ ...prev, defaultRepo: res.data.repo }));
         setApkBuildNotice(
-          `Build started on GitHub Actions (${res.data.repo}). Compiling real APK now...`
+          `Pushed to ${res.data.repo} and started APK build on GitHub Actions. Download button will appear below when ready.`
         );
         setPollingApk(true);
         onNotify(`APK build started for ${activeProject.name}`);
-        setTimeout(() => void refreshCloudBuildStatus(), 3000);
+        setTimeout(() => void refreshCloudBuildStatus(res.data.repo), 4000);
       } else if (res.fallbackToLocal) {
         setApkBuildError(
-          'Real APK compilation needs JDK + Android SDK (not available inside a phone WebView). Use the web app with GITHUB_TOKEN + GITHUB_REPO configured in Settings > Secrets, or tap Save Project ZIP and push it to GitHub Actions to get the installable .apk.'
+          'Open the web version of Nice App Factory and connect GitHub to build and download installable APKs automatically.'
         );
       } else {
         setApkBuildError(res.error);
@@ -543,19 +664,35 @@ export const AgentView: React.FC<AgentViewProps> = ({
             </div>
 
             <div className="flex flex-wrap items-center gap-2 shrink-0">
-              <button
-                type="button"
-                onClick={handleBuildApk}
-                disabled={isTriggeringApk}
-                className="min-h-[40px] inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-teal-600 hover:bg-teal-500 rounded-xl disabled:opacity-50 whitespace-nowrap shrink-0 cursor-pointer"
-              >
-                {isTriggeringApk ? (
-                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                ) : (
-                  <Hammer className="w-3.5 h-3.5" />
-                )}
-                {isTriggeringApk ? 'Starting Build...' : 'Build APK'}
-              </button>
+              {githubAuth.connected || githubAuth.serverSecretConfigured ? (
+                <button
+                  type="button"
+                  onClick={handleBuildApk}
+                  disabled={isTriggeringApk}
+                  className="min-h-[40px] inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-teal-600 hover:bg-teal-500 rounded-xl disabled:opacity-50 whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  {isTriggeringApk ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <Hammer className="w-3.5 h-3.5" />
+                  )}
+                  {isTriggeringApk ? 'Building APK...' : 'Build APK'}
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={handleConnectGithub}
+                  disabled={connectingGithub}
+                  className="min-h-[40px] inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-slate-900 dark:bg-teal-600 hover:bg-slate-800 dark:hover:bg-teal-500 rounded-xl disabled:opacity-50 whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  {connectingGithub ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <Github className="w-3.5 h-3.5" />
+                  )}
+                  {connectingGithub ? 'Connecting...' : 'Connect GitHub'}
+                </button>
+              )}
               <button
                 type="button"
                 onClick={() => onExportAndroidZip(activeProject)}
@@ -583,12 +720,29 @@ export const AgentView: React.FC<AgentViewProps> = ({
             </div>
           </div>
 
+          {githubAuth.connected && githubAuth.user && (
+            <div className="pt-3 border-t border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500 dark:text-slate-400">
+              <span>
+                GitHub · @{githubAuth.user.login}
+                {githubAuth.defaultRepo ? ` · ${githubAuth.defaultRepo}` : ' · auto-creates repo on build'}
+              </span>
+              <button
+                type="button"
+                onClick={() => void handleDisconnectGithub()}
+                className="inline-flex items-center gap-1 text-slate-500 hover:text-rose-500 whitespace-nowrap cursor-pointer"
+              >
+                <LogOut className="w-3 h-3" />
+                Disconnect
+              </button>
+            </div>
+          )}
+
           {apkBuildNotice && (
             <div className="px-3.5 py-2.5 rounded-xl bg-teal-500/10 border border-teal-500/30 text-xs text-teal-800 dark:text-teal-200 flex items-center justify-between gap-2">
               <span>{apkBuildNotice}</span>
               <button
                 type="button"
-                onClick={() => void refreshCloudBuildStatus()}
+                onClick={() => void refreshCloudBuildStatus(githubAuth.defaultRepo)}
                 className="underline whitespace-nowrap shrink-0 cursor-pointer"
               >
                 Refresh
@@ -623,7 +777,13 @@ export const AgentView: React.FC<AgentViewProps> = ({
                     {run.artifacts.map((art) => (
                       <a
                         key={art.id}
-                        href={getApiUrl(`/api/cloud-build/artifact/${art.id}`)}
+                        href={getApiUrl(
+                          `/api/cloud-build/artifact/${art.id}${
+                            githubAuth.defaultRepo
+                              ? `?repo=${encodeURIComponent(githubAuth.defaultRepo)}`
+                              : ''
+                          }`
+                        )}
                         download
                         className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-teal-600 hover:bg-teal-500 text-white font-medium whitespace-nowrap"
                       >
