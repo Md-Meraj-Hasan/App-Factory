@@ -120,6 +120,50 @@ jobs:
               })
           tree.write(manifest, encoding="utf-8", xml_declaration=True)
           PY
+          # Inject MobileBuilderPlugin (SAF folder picker, APK installer, hardware probe, non-ADB exit diagnostics)
+          python3 - <<'PY'
+          import shutil
+          from pathlib import Path
+          import xml.etree.ElementTree as ET
+
+          plugin_src = Path("scripts/android-native/MobileBuilderPlugin.java")
+          if plugin_src.exists():
+              plugin_dst = Path("android/app/src/main/java/com/niceappfactory/studio/plugins/MobileBuilderPlugin.java")
+              plugin_dst.parent.mkdir(parents=True, exist_ok=True)
+              shutil.copy2(plugin_src, plugin_dst)
+
+              main_act = Path("android/app/src/main/java/com/niceappfactory/studio/MainActivity.java")
+              if main_act.exists():
+                  src = main_act.read_text(encoding="utf-8")
+                  if "MobileBuilderPlugin" not in src:
+                      src = src.replace(
+                          "import com.getcapacitor.BridgeActivity;",
+                          "import com.getcapacitor.BridgeActivity;\nimport android.os.Bundle;\nimport com.niceappfactory.studio.plugins.MobileBuilderPlugin;"
+                      )
+                      src = src.replace(
+                          "public class MainActivity extends BridgeActivity {}",
+                          "public class MainActivity extends BridgeActivity {\n    @Override\n    public void onCreate(Bundle savedInstanceState) {\n        registerPlugin(MobileBuilderPlugin.class);\n        super.onCreate(savedInstanceState);\n    }\n}"
+                      )
+                      main_act.write_text(src, encoding="utf-8")
+
+              manifest = Path("android/app/src/main/AndroidManifest.xml")
+              android_ns = "http://schemas.android.com/apk/res/android"
+              ET.register_namespace("android", android_ns)
+              tree = ET.parse(manifest)
+              root = tree.getroot()
+              name_attr = "{" + android_ns + "}name"
+              perms = [el.get(name_attr) for el in root.findall("uses-permission")]
+              if "android.permission.REQUEST_INSTALL_PACKAGES" not in perms:
+                  ET.SubElement(root, "uses-permission", {name_attr: "android.permission.REQUEST_INSTALL_PACKAGES"})
+              queries = root.find("queries")
+              if queries is None:
+                  queries = ET.SubElement(root, "queries")
+              existing_pkgs = [el.get(name_attr) for el in queries.findall("package")]
+              for pkg in ("com.termux", "moe.shizuku.privileged.api"):
+                  if pkg not in existing_pkgs:
+                      ET.SubElement(queries, "package", {name_attr: pkg})
+              tree.write(manifest, encoding="utf-8", xml_declaration=True)
+          PY
           SDK_DIR="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
           if [ -z "$SDK_DIR" ]; then
             echo "ERROR: ANDROID_HOME / ANDROID_SDK_ROOT not found"

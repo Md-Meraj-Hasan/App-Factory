@@ -181,7 +181,7 @@ export const ProEngineView: React.FC<ProEngineViewProps> = ({
 
   const tabs: { id: ProTab; label: string; icon: React.ComponentType<{ className?: string }> }[] = [
     { id: 'engines', label: 'Dual Engine & Readiness', icon: Cpu },
-    { id: 'local_pc', label: 'Local PC & ADB', icon: Smartphone },
+    { id: 'local_pc', label: 'On-Device Phone Build', icon: Smartphone },
     { id: 'agents', label: '10-Agent Orchestrator', icon: Bot },
     { id: 'memory', label: 'Project Memory', icon: Brain },
     { id: 'repair', label: 'Safe Repair Pipeline', icon: ShieldCheck },

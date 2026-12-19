@@ -10,6 +10,11 @@ export interface LocalEnvComponent {
 export interface LocalEnvReadiness {
   agentVersion: string;
   platform: string;
+  runtime?: string;
+  isTermux?: boolean;
+  aapt2OverridePath?: string | null;
+  totalRamMb?: number;
+  freeRamMb?: number;
   arch: string;
   nodeVersion: string;
   workspaceDir: string;

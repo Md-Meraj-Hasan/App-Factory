@@ -170,25 +170,25 @@ export function computeOfflineReadiness(
     },
     {
       id: 'local-toolchain',
-      component: 'On-Device JDK 17 / Android SDK / Gradle 8.7 Compiler',
+      component: 'On-Phone Android Toolchain (Termux ARM64 JDK 17 / Gradle / aapt2)',
       state: 'NOT READY',
       detail: isNativeApk()
-        ? 'Standalone Android APK does not bundle JDK 17, Android SDK, or Gradle locally. Use GitHub Actions Remote Build or a PC/Termux toolchain.'
-        : 'Web browsers cannot run JDK 17, AAPT2, D8/R8, or Gradle directly. Compile APKs via GitHub Actions or on a local PC with Android SDK.',
+        ? 'Plain WebView cannot execute JDK/Gradle directly. Install Termux (no PC needed) and run mobile-builder/setup-termux.sh to compile offline on your phone.'
+        : 'Web browser cannot run JDK 17, aapt2, or Gradle directly. Use Termux ARM64 on your Android phone (no PC required) or optional GitHub Actions fallback.',
     },
     {
       id: 'remote-ci-build',
-      component: 'GitHub Actions Remote APK/AAB Workflow',
+      component: 'Optional Remote Cloud Build Fallback (GitHub Actions)',
       state: hasCiWorkflow ? 'PARTIALLY READY' : 'NOT READY',
       detail: hasCiWorkflow
-        ? 'Workflow YAML is bundled (supports Debug APK, Release APK, and AAB + SHA-256). Connect GitHub OAuth & run once to verify.'
+        ? 'Optional fallback for low-RAM phones or before Termux SDK is ready (zero PC needed). Not mandatory if Termux toolchain is installed.'
         : 'Missing workflow YAML in project.',
     },
     {
       id: 'offline-apk-test',
-      component: 'Verified Offline APK Build Test',
+      component: 'Physical Android Phone Runtime Build & Test',
       state: 'NOT READY',
-      detail: 'No verified offline APK compilation has been executed inside this browser environment. Honest status kept as NOT READY.',
+      detail: 'Not yet verified on a physical Android phone. Do not treat on-device compilation or Wireless Debugging as READY until tested on hardware.',
     },
   ];
 

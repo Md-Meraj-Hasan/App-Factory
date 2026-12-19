@@ -212,7 +212,19 @@ async function computeFileSha256(filePath) {
   return hash.digest('hex');
 }
 
+function detectTermuxEnvironment() {
+  const termuxPrefix = '/data/data/com.termux/files/usr';
+  const isTermux = Boolean(process.env.TERMUX_VERSION) || fs.existsSync(termuxPrefix);
+  const arm64Aapt2 = isTermux ? path.join(termuxPrefix, 'bin', 'aapt2') : '';
+  const hasAapt2 = Boolean(arm64Aapt2 && fs.existsSync(arm64Aapt2));
+  return {
+    isTermux,
+    aapt2OverridePath: hasAapt2 ? arm64Aapt2 : null,
+  };
+}
+
 async function checkEnvironmentReadiness() {
+  const termux = detectTermuxEnvironment();
   const sdkDir = detectAndroidSdkPath();
   const adbBin = resolveBinary('adb', sdkDir);
   const emulatorBin = resolveBinary('emulator', sdkDir);
@@ -283,6 +295,17 @@ async function checkEnvironmentReadiness() {
     },
   ];
 
+  if (termux.isTermux) {
+    components.push({
+      id: 'termux-aapt2',
+      name: 'Termux ARM64 aapt2 Override',
+      state: termux.aapt2OverridePath ? 'READY' : 'NOT READY',
+      detail: termux.aapt2OverridePath
+        ? `Using native phone binary: ${termux.aapt2OverridePath}`
+        : 'Install ARM64 aapt2 in Termux: pkg install aapt2',
+    });
+  }
+
   const allCoreReady =
     javaRes.ok && javacRes.ok && Boolean(sdkDir) && gradleRes.ok && hasGradleCache && gradleCacheEntries > 0;
   const anyReady = components.some((c) => c.state === 'READY');
@@ -290,6 +313,11 @@ async function checkEnvironmentReadiness() {
   return {
     agentVersion: AGENT_VERSION,
     platform: process.platform,
+    runtime: termux.isTermux ? 'termux-android' : process.platform,
+    isTermux: termux.isTermux,
+    aapt2OverridePath: termux.aapt2OverridePath,
+    totalRamMb: Math.round(os.totalmem() / (1024 * 1024)),
+    freeRamMb: Math.round(os.freemem() / (1024 * 1024)),
     arch: process.arch,
     nodeVersion: process.version,
     workspaceDir: WORKSPACE_DIR,
@@ -628,6 +656,7 @@ function createServer() {
           );
         }
 
+        const termux = detectTermuxEnvironment();
         const gradleBin = process.platform === 'win32' ? 'gradle.bat' : 'gradle';
         const tasks = [];
         if (runTests) tasks.push('testDebugUnitTest');
@@ -639,6 +668,9 @@ function createServer() {
               : 'assembleDebug'
         );
         const args = [...tasks, '--no-daemon', '--stacktrace'];
+        if (termux.aapt2OverridePath) {
+          args.push(`-Pandroid.aapt2FromMavenOverride=${termux.aapt2OverridePath}`);
+        }
         if (offline) args.push('--offline');
 
         const buildRes = await runTool(gradleBin, args, {
