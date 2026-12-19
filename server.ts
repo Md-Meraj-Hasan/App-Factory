@@ -1007,14 +1007,6 @@ ${fileContent || '(No file content attached)'}`,
       const userData = (await userResp.json()) as { login?: string; avatar_url?: string };
       const login = userData.login || 'github-user';
 
-      const sessionId = crypto.randomBytes(32).toString('hex');
-      saveGithubSession(sessionId, {
-        accessToken: tokenData.access_token,
-        login,
-        avatarUrl: userData.avatar_url || '',
-        selectedRepo: null,
-      });
-
       if (nativeClient) {
         const ticket = createNativeOAuthTicket({
           accessToken: tokenData.access_token,
@@ -1024,6 +1016,13 @@ ${fileContent || '(No file content attached)'}`,
         res.redirect(302, `com.niceappfactory.studio://oauth/callback?ticket=${encodeURIComponent(ticket)}`);
         return;
       }
+      const sessionId = crypto.randomBytes(32).toString('hex');
+      saveGithubSession(sessionId, {
+        accessToken: tokenData.access_token,
+        login,
+        avatarUrl: userData.avatar_url || '',
+        selectedRepo: null,
+      });
       res.cookie(SESSION_COOKIE_NAME, sessionId, {
         ...BASE_COOKIE_OPTIONS,
         maxAge: 7 * 24 * 60 * 60 * 1000,
