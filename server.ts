@@ -999,6 +999,133 @@ Review the attached Android app screenshot honestly. Identify visual alignment, 
     }
   });
 
+  // Online Programming Workspace Assistant: Code generation, explanation, and targeted fixes ONLY.
+  // Never runs code or invokes any interpreter/shell.
+  app.post('/api/ai/workspace', async (req, res) => {
+    try {
+      const prompt = typeof req.body?.prompt === 'string' ? req.body.prompt.trim().slice(0, 6000) : '';
+      const task = typeof req.body?.task === 'string' ? req.body.task : 'generate';
+      const field = typeof req.body?.field === 'string' ? req.body.field.trim().slice(0, 60) : 'auto';
+      const activeFilePath = typeof req.body?.activeFilePath === 'string' ? req.body.activeFilePath.trim().slice(0, 240) : '';
+      const selectedCode = typeof req.body?.selectedCode === 'string' ? req.body.selectedCode.slice(0, 30000) : '';
+      const rawFiles = Array.isArray(req.body?.files) ? req.body.files : [];
+
+      if (!prompt) {
+        res.status(400).json({ error: 'Please describe what code you want to generate, explain, or fix.' });
+        return;
+      }
+
+      const safeFiles: Array<{ path: string; content: string }> = [];
+      for (const item of rawFiles.slice(0, 12)) {
+        const p = typeof item?.path === 'string' ? item.path.replace(/\\/g, '/').trim() : '';
+        const c = typeof item?.content === 'string' ? item.content : '';
+        if (!p || p.startsWith('/') || /^[A-Za-z]:/.test(p) || p.split('/').some((seg: string) => seg === '..')) continue;
+        if (c.length > 100000) continue;
+        safeFiles.push({ path: p, content: c });
+      }
+
+      const taskInstruction: Record<string, string> = {
+        generate: 'Generate clean, complete, well-structured code and any needed project files strictly matching the user request.',
+        fix: 'Inspect the supplied project files carefully. Identify syntax errors, logical bugs, missing imports, or anti-patterns. Explain each root cause and return minimal corrected full-file contents in changes.',
+        explain: 'Explain the code, architecture, bugs, and improvement ideas clearly. Leave changes empty [] unless a small fix was explicitly requested.',
+        modify_selection: 'Modify ONLY the selected snippet inside the active file while preserving every unrelated line byte-for-byte. Return the complete updated active file in changes.',
+        scaffold: 'Design the missing files and folder structure for the requested project (including config/requirements/README where appropriate) without overwriting unrelated existing files.',
+      };
+
+      const ai = getGeminiClient();
+      const interaction = await ai.interactions.create({
+        model: 'gemini-helium',
+        store: false,
+        generation_config: { thinking_level: 'high' },
+        system_instruction: `You are a Principal Software Engineer & Data Science Specialist inside Nice App Factory's Programming Workspace.
+STRICT RULES:
+1. You are a CODE GENERATION, EXPLANATION, AND FIXING ASSISTANT ONLY. Never instruct the app to execute code internally or pretend you executed/tested the code.
+2. You support ALL major languages and fields: Android (Kotlin/Java), Python, Data Science & ML/DL (NumPy, Pandas, Matplotlib, Seaborn, Scikit-learn, PyTorch, TensorFlow), C, C++, C#, JavaScript, TypeScript, HTML, CSS, React, Node.js, SQL/Databases, APIs, Game Dev, AI/Automation, Desktop & Mobile.
+3. Understand the user's existing project files and dependencies before proposing edits.
+4. Preserve unrelated files and unrelated code inside edited files. Never delete working features.
+5. For every proposed change, return the COMPLETE final file content for that path so the user can review an exact line-by-line diff before applying.
+6. Use clean relative file paths only (no leading '/', no '..', no drive letters).`,
+        input: `Field/Domain: ${field}
+Task Mode: ${task} — ${taskInstruction[task] || taskInstruction.generate}
+Active File: ${activeFilePath || '(none)'}
+${selectedCode ? `Selected Code Snippet:\n\`\`\`\n${selectedCode}\n\`\`\`\n` : ''}
+Project Files (${safeFiles.length}):
+${safeFiles.length > 0 ? JSON.stringify(safeFiles) : '(No project files loaded yet)'}
+
+User Request:
+${prompt}`,
+        response_format: {
+          type: 'text',
+          mime_type: 'application/json',
+          schema: {
+            type: 'object',
+            properties: {
+              summary: { type: 'string', description: 'Concise explanation of the solution, architecture, or root cause.' },
+              chosenStack: { type: 'array', items: { type: 'string' }, description: 'Languages, frameworks, or libraries selected.' },
+              issues: {
+                type: 'array',
+                items: {
+                  type: 'object',
+                  properties: {
+                    filePath: { type: 'string' },
+                    line: { type: 'integer' },
+                    severity: { type: 'string', description: 'error, warning, or info' },
+                    title: { type: 'string' },
+                    cause: { type: 'string' },
+                    suggestion: { type: 'string' },
+                  },
+                  required: ['filePath', 'severity', 'title', 'cause', 'suggestion'],
+                },
+              },
+              changes: {
+                type: 'array',
+                items: {
+                  type: 'object',
+                  properties: {
+                    path: { type: 'string' },
+                    action: { type: 'string', description: 'create or modify' },
+                    reason: { type: 'string' },
+                    content: { type: 'string', description: 'Complete final file contents.' },
+                  },
+                  required: ['path', 'action', 'reason', 'content'],
+                },
+              },
+              notes: { type: 'array', items: { type: 'string' }, description: 'Important caveats, setup notes, or manual verification steps.' },
+            },
+            required: ['summary', 'chosenStack', 'issues', 'changes', 'notes'],
+          },
+        },
+      });
+
+      const rawText = interaction.output_text?.trim();
+      if (!rawText) throw new Error('Empty response received from Gemini Programming Assistant.');
+      const parsed = JSON.parse(rawText);
+      const safeChanges = (Array.isArray(parsed?.changes) ? parsed.changes : []).filter((ch: any) => {
+        const p = typeof ch?.path === 'string' ? ch.path.replace(/\\/g, '/').trim() : '';
+        return (
+          p.length > 0 &&
+          !p.startsWith('/') &&
+          !/^[A-Za-z]:/.test(p) &&
+          !p.split('/').some((seg: string) => seg === '..') &&
+          typeof ch?.content === 'string' &&
+          ch.content.length <= 200000
+        );
+      });
+
+      res.json({
+        source: 'online-gemini',
+        summary: typeof parsed?.summary === 'string' ? parsed.summary : 'Analysis complete.',
+        chosenStack: Array.isArray(parsed?.chosenStack) ? parsed.chosenStack.slice(0, 12) : [],
+        issues: Array.isArray(parsed?.issues) ? parsed.issues.slice(0, 40) : [],
+        changes: safeChanges.slice(0, 20),
+        notes: Array.isArray(parsed?.notes) ? parsed.notes.slice(0, 12) : [],
+      });
+    } catch (err) {
+      const mapped = extractGeminiError(err);
+      res.status(mapped.status).json({ error: mapped.message });
+    }
+  });
+
   // Pack & download the entire Nice App Factory GitHub-ready repository ZIP
   app.get('/api/repo-zip', async (_req, res) => {
     try {

@@ -1,5 +1,6 @@
 export type ModuleId =
   | 'agent'
+  | 'workspace'
   | 'architect'
   | 'changes'
   | 'designer'

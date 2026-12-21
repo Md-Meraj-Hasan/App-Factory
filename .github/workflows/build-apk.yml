@@ -130,7 +130,7 @@ jobs:
           if plugin_src.exists():
               plugin_dir = Path("android/app/src/main/java/com/niceappfactory/studio/plugins")
               plugin_dir.mkdir(parents=True, exist_ok=True)
-              for jf in ("MobileBuilderPlugin.java", "ToolchainDownloader.java", "OnDeviceApkCompiler.java"):
+              for jf in ("MobileBuilderPlugin.java", "ToolchainDownloader.java", "OnDeviceApkCompiler.java", "LocalLlmEngine.java"):
                   src_file = Path("scripts/android-native") / jf
                   if src_file.exists():
                       shutil.copy2(src_file, plugin_dir / jf)

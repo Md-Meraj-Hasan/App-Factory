@@ -3,13 +3,16 @@ package com.niceappfactory.studio.plugins;
 import android.app.Activity;
 import android.app.ActivityManager;
 import android.app.ApplicationExitInfo;
+import android.content.ContentResolver;
 import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageManager;
+import android.database.Cursor;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Environment;
 import android.os.StatFs;
+import android.provider.DocumentsContract;
 import android.provider.Settings;
 import android.provider.DocumentsContract;
 import android.database.Cursor;
@@ -26,18 +29,23 @@ import com.getcapacitor.annotation.ActivityCallback;
 import com.getcapacitor.annotation.CapacitorPlugin;
 
 import java.io.BufferedReader;
+import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.FileReader;
 import java.io.FileWriter;
 import java.io.InputStream;
+import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.text.SimpleDateFormat;
+import java.util.Arrays;
 import java.util.Date;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Set;
 import java.util.regex.Pattern;
 
 /**
@@ -860,6 +868,296 @@ public class MobileBuilderPlugin extends Plugin {
             call.resolve(ret);
         } catch (Exception e) {
             call.reject("Failed to launch APK installer: " + e.getMessage());
+        }
+    }
+
+    // --- Programming Workspace: Android SAF File Management (Internal Storage & SD Card) ---
+    private static final Set<String> WORKSPACE_IGNORED = new HashSet<>(Arrays.asList(
+            "node_modules", ".git", "__pycache__", ".venv", "venv", "dist", "build", ".gradle", ".idea"
+    ));
+
+    private static boolean isSafeRelativeWorkspacePath(String rel) {
+        if (rel == null || rel.isEmpty()) return false;
+        if (rel.startsWith("/") || rel.contains("\\") || rel.matches("^[A-Za-z]:.*")) return false;
+        for (String seg : rel.split("/")) {
+            if (seg.isEmpty() || ".".equals(seg) || "..".equals(seg)) return false;
+        }
+        return true;
+    }
+
+    private void walkSafTree(
+            ContentResolver cr,
+            Uri treeUri,
+            String docId,
+            String prefix,
+            int depth,
+            JSArray out
+    ) {
+        if (depth > 4 || out.length() >= 150) return;
+        Uri childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, docId);
+        String[] proj = {
+                DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+                DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+                DocumentsContract.Document.COLUMN_MIME_TYPE,
+                DocumentsContract.Document.COLUMN_SIZE
+        };
+        try (Cursor c = cr.query(childrenUri, proj, null, null, null)) {
+            if (c == null) return;
+            while (c.moveToNext() && out.length() < 150) {
+                String childId = c.getString(0);
+                String name = c.getString(1);
+                String mime = c.getString(2);
+                long size = c.getLong(3);
+                if (name == null || WORKSPACE_IGNORED.contains(name)) continue;
+                String rel = prefix.isEmpty() ? name : prefix + "/" + name;
+                if (DocumentsContract.Document.MIME_TYPE_DIR.equals(mime)) {
+                    walkSafTree(cr, treeUri, childId, rel, depth + 1, out);
+                } else if (size <= 512L * 1024L) {
+                    String lower = name.toLowerCase(Locale.US);
+                    if (lower.endsWith(".png") || lower.endsWith(".jpg") || lower.endsWith(".jpeg")
+                            || lower.endsWith(".mp3") || lower.endsWith(".mp4") || lower.endsWith(".zip")
+                            || lower.endsWith(".apk") || lower.endsWith(".gguf") || lower.endsWith(".pdf")
+                            || lower.endsWith(".so") || lower.endsWith(".jar") || lower.endsWith(".pt")) {
+                        continue;
+                    }
+                    JSObject item = new JSObject();
+                    item.put("path", rel);
+                    item.put("size", size);
+                    out.put(item);
+                }
+            }
+        } catch (Exception ignored) {
+        }
+    }
+
+    private String findSafDocumentId(ContentResolver cr, Uri treeUri, String rootDocId, String[] parts, int idx) {
+        Uri childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, rootDocId);
+        String[] proj = {
+                DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+                DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+                DocumentsContract.Document.COLUMN_MIME_TYPE
+        };
+        try (Cursor c = cr.query(childrenUri, proj, null, null, null)) {
+            if (c == null) return null;
+            while (c.moveToNext()) {
+                String id = c.getString(0);
+                String name = c.getString(1);
+                String mime = c.getString(2);
+                if (!parts[idx].equals(name)) continue;
+                if (idx == parts.length - 1) return id;
+                if (DocumentsContract.Document.MIME_TYPE_DIR.equals(mime)) {
+                    return findSafDocumentId(cr, treeUri, id, parts, idx + 1);
+                }
+            }
+        } catch (Exception ignored) {
+        }
+        return null;
+    }
+
+    private Uri ensureSafFileUri(ContentResolver cr, Uri treeUri, String relPath) throws Exception {
+        String[] parts = relPath.split("/");
+        String currentId = DocumentsContract.getTreeDocumentId(treeUri);
+        for (int i = 0; i < parts.length; i++) {
+            String segment = parts[i];
+            boolean isLeaf = (i == parts.length - 1);
+            String found = findSafDocumentId(cr, treeUri, currentId, new String[]{segment}, 0);
+            if (found != null) {
+                currentId = found;
+            } else {
+                Uri parentUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, currentId);
+                String mime = isLeaf ? "text/plain" : DocumentsContract.Document.MIME_TYPE_DIR;
+                Uri created = DocumentsContract.createDocument(cr, parentUri, mime, segment);
+                if (created == null) {
+                    throw new IllegalStateException("SAF could not create: " + segment);
+                }
+                currentId = DocumentsContract.getDocumentId(created);
+            }
+        }
+        return DocumentsContract.buildDocumentUriUsingTree(treeUri, currentId);
+    }
+
+    @PluginMethod
+    public void listWorkspaceFiles(PluginCall call) {
+        String treeStr = call.getString("treeUri", "");
+        if (treeStr == null || !treeStr.startsWith("content://")) {
+            call.reject("Invalid SAF tree URI.");
+            return;
+        }
+        Uri treeUri = Uri.parse(treeStr);
+        new Thread(() -> {
+            try {
+                JSArray files = new JSArray();
+                String rootId = DocumentsContract.getTreeDocumentId(treeUri);
+                walkSafTree(getContext().getContentResolver(), treeUri, rootId, "", 0, files);
+                JSObject ret = new JSObject();
+                ret.put("ok", true);
+                ret.put("files", files);
+                call.resolve(ret);
+            } catch (Exception e) {
+                call.reject("Failed listing SAF folder: " + e.getMessage());
+            }
+        }, "NiceSafList").start();
+    }
+
+    @PluginMethod
+    public void readWorkspaceFile(PluginCall call) {
+        String treeStr = call.getString("treeUri", "");
+        String relPath = call.getString("relativePath", "");
+        if (treeStr == null || !treeStr.startsWith("content://") || !isSafeRelativeWorkspacePath(relPath)) {
+            call.reject("Invalid SAF URI or relative path.");
+            return;
+        }
+        Uri treeUri = Uri.parse(treeStr);
+        ContentResolver cr = getContext().getContentResolver();
+        try {
+            String rootId = DocumentsContract.getTreeDocumentId(treeUri);
+            String docId = findSafDocumentId(cr, treeUri, rootId, relPath.split("/"), 0);
+            if (docId == null) {
+                call.reject("File not found in selected folder: " + relPath);
+                return;
+            }
+            Uri docUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, docId);
+            ByteArrayOutputStream bos = new ByteArrayOutputStream();
+            try (InputStream in = cr.openInputStream(docUri)) {
+                if (in == null) {
+                    call.reject("Unable to open file stream.");
+                    return;
+                }
+                byte[] buf = new byte[16 * 1024];
+                int n;
+                int total = 0;
+                while ((n = in.read(buf)) > 0) {
+                    total += n;
+                    if (total > 512 * 1024) {
+                        call.reject("File exceeds 512 KB editor limit.");
+                        return;
+                    }
+                    bos.write(buf, 0, n);
+                }
+            }
+            JSObject ret = new JSObject();
+            ret.put("ok", true);
+            ret.put("path", relPath);
+            ret.put("content", bos.toString(StandardCharsets.UTF_8.name()));
+            call.resolve(ret);
+        } catch (Exception e) {
+            call.reject("Failed reading SAF file: " + e.getMessage());
+        }
+    }
+
+    @PluginMethod
+    public void writeWorkspaceFile(PluginCall call) {
+        String treeStr = call.getString("treeUri", "");
+        String relPath = call.getString("relativePath", "");
+        String content = call.getString("content", "");
+        if (treeStr == null || !treeStr.startsWith("content://") || !isSafeRelativeWorkspacePath(relPath)) {
+            call.reject("Invalid SAF URI or relative path.");
+            return;
+        }
+        Uri treeUri = Uri.parse(treeStr);
+        ContentResolver cr = getContext().getContentResolver();
+        try {
+            Uri docUri = ensureSafFileUri(cr, treeUri, relPath);
+            try (OutputStream out = cr.openOutputStream(docUri, "wt")) {
+                if (out == null) {
+                    call.reject("Unable to open output stream for writing.");
+                    return;
+                }
+                out.write((content != null ? content : "").getBytes(StandardCharsets.UTF_8));
+                out.flush();
+            }
+            JSObject ret = new JSObject();
+            ret.put("ok", true);
+            ret.put("path", relPath);
+            call.resolve(ret);
+        } catch (Exception e) {
+            call.reject("Failed writing SAF file: " + e.getMessage());
+        }
+    }
+
+    // --- Programming Workspace: Local AI Model Management (Data Science & ML) ---
+    @PluginMethod
+    public void getLocalAiStatus(PluginCall call) {
+        LocalLlmEngine.RuntimeStatus st = LocalLlmEngine.getStatus(getContext());
+        JSArray modelsArr = new JSArray();
+        for (LocalLlmEngine.InstalledModelInfo m : st.models) {
+            JSObject item = new JSObject();
+            item.put("id", m.id);
+            item.put("displayName", m.displayName);
+            item.put("fileName", m.fileName);
+            item.put("approxMb", m.approxMb);
+            item.put("minRamMb", m.minRamMb);
+            item.put("specialization", m.specialization);
+            item.put("installed", m.installed);
+            item.put("sizeBytes", m.sizeBytes);
+            modelsArr.put(item);
+        }
+        JSObject ret = new JSObject();
+        ret.put("nativeRuntimePresent", st.nativeRuntimePresent);
+        ret.put("runtimeDetail", st.runtimeDetail);
+        ret.put("totalRamMb", st.totalRamMb);
+        ret.put("availableRamMb", st.availableRamMb);
+        ret.put("freeStorageMb", st.freeStorageMb);
+        ret.put("modelsDir", st.modelsDir);
+        ret.put("models", modelsArr);
+        call.resolve(ret);
+    }
+
+    @PluginMethod
+    public void downloadLocalModel(PluginCall call) {
+        String modelId = call.getString("modelId", "").trim();
+        if (!LocalLlmEngine.CATALOG.containsKey(modelId)) {
+            call.reject("Unknown local model ID: " + modelId);
+            return;
+        }
+        Context ctx = getContext();
+        new Thread(() -> {
+            LocalLlmEngine.ModelResult res = LocalLlmEngine.downloadModel(
+                    ctx,
+                    modelId,
+                    (id, pct, msg) -> {
+                        JSObject ev = new JSObject();
+                        ev.put("modelId", id);
+                        ev.put("percent", pct);
+                        ev.put("message", msg);
+                        notifyListeners("localModelProgress", ev);
+                    }
+            );
+            if (res.ok) {
+                JSObject ret = new JSObject();
+                ret.put("ok", true);
+                ret.put("modelId", modelId);
+                ret.put("filePath", res.filePath);
+                ret.put("sizeBytes", res.sizeBytes);
+                ret.put("sha256", res.sha256);
+                call.resolve(ret);
+            } else {
+                call.reject(res.error != null ? res.error : "Model download failed.");
+            }
+        }, "NiceModelDownload-" + modelId).start();
+    }
+
+    @PluginMethod
+    public void deleteLocalModel(PluginCall call) {
+        String modelId = call.getString("modelId", "").trim();
+        boolean ok = LocalLlmEngine.deleteModel(getContext(), modelId);
+        JSObject ret = new JSObject();
+        ret.put("ok", ok);
+        call.resolve(ret);
+    }
+
+    @PluginMethod
+    public void inferLocalModel(PluginCall call) {
+        String modelId = call.getString("modelId", "").trim();
+        String prompt = call.getString("prompt", "");
+        LocalLlmEngine.ModelResult res = LocalLlmEngine.runInference(getContext(), modelId, prompt);
+        if (res.ok) {
+            JSObject ret = new JSObject();
+            ret.put("ok", true);
+            ret.put("output", res.sha256);
+            call.resolve(ret);
+        } else {
+            call.reject(res.error != null ? res.error : "Local inference runtime unavailable.");
         }
     }
 

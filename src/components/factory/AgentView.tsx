@@ -618,6 +618,66 @@ export const AgentView: React.FC<AgentViewProps> = ({
 
   return (
     <div className="flex flex-col gap-6 max-w-4xl mx-auto">
+      {/* Main Dashboard: 3 Independent Features */}
+      <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+        <button
+          type="button"
+          onClick={() => setMode('create')}
+          className={`text-left p-4 rounded-2xl border transition-colors cursor-pointer ${
+            mode === 'create'
+              ? 'bg-teal-500/10 border-teal-500/60'
+              : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-800 hover:border-teal-500/40'
+          }`}
+        >
+          <div className="font-mono text-[10px] font-semibold uppercase tracking-wide text-teal-600 dark:text-teal-400">
+            01 · APK Creator
+          </div>
+          <div className="text-sm font-semibold text-slate-900 dark:text-slate-100 mt-1">
+            New APK
+          </div>
+          <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-1">
+            Build a standalone native Android app from scratch.
+          </p>
+        </button>
+
+        <button
+          type="button"
+          disabled={!activeProject}
+          onClick={() => setMode('modify')}
+          className={`text-left p-4 rounded-2xl border transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed ${
+            mode === 'modify'
+              ? 'bg-teal-500/10 border-teal-500/60'
+              : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-800 hover:border-teal-500/40'
+          }`}
+        >
+          <div className="font-mono text-[10px] font-semibold uppercase tracking-wide text-teal-600 dark:text-teal-400">
+            02 · APK Updater
+          </div>
+          <div className="text-sm font-semibold text-slate-900 dark:text-slate-100 mt-1">
+            Update APK
+          </div>
+          <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-1 truncate">
+            {activeProject ? `Modify ${activeProject.name}` : 'Select or create an app first.'}
+          </p>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => onNavigate('workspace')}
+          className="text-left p-4 rounded-2xl border bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-800 hover:border-amber-500/60 transition-colors cursor-pointer"
+        >
+          <div className="font-mono text-[10px] font-semibold uppercase tracking-wide text-amber-600 dark:text-amber-400">
+            03 · Offline &amp; Online AI
+          </div>
+          <div className="text-sm font-semibold text-slate-900 dark:text-slate-100 mt-1">
+            Programming Workspace
+          </div>
+          <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-1">
+            Generate &amp; fix code only (no code runner). DS/ML offline + all fields online.
+          </p>
+        </button>
+      </div>
+
       {/* Main Command Workspace */}
       <form
         onSubmit={handleRunAgent}
@@ -634,7 +694,7 @@ export const AgentView: React.FC<AgentViewProps> = ({
                   : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
               }`}
             >
-              New App
+              New APK
             </button>
             <button
               type="button"
@@ -646,7 +706,7 @@ export const AgentView: React.FC<AgentViewProps> = ({
                   : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
               }`}
             >
-              {activeProject ? `Update ${activeProject.name}` : 'Update App'}
+              {activeProject ? `Update ${activeProject.name}` : 'Update APK'}
             </button>
           </div>
 

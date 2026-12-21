@@ -1,0 +1,1408 @@
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  AlertCircle,
+  Check,
+  CheckCircle2,
+  Cpu,
+  Download,
+  FileCode2,
+  FilePlus2,
+  FolderOpen,
+  GitCompare,
+  Globe,
+  Loader2,
+  RefreshCw,
+  RotateCcw,
+  Save,
+  Search,
+  Sparkles,
+  Trash2,
+  Upload,
+  WifiOff,
+  X,
+} from 'lucide-react';
+import {
+  computeLineDiff,
+  detectFileLanguage,
+  isSafeRelativePath,
+  normalizeRelativePath,
+  runStaticCodeInspection,
+  shouldIgnoreWorkspacePath,
+  StaticIssueFinding,
+} from '../../services/workspaceDiff';
+import {
+  DEFAULT_LOCAL_MODEL_CATALOG,
+  exportWorkspaceZip,
+  isRunningInsideApk,
+  LocalAiRuntimeStatus,
+  LocalServerHealth,
+  OFFLINE_DS_PROMPTS,
+  ONLINE_PROGRAMMING_FIELDS,
+  openBrowserDirectory,
+  probeLocalInferenceServer,
+  runLocalServerInference,
+  runOnlineWorkspaceAssistant,
+  saveBrowserFileHandle,
+  supportsBrowserDirectoryPicker,
+  WorkspaceAiResponse,
+  WorkspaceFile,
+  WorkspaceMode,
+  WorkspaceProposedChange,
+  WorkspaceTask,
+} from '../../services/programmingWorkspaceService';
+import {
+  deleteLocalGgufModel,
+  downloadLocalGgufModel,
+  fetchLocalAiStatus,
+  listSafWorkspaceFiles,
+  pickPhoneSafFolder,
+  readSafWorkspaceFile,
+  subscribeLocalModelProgress,
+  writeSafWorkspaceFile,
+} from '../../services/mobileDeviceBridge';
+
+interface ProgrammingWorkspaceViewProps {
+  onNotify: (msg: string) => void;
+}
+
+type MobileTab = 'files' | 'editor' | 'assistant' | 'changes';
+
+interface UndoSnapshot {
+  path: string;
+  hadFile: boolean;
+  previousContent: string;
+}
+
+const TASK_OPTIONS: Array<{ id: WorkspaceTask; label: string }> = [
+  { id: 'generate', label: 'Generate Code' },
+  { id: 'fix', label: 'Find & Fix Issues' },
+  { id: 'explain', label: 'Explain Code' },
+  { id: 'modify_selection', label: 'Modify Selection' },
+  { id: 'scaffold', label: 'Missing Files / Structure' },
+];
+
+export const ProgrammingWorkspaceView: React.FC<ProgrammingWorkspaceViewProps> = ({ onNotify }) => {
+  const inApk = isRunningInsideApk();
+
+  const [mode, setMode] = useState<WorkspaceMode>('online');
+  const [mobileTab, setMobileTab] = useState<MobileTab>('assistant');
+  const [workspaceName, setWorkspaceName] = useState<string>('Untitled Workspace');
+  const [safTreeUri, setSafTreeUri] = useState<string | null>(null);
+  const [files, setFiles] = useState<WorkspaceFile[]>([]);
+  const [activePath, setActivePath] = useState<string>('');
+  const [fileFilter, setFileFilter] = useState('');
+  const [showNewFile, setShowNewFile] = useState(false);
+  const [newFilePath, setNewFilePath] = useState('');
+  const [selectedSnippet, setSelectedSnippet] = useState('');
+  const [includeSiblings, setIncludeSiblings] = useState(true);
+
+  const [task, setTask] = useState<WorkspaceTask>('generate');
+  const [field, setField] = useState<string>('auto');
+  const [prompt, setPrompt] = useState('');
+  const [busy, setBusy] = useState<string | null>(null);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [aiResponse, setAiResponse] = useState<WorkspaceAiResponse | null>(null);
+  const [pendingChanges, setPendingChanges] = useState<WorkspaceProposedChange[]>([]);
+  const [undoStack, setUndoStack] = useState<UndoSnapshot[]>([]);
+  const [staticFindings, setStaticFindings] = useState<StaticIssueFinding[] | null>(null);
+
+  // Genuine Local AI Model Runtime State
+  const [localStatus, setLocalStatus] = useState<LocalAiRuntimeStatus>({
+    source: inApk ? 'native-android' : 'browser-sandbox',
+    nativeRuntimePresent: false,
+    runtimeDetail: inApk
+      ? 'Tap Refresh Runtime to inspect device RAM, storage, and packaged llama.cpp runtime.'
+      : 'Browser mode cannot store GGUF models in Android app-private storage or load native libllama_jni.so. Connect a local 127.0.0.1 Ollama/llama.cpp server, or use Online AI.',
+    totalRamMb: 0,
+    availableRamMb: 0,
+    freeStorageMb: 0,
+    modelsDir: 'filesDir/local-ai/models',
+    models: DEFAULT_LOCAL_MODEL_CATALOG,
+  });
+  const [modelProgress, setModelProgress] = useState<{ modelId: string; percent: number; message: string } | null>(null);
+  const [localServerUrl, setLocalServerUrl] = useState('http://127.0.0.1:11434');
+  const [localServerHealth, setLocalServerHealth] = useState<LocalServerHealth | null>(null);
+  const [selectedLocalModel, setSelectedLocalModel] = useState('');
+
+  const editorRef = useRef<HTMLTextAreaElement | null>(null);
+  const folderInputRef = useRef<HTMLInputElement | null>(null);
+  const filesInputRef = useRef<HTMLInputElement | null>(null);
+
+  const activeFile = useMemo(
+    () => files.find((f) => f.path === activePath) || null,
+    [files, activePath]
+  );
+
+  const filteredFiles = useMemo(() => {
+    const q = fileFilter.trim().toLowerCase();
+    return q ? files.filter((f) => f.path.toLowerCase().includes(q)) : files;
+  }, [files, fileFilter]);
+
+  const pendingOnly = useMemo(
+    () => pendingChanges.filter((c) => c.status === 'pending'),
+    [pendingChanges]
+  );
+
+  useEffect(() => {
+    let active = true;
+    let removeFn: (() => Promise<void>) | null = null;
+    void subscribeLocalModelProgress((ev) => {
+      if (active) setModelProgress(ev);
+    }).then((unsub) => {
+      if (active) removeFn = unsub;
+      else void unsub();
+    });
+    return () => {
+      active = false;
+      if (removeFn) void removeFn();
+    };
+  }, []);
+
+  const refreshLocalRuntime = async () => {
+    setBusy('local-status');
+    setErrorMsg(null);
+    try {
+      const res = await fetchLocalAiStatus();
+      if (res.ok) {
+        setLocalStatus({ source: 'native-android', ...res.data });
+        onNotify('Refreshed device RAM, storage, and local model status.');
+      } else {
+        setErrorMsg(res.error);
+      }
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const handleDownloadModel = async (modelId: string) => {
+    setBusy(`dl-${modelId}`);
+    setErrorMsg(null);
+    setModelProgress({ modelId, percent: 0, message: `Starting ${modelId} download…` });
+    try {
+      const res = await downloadLocalGgufModel(modelId);
+      if (!res.ok) {
+        setErrorMsg(res.error);
+        setModelProgress(null);
+        return;
+      }
+      onNotify(`Downloaded & verified ${modelId} (SHA-256: ${res.sha256.slice(0, 12)}…).`);
+      await refreshLocalRuntime();
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const handleDeleteModel = async (modelId: string) => {
+    setBusy(`del-${modelId}`);
+    try {
+      const ok = await deleteLocalGgufModel(modelId);
+      if (ok) {
+        onNotify(`Deleted local model ${modelId}.`);
+        await refreshLocalRuntime();
+      } else {
+        setErrorMsg('Could not delete model file.');
+      }
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const handleCheckLocalServer = async () => {
+    setBusy('probe-server');
+    setErrorMsg(null);
+    try {
+      const health = await probeLocalInferenceServer(localServerUrl);
+      setLocalServerHealth(health);
+      if (health.reachable) {
+        if (health.models.length > 0 && !selectedLocalModel) {
+          setSelectedLocalModel(health.models[0]);
+        }
+        onNotify(`Connected to local ${health.provider} server (${health.models.length} model(s)).`);
+      } else {
+        setErrorMsg(health.error || 'Local inference server not reachable.');
+      }
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const handleOpenFolder = async () => {
+    setErrorMsg(null);
+    if (inApk) {
+      setBusy('open-folder');
+      try {
+        const picked = await pickPhoneSafFolder();
+        if (!picked.ok) {
+          setErrorMsg(picked.error);
+          return;
+        }
+        const listRes = await listSafWorkspaceFiles(picked.uri);
+        if (!listRes.ok) {
+          setErrorMsg(listRes.error);
+          return;
+        }
+        const loaded: WorkspaceFile[] = [];
+        for (const entry of listRes.files.slice(0, 80)) {
+          const readRes = await readSafWorkspaceFile(picked.uri, entry.path);
+          if (readRes.ok) {
+            loaded.push({
+              path: normalizeRelativePath(entry.path),
+              content: readRes.content,
+              originalContent: readRes.content,
+              source: 'saf',
+            });
+          }
+        }
+        setSafTreeUri(picked.uri);
+        setWorkspaceName('Android SAF Folder');
+        setFiles(loaded);
+        setActivePath(loaded[0]?.path || '');
+        setPendingChanges([]);
+        setStaticFindings(null);
+        setMobileTab('files');
+        onNotify(`Loaded ${loaded.length} readable file(s) from SAF storage.`);
+      } finally {
+        setBusy(null);
+      }
+      return;
+    }
+
+    if (supportsBrowserDirectoryPicker()) {
+      setBusy('open-folder');
+      try {
+        const result = await openBrowserDirectory();
+        setSafTreeUri(null);
+        setWorkspaceName(result.folderName);
+        setFiles(result.files);
+        setActivePath(result.files[0]?.path || '');
+        setPendingChanges([]);
+        setStaticFindings(null);
+        setMobileTab('files');
+        onNotify(`Opened folder "${result.folderName}" (${result.files.length} file(s)).`);
+      } catch (err) {
+        if (err instanceof Error && err.name !== 'AbortError') {
+          setErrorMsg(err.message);
+        }
+      } finally {
+        setBusy(null);
+      }
+      return;
+    }
+
+    folderInputRef.current?.click();
+  };
+
+  const handleImportFileList = async (list: FileList | null, fromFolder: boolean) => {
+    if (!list || list.length === 0) return;
+    setBusy('import-files');
+    setErrorMsg(null);
+    try {
+      const collected: WorkspaceFile[] = [];
+      let detectedName = fromFolder ? 'Imported Folder' : workspaceName;
+      for (const fileObj of Array.from(list).slice(0, 150)) {
+        const relRaw =
+          fromFolder && (fileObj as File & { webkitRelativePath?: string }).webkitRelativePath
+            ? (fileObj as File & { webkitRelativePath?: string }).webkitRelativePath!
+            : fileObj.name;
+        const parts = normalizeRelativePath(relRaw).split('/');
+        if (fromFolder && parts.length > 1) {
+          detectedName = parts[0];
+        }
+        const rel = fromFolder && parts.length > 1 ? parts.slice(1).join('/') : parts.join('/');
+        if (!isSafeRelativePath(rel) || shouldIgnoreWorkspacePath(rel)) continue;
+        if (fileObj.size > 512 * 1024) continue;
+        const content = await fileObj.text();
+        collected.push({
+          path: rel,
+          content,
+          originalContent: content,
+          source: 'memory',
+        });
+      }
+      if (fromFolder) {
+        setSafTreeUri(null);
+        setWorkspaceName(detectedName);
+        setFiles(collected.sort((a, b) => a.path.localeCompare(b.path)));
+        setActivePath(collected[0]?.path || '');
+        setPendingChanges([]);
+      } else {
+        setFiles((prev) => {
+          const map = new Map(prev.map((f) => [f.path, f]));
+          for (const item of collected) map.set(item.path, item);
+          return Array.from(map.values()).sort((a, b) => a.path.localeCompare(b.path));
+        });
+        if (!activePath && collected[0]) setActivePath(collected[0].path);
+      }
+      setStaticFindings(null);
+      setMobileTab('files');
+      onNotify(`Loaded ${collected.length} file(s).`);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Failed reading selected files.');
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const handleCreateNewFile = (e: React.FormEvent) => {
+    e.preventDefault();
+    const cleaned = normalizeRelativePath(newFilePath);
+    if (!isSafeRelativePath(cleaned)) {
+      setErrorMsg('Enter a valid relative file path (e.g., src/train.py or utils/clean.py).');
+      return;
+    }
+    if (files.some((f) => f.path === cleaned)) {
+      setActivePath(cleaned);
+      setShowNewFile(false);
+      setNewFilePath('');
+      return;
+    }
+    const created: WorkspaceFile = {
+      path: cleaned,
+      content: '',
+      originalContent: '',
+      source: safTreeUri ? 'saf' : 'memory',
+      isNew: true,
+      modified: true,
+    };
+    setFiles((prev) => [...prev, created].sort((a, b) => a.path.localeCompare(b.path)));
+    setActivePath(cleaned);
+    setNewFilePath('');
+    setShowNewFile(false);
+    setMobileTab('editor');
+    onNotify(`Created ${cleaned}`);
+  };
+
+  const handleEditorChange = (value: string) => {
+    if (!activePath) return;
+    setFiles((prev) =>
+      prev.map((f) =>
+        f.path === activePath ? { ...f, content: value, modified: value !== f.originalContent || f.isNew } : f
+      )
+    );
+  };
+
+  const handleCaptureSelection = () => {
+    const el = editorRef.current;
+    if (!el) return;
+    const start = el.selectionStart ?? 0;
+    const end = el.selectionEnd ?? 0;
+    const snippet = end > start ? el.value.slice(start, end) : '';
+    setSelectedSnippet(snippet);
+  };
+
+  const persistFileToDiskIfSupported = async (file: WorkspaceFile): Promise<boolean> => {
+    if (safTreeUri && file.source === 'saf') {
+      const res = await writeSafWorkspaceFile(safTreeUri, file.path, file.content);
+      if (!res.ok) throw new Error(res.error);
+      return true;
+    }
+    if (file.fsHandle) {
+      return saveBrowserFileHandle(file);
+    }
+    return false;
+  };
+
+  const handleSaveActiveFile = async () => {
+    if (!activeFile) return;
+    setBusy('save-file');
+    setErrorMsg(null);
+    try {
+      const wroteDisk = await persistFileToDiskIfSupported(activeFile);
+      setFiles((prev) =>
+        prev.map((f) =>
+          f.path === activeFile.path
+            ? { ...f, originalContent: f.content, modified: false, isNew: false }
+            : f
+        )
+      );
+      onNotify(
+        wroteDisk
+          ? `Saved ${activeFile.path} directly to storage.`
+          : `Saved ${activeFile.path} in workspace. Use Export ZIP to download changes.`
+      );
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Failed saving file.');
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const handleRevertActiveFile = () => {
+    if (!activeFile) return;
+    setFiles((prev) =>
+      prev.map((f) =>
+        f.path === activeFile.path
+          ? { ...f, content: f.originalContent, modified: false }
+          : f
+      )
+    );
+    onNotify(`Reverted ${activeFile.path} to last saved state.`);
+  };
+
+  const handleExportZip = async () => {
+    if (files.length === 0) {
+      setErrorMsg('Open or create at least one file before exporting.');
+      return;
+    }
+    setBusy('export-zip');
+    try {
+      const name = await exportWorkspaceZip(workspaceName, files);
+      onNotify(`Exported ${name}`);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'ZIP export failed.');
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const handleRunStaticCheck = () => {
+    if (!activeFile) {
+      setErrorMsg('Select a file in the editor to inspect.');
+      return;
+    }
+    const findings = runStaticCodeInspection(activeFile.path, activeFile.content);
+    setStaticFindings(findings);
+    setMobileTab('assistant');
+    onNotify(
+      findings.length === 0
+        ? `Static check passed for ${activeFile.path} (no heuristic errors found).`
+        : `Static check found ${findings.length} item(s) in ${activeFile.path}.`
+    );
+  };
+
+  const collectContextFiles = (): Array<{ path: string; content: string }> => {
+    const picked: Array<{ path: string; content: string }> = [];
+    if (activeFile) {
+      picked.push({ path: activeFile.path, content: activeFile.content });
+    }
+    if (includeSiblings) {
+      for (const f of files) {
+        if (f.path === activePath) continue;
+        if (picked.length >= 6) break;
+        if (f.content.length <= 24000) {
+          picked.push({ path: f.path, content: f.content });
+        }
+      }
+    }
+    return picked;
+  };
+
+  const handleAskAssistant = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const cleanedPrompt = prompt.trim();
+    if (!cleanedPrompt) return;
+    if (task === 'modify_selection' && !selectedSnippet.trim()) {
+      setErrorMsg('Highlight a code snippet in the Editor first when using "Modify Selection".');
+      return;
+    }
+
+    setBusy('assistant');
+    setErrorMsg(null);
+    try {
+      const contextFiles = collectContextFiles();
+      if (mode === 'online') {
+        const res = await runOnlineWorkspaceAssistant({
+          prompt: cleanedPrompt,
+          task,
+          field,
+          activeFilePath: activePath,
+          selectedCode: task === 'modify_selection' ? selectedSnippet : '',
+          files: contextFiles,
+        });
+        if (!res.ok) {
+          setErrorMsg(res.error);
+          return;
+        }
+        setAiResponse(res.data);
+        setPendingChanges(res.data.changes);
+        if (res.data.changes.length > 0) {
+          setMobileTab('changes');
+          onNotify(`Proposed ${res.data.changes.length} file change(s). Review diff before applying.`);
+        } else {
+          onNotify('Online AI analysis ready.');
+        }
+      } else {
+        // Offline AI: STRICTLY requires a genuine local model server or native llama.cpp runtime.
+        // Never pretends rule-based templates are AI output.
+        if (localServerHealth?.reachable && localServerHealth.provider !== 'unknown' && selectedLocalModel) {
+          const res = await runLocalServerInference({
+            endpoint: localServerHealth.endpoint,
+            provider: localServerHealth.provider,
+            model: selectedLocalModel,
+            task,
+            prompt: cleanedPrompt,
+            activeFilePath: activePath,
+            selectedCode: task === 'modify_selection' ? selectedSnippet : '',
+            files: contextFiles,
+          });
+          if (!res.ok) {
+            setErrorMsg(res.error);
+            return;
+          }
+          setAiResponse(res.data);
+          setPendingChanges(res.data.changes);
+          if (res.data.changes.length > 0) {
+            setMobileTab('changes');
+            onNotify(`Local model proposed ${res.data.changes.length} change(s). Review before applying.`);
+          } else {
+            onNotify('Local offline model response ready.');
+          }
+          return;
+        }
+
+        setErrorMsg(
+          localStatus.nativeRuntimePresent
+            ? 'Native runtime detected, but JNI binding verification is pending on a physical device. Connect a local 127.0.0.1 Ollama/llama.cpp server below, or switch to Online AI.'
+            : 'No genuine local AI model runtime is active right now. Connect a local 127.0.0.1 Ollama/llama.cpp server in the Offline Model panel (or use the deterministic Static Check for syntax/ML checks without AI, or switch to Online AI).'
+        );
+      }
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const applySingleChange = async (chg: WorkspaceProposedChange) => {
+    if (!isSafeRelativePath(chg.path)) {
+      setErrorMsg(`Blocked unsafe path: ${chg.path}`);
+      return;
+    }
+    const existing = files.find((f) => f.path === chg.path);
+    setUndoStack((prev) => [
+      {
+        path: chg.path,
+        hadFile: Boolean(existing),
+        previousContent: existing?.content ?? '',
+      },
+      ...prev,
+    ].slice(0, 20));
+
+    const updatedFile: WorkspaceFile = existing
+      ? { ...existing, content: chg.content, modified: true }
+      : {
+          path: chg.path,
+          content: chg.content,
+          originalContent: '',
+          source: safTreeUri ? 'saf' : 'memory',
+          modified: true,
+          isNew: true,
+        };
+
+    let wroteDisk = false;
+    try {
+      wroteDisk = await persistFileToDiskIfSupported(updatedFile);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : `Applied in memory, but failed saving ${chg.path} to disk.`);
+    }
+
+    setFiles((prev) => {
+      const next = prev.filter((f) => f.path !== chg.path);
+      next.push({
+        ...updatedFile,
+        originalContent: wroteDisk ? updatedFile.content : updatedFile.originalContent,
+        modified: !wroteDisk,
+        isNew: wroteDisk ? false : updatedFile.isNew,
+      });
+      return next.sort((a, b) => a.path.localeCompare(b.path));
+    });
+    setPendingChanges((prev) => prev.map((c) => (c.id === chg.id ? { ...c, status: 'applied' } : c)));
+    setActivePath(chg.path);
+    onNotify(wroteDisk ? `Applied & saved ${chg.path}` : `Applied ${chg.path} (remember to Export ZIP)`);
+  };
+
+  const handleApplyAllPending = async () => {
+    for (const chg of pendingOnly) {
+      await applySingleChange(chg);
+    }
+  };
+
+  const handleRejectChange = (id: string) => {
+    setPendingChanges((prev) => prev.map((c) => (c.id === id ? { ...c, status: 'rejected' } : c)));
+  };
+
+  const handleUndoLastApply = () => {
+    const [latest, ...rest] = undoStack;
+    if (!latest) return;
+    setUndoStack(rest);
+    setFiles((prev) => {
+      if (!latest.hadFile) return prev.filter((f) => f.path !== latest.path);
+      return prev.map((f) =>
+        f.path === latest.path ? { ...f, content: latest.previousContent, modified: true } : f
+      );
+    });
+    onNotify(`Reverted last applied change on ${latest.path}.`);
+  };
+
+  return (
+    <div className="flex flex-col gap-4 max-w-[1360px] mx-auto">
+      {/* Hidden browser file inputs */}
+      <input
+        ref={folderInputRef}
+        type="file"
+        multiple
+        className="hidden"
+        // @ts-expect-error webkitdirectory is supported by Chromium/Safari/Firefox mobile browsers
+        webkitdirectory=""
+        onChange={(e) => {
+          void handleImportFileList(e.target.files, true);
+          e.target.value = '';
+        }}
+      />
+      <input
+        ref={filesInputRef}
+        type="file"
+        multiple
+        className="hidden"
+        onChange={(e) => {
+          void handleImportFileList(e.target.files, false);
+          e.target.value = '';
+        }}
+      />
+
+      {/* Top Workspace Control Bar */}
+      <div className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-4 flex flex-col gap-3">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="space-y-0.5 min-w-0">
+            <div className="flex flex-wrap items-center gap-2">
+              <h1 className="text-base sm:text-lg font-semibold text-slate-900 dark:text-slate-50">
+                Programming Workspace
+              </h1>
+              <span className="font-mono text-[10px] font-semibold uppercase tracking-wide text-teal-600 dark:text-teal-400">
+                Generation &amp; Fixing Only · No Code Runner
+              </span>
+            </div>
+            <p className="text-xs text-slate-500 dark:text-slate-400 truncate">
+              {workspaceName} · {files.length} file(s)
+              {safTreeUri ? ' · Android SAF Linked' : ''}
+            </p>
+          </div>
+
+          {/* Offline vs Online AI Switch */}
+          <div className="flex items-center gap-1 p-1 rounded-xl bg-slate-100 dark:bg-slate-800">
+            <button
+              type="button"
+              onClick={() => {
+                setMode('offline');
+                setErrorMsg(null);
+              }}
+              className={`min-h-[38px] inline-flex items-center gap-1.5 px-3 text-xs font-medium rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                mode === 'offline'
+                  ? 'bg-white dark:bg-slate-950 text-amber-600 dark:text-amber-400 shadow-sm'
+                  : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
+              }`}
+            >
+              <WifiOff className="w-3.5 h-3.5" />
+              Offline AI (DS / ML)
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setMode('online');
+                setErrorMsg(null);
+              }}
+              className={`min-h-[38px] inline-flex items-center gap-1.5 px-3 text-xs font-medium rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                mode === 'online'
+                  ? 'bg-white dark:bg-slate-950 text-teal-600 dark:text-teal-400 shadow-sm'
+                  : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
+              }`}
+            >
+              <Globe className="w-3.5 h-3.5" />
+              Online AI (All Fields)
+            </button>
+          </div>
+        </div>
+
+        {/* Project File Actions */}
+        <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-slate-100 dark:border-slate-800 text-xs">
+          <button
+            type="button"
+            onClick={() => void handleOpenFolder()}
+            disabled={busy !== null}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 font-medium text-white bg-teal-600 hover:bg-teal-500 rounded-lg cursor-pointer disabled:opacity-50"
+          >
+            <FolderOpen className="w-3.5 h-3.5" />
+            {inApk ? 'Open Folder (SAF / SD)' : 'Open Project Folder'}
+          </button>
+          <button
+            type="button"
+            onClick={() => filesInputRef.current?.click()}
+            disabled={busy !== null}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 font-medium rounded-lg border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+          >
+            <Upload className="w-3.5 h-3.5" />
+            Import Files
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setShowNewFile(true);
+              setMobileTab('files');
+            }}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 font-medium rounded-lg border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+          >
+            <FilePlus2 className="w-3.5 h-3.5" />
+            New File
+          </button>
+          <button
+            type="button"
+            onClick={() => void handleExportZip()}
+            disabled={files.length === 0 || busy !== null}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 font-medium rounded-lg border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer disabled:opacity-40"
+          >
+            <Download className="w-3.5 h-3.5" />
+            Export ZIP
+          </button>
+          {undoStack.length > 0 && (
+            <button
+              type="button"
+              onClick={handleUndoLastApply}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 font-medium rounded-lg border border-amber-500/40 text-amber-700 dark:text-amber-300 hover:bg-amber-500/10 cursor-pointer ml-auto"
+            >
+              <RotateCcw className="w-3.5 h-3.5" />
+              Undo Last Apply
+            </button>
+          )}
+        </div>
+
+        {/* Mobile Tab Switcher */}
+        <div className="grid grid-cols-4 gap-1 lg:hidden pt-1 text-xs">
+          {(
+            [
+              { id: 'files', label: `Files (${files.length})` },
+              { id: 'editor', label: 'Editor' },
+              { id: 'assistant', label: 'AI Assist' },
+              { id: 'changes', label: `Diff (${pendingOnly.length})` },
+            ] as const
+          ).map((tab) => (
+            <button
+              key={tab.id}
+              type="button"
+              onClick={() => setMobileTab(tab.id)}
+              className={`py-2 px-1 rounded-lg font-medium border cursor-pointer truncate ${
+                mobileTab === tab.id
+                  ? 'border-teal-500 bg-teal-500/10 text-teal-700 dark:text-teal-300'
+                  : 'border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-400'
+              }`}
+            >
+              {tab.label}
+            </button>
+          ))}
+        </div>
+
+        {errorMsg && (
+          <div className="p-3 rounded-lg bg-rose-500/10 border border-rose-500/30 text-xs text-rose-700 dark:text-rose-300 flex items-start justify-between gap-2">
+            <div className="flex items-start gap-2">
+              <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+              <span>{errorMsg}</span>
+            </div>
+            <button type="button" onClick={() => setErrorMsg(null)} aria-label="Dismiss" className="cursor-pointer">
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        )}
+      </div>
+
+      {/* Main Responsive Workspace Grid */}
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
+        {/* FILES PANE */}
+        <section
+          className={`lg:col-span-3 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 overflow-hidden ${
+            mobileTab === 'files' ? 'block' : 'hidden lg:block'
+          }`}
+        >
+          <div className="p-3 border-b border-slate-200 dark:border-slate-800 space-y-2">
+            <div className="flex items-center justify-between text-xs font-semibold text-slate-900 dark:text-slate-100">
+              <span>Project Files</span>
+              {files.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setFiles([]);
+                    setActivePath('');
+                    setPendingChanges([]);
+                    setSafTreeUri(null);
+                    setWorkspaceName('Untitled Workspace');
+                  }}
+                  className="text-[11px] font-normal text-slate-400 hover:text-rose-500 cursor-pointer"
+                >
+                  Clear
+                </button>
+              )}
+            </div>
+            <div className="relative">
+              <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
+              <input
+                type="text"
+                value={fileFilter}
+                onChange={(e) => setFileFilter(e.target.value)}
+                placeholder="Filter files..."
+                className="w-full pl-8 pr-2.5 py-1.5 text-xs rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800"
+              />
+            </div>
+            {showNewFile && (
+              <form onSubmit={handleCreateNewFile} className="flex gap-1.5">
+                <input
+                  type="text"
+                  value={newFilePath}
+                  onChange={(e) => setNewFilePath(e.target.value)}
+                  placeholder="src/model.py"
+                  className="flex-1 min-w-0 px-2.5 py-1.5 text-xs font-mono rounded-lg bg-slate-50 dark:bg-slate-950 border border-teal-500/50"
+                />
+                <button
+                  type="submit"
+                  className="px-2.5 py-1.5 text-xs font-medium text-white bg-teal-600 rounded-lg cursor-pointer"
+                >
+                  Add
+                </button>
+              </form>
+            )}
+          </div>
+
+          <div className="max-h-[460px] overflow-y-auto divide-y divide-slate-100 dark:divide-slate-800/80">
+            {filteredFiles.length === 0 ? (
+              <div className="p-5 text-center text-xs text-slate-400 space-y-2">
+                <FileCode2 className="w-6 h-6 mx-auto opacity-50" />
+                <p>Open a project folder, import files, or create a new file to inspect and edit.</p>
+              </div>
+            ) : (
+              filteredFiles.map((f) => {
+                const isActive = f.path === activePath;
+                const hasPending = pendingOnly.some((c) => c.path === f.path);
+                return (
+                  <button
+                    key={f.path}
+                    type="button"
+                    onClick={() => {
+                      setActivePath(f.path);
+                      setSelectedSnippet('');
+                      setMobileTab('editor');
+                    }}
+                    className={`w-full px-3 py-2.5 text-left text-xs flex items-center justify-between gap-2 cursor-pointer transition-colors ${
+                      isActive
+                        ? 'bg-teal-500/10 text-teal-700 dark:text-teal-300 font-medium'
+                        : 'text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800/60'
+                    }`}
+                  >
+                    <span className="font-mono truncate">{f.path}</span>
+                    <span className="flex items-center gap-1 shrink-0 font-mono text-[10px]">
+                      {hasPending && <span className="text-amber-500">DIFF</span>}
+                      {f.modified && <span className="text-teal-500">●</span>}
+                    </span>
+                  </button>
+                );
+              })
+            )}
+          </div>
+        </section>
+
+        {/* EDITOR PANE */}
+        <section
+          className={`lg:col-span-5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 overflow-hidden flex flex-col ${
+            mobileTab === 'editor' ? 'flex' : 'hidden lg:flex'
+          }`}
+        >
+          <div className="px-3.5 py-2.5 border-b border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2 text-xs">
+            <div className="min-w-0">
+              <div className="font-mono font-medium text-slate-900 dark:text-slate-100 truncate">
+                {activeFile ? activeFile.path : 'No file selected'}
+              </div>
+              {activeFile && (
+                <div className="text-[10px] text-slate-400 font-mono">
+                  {detectFileLanguage(activeFile.path)} · {activeFile.content.split('\n').length} lines
+                  {selectedSnippet ? ` · ${selectedSnippet.length} chars selected` : ''}
+                </div>
+              )}
+            </div>
+            <div className="flex items-center gap-1.5 shrink-0">
+              <button
+                type="button"
+                onClick={handleRunStaticCheck}
+                disabled={!activeFile}
+                className="px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-40 cursor-pointer"
+                title="Deterministic syntax and ML pitfall check (Not AI)"
+              >
+                Static Check
+              </button>
+              <button
+                type="button"
+                onClick={handleRevertActiveFile}
+                disabled={!activeFile || !activeFile.modified}
+                className="px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-40 cursor-pointer"
+              >
+                Revert
+              </button>
+              <button
+                type="button"
+                onClick={() => void handleSaveActiveFile()}
+                disabled={!activeFile || busy !== null}
+                className="inline-flex items-center gap-1 px-2.5 py-1.5 font-medium text-white bg-teal-600 hover:bg-teal-500 rounded-lg disabled:opacity-40 cursor-pointer"
+              >
+                <Save className="w-3 h-3" />
+                Save
+              </button>
+            </div>
+          </div>
+
+          {activeFile ? (
+            <textarea
+              ref={editorRef}
+              value={activeFile.content}
+              onChange={(e) => handleEditorChange(e.target.value)}
+              onSelect={handleCaptureSelection}
+              onMouseUp={handleCaptureSelection}
+              onKeyUp={handleCaptureSelection}
+              spellCheck={false}
+              className="w-full min-h-[420px] flex-1 p-3.5 font-mono text-xs leading-relaxed bg-slate-950 text-slate-100 focus:outline-none resize-y"
+              placeholder="Write or paste code here. Highlight a section to use Modify Selection."
+            />
+          ) : (
+            <div className="min-h-[420px] flex items-center justify-center p-6 text-center text-xs text-slate-400">
+              Open a folder, import a file, or create a new file on the left to inspect and edit code. You can also ask the AI assistant to generate a fresh project structure directly.
+            </div>
+          )}
+        </section>
+
+        {/* AI ASSISTANT PANE */}
+        <section
+          className={`lg:col-span-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-4 space-y-4 ${
+            mobileTab === 'assistant' ? 'block' : 'hidden lg:block'
+          }`}
+        >
+          {/* Mode Disclosure Header */}
+          <div className="space-y-1">
+            <div className="flex items-center gap-2 text-sm font-semibold text-slate-900 dark:text-slate-100">
+              {mode === 'offline' ? (
+                <>
+                  <Cpu className="w-4 h-4 text-amber-500" />
+                  Offline Data Science &amp; ML Assistant
+                </>
+              ) : (
+                <>
+                  <Sparkles className="w-4 h-4 text-teal-500" />
+                  Online Full-Stack Programming Assistant
+                </>
+              )}
+            </div>
+            <p className="text-[11px] text-slate-500 dark:text-slate-400">
+              {mode === 'offline'
+                ? 'Specializes in Python, NumPy, Pandas, Matplotlib, Seaborn, Scikit-learn, PyTorch & ML debugging using a real local model (no fake rule-based AI).'
+                : 'Uses Gemini online for Kotlin, Java, Python, C/C++/C#, JS/TS, React, Node.js, SQL/APIs, Game Dev, Data Science, ML, Desktop & Mobile.'}
+            </p>
+          </div>
+
+          {/* Offline Local Model Runtime & Download Manager */}
+          {mode === 'offline' && (
+            <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 space-y-3 text-[11px]">
+              <div className="flex items-center justify-between gap-2">
+                <span className="font-semibold text-slate-900 dark:text-slate-100">
+                  Local AI Model Runtime (No Termux / PC Mandatory)
+                </span>
+                {inApk && (
+                  <button
+                    type="button"
+                    onClick={() => void refreshLocalRuntime()}
+                    disabled={busy !== null}
+                    className="inline-flex items-center gap-1 px-2 py-1 rounded border border-slate-300 dark:border-slate-700 cursor-pointer"
+                  >
+                    <RefreshCw className="w-3 h-3" />
+                    Check
+                  </button>
+                )}
+              </div>
+
+              <p className="text-slate-600 dark:text-slate-400">{localStatus.runtimeDetail}</p>
+
+              {localStatus.totalRamMb > 0 && (
+                <div className="font-mono text-[10px] text-slate-500">
+                  RAM: {localStatus.totalRamMb} MB total ({localStatus.availableRamMb} MB free) · Storage: {localStatus.freeStorageMb} MB free
+                </div>
+              )}
+
+              {/* Downloadable GGUF Model Catalog */}
+              <div className="space-y-1.5">
+                {localStatus.models.map((m) => (
+                  <div
+                    key={m.id}
+                    className="p-2 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 flex items-center justify-between gap-2"
+                  >
+                    <div className="min-w-0">
+                      <div className="font-medium text-slate-900 dark:text-slate-100 truncate">{m.displayName}</div>
+                      <div className="text-[10px] text-slate-500">
+                        ~{m.approxMb} MB · Min {Math.round(m.minRamMb / 1024)} GB RAM
+                      </div>
+                    </div>
+                    {m.installed ? (
+                      <button
+                        type="button"
+                        onClick={() => void handleDeleteModel(m.id)}
+                        disabled={busy !== null}
+                        className="p-1.5 text-rose-500 hover:bg-rose-500/10 rounded cursor-pointer"
+                        title="Delete model"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => void handleDownloadModel(m.id)}
+                        disabled={!inApk || busy !== null}
+                        className="inline-flex items-center gap-1 px-2 py-1 rounded border border-teal-500/40 text-teal-700 dark:text-teal-300 disabled:opacity-40 cursor-pointer shrink-0"
+                        title={inApk ? 'Download GGUF model when online' : 'Available inside the Android APK'}
+                      >
+                        {busy === `dl-${m.id}` ? (
+                          <Loader2 className="w-3 h-3 animate-spin" />
+                        ) : (
+                          <Download className="w-3 h-3" />
+                        )}
+                        Get
+                      </button>
+                    )}
+                  </div>
+                ))}
+              </div>
+
+              {modelProgress && busy?.startsWith('dl-') && (
+                <div className="space-y-1">
+                  <div className="flex justify-between font-mono text-[10px] text-slate-500">
+                    <span className="truncate pr-2">{modelProgress.message}</span>
+                    <span>{modelProgress.percent}%</span>
+                  </div>
+                  <div className="h-1.5 rounded-full bg-slate-200 dark:bg-slate-800 overflow-hidden">
+                    <div
+                      className="h-full bg-teal-500 transition-all"
+                      style={{ width: `${Math.max(0, Math.min(100, modelProgress.percent))}%` }}
+                    />
+                  </div>
+                </div>
+              )}
+
+              {/* Optional Local Loopback Server (Ollama / llama.cpp) */}
+              <div className="pt-2 border-t border-slate-200 dark:border-slate-800 space-y-2">
+                <div className="font-medium text-slate-800 dark:text-slate-200">
+                  Local Loopback Inference Server (Ollama / llama.cpp)
+                </div>
+                <div className="flex gap-1.5">
+                  <input
+                    type="text"
+                    value={localServerUrl}
+                    onChange={(e) => setLocalServerUrl(e.target.value)}
+                    placeholder="http://127.0.0.1:11434"
+                    className="flex-1 min-w-0 px-2.5 py-1.5 font-mono rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => void handleCheckLocalServer()}
+                    disabled={busy !== null}
+                    className="px-2.5 py-1.5 font-medium rounded-lg border border-slate-300 dark:border-slate-700 hover:bg-white dark:hover:bg-slate-800 cursor-pointer shrink-0"
+                  >
+                    {busy === 'probe-server' ? 'Checking…' : 'Connect'}
+                  </button>
+                </div>
+                {localServerHealth?.reachable && (
+                  <div className="space-y-1">
+                    <div className="font-mono text-[10px] text-teal-600 dark:text-teal-400">
+                      Connected ({localServerHealth.provider}) · {localServerHealth.models.length} model(s)
+                    </div>
+                    {localServerHealth.models.length > 0 && (
+                      <select
+                        value={selectedLocalModel}
+                        onChange={(e) => setSelectedLocalModel(e.target.value)}
+                        className="w-full px-2.5 py-1.5 font-mono rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700"
+                      >
+                        {localServerHealth.models.map((mn) => (
+                          <option key={mn} value={mn}>
+                            {mn}
+                          </option>
+                        ))}
+                      </select>
+                    )}
+                  </div>
+                )}
+              </div>
+            </div>
+          )}
+
+          {/* Task & Field Form */}
+          <form onSubmit={(e) => void handleAskAssistant(e)} className="space-y-3 text-xs">
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-1 gap-2">
+              <label className="space-y-1">
+                <span className="text-[11px] font-medium text-slate-600 dark:text-slate-400">Task</span>
+                <select
+                  value={task}
+                  onChange={(e) => setTask(e.target.value as WorkspaceTask)}
+                  className="w-full px-2.5 py-2 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800"
+                >
+                  {TASK_OPTIONS.map((opt) => (
+                    <option key={opt.id} value={opt.id}>
+                      {opt.label}
+                    </option>
+                  ))}
+                </select>
+              </label>
+
+              {mode === 'online' && (
+                <label className="space-y-1">
+                  <span className="text-[11px] font-medium text-slate-600 dark:text-slate-400">Field / Stack</span>
+                  <select
+                    value={field}
+                    onChange={(e) => setField(e.target.value)}
+                    className="w-full px-2.5 py-2 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800"
+                  >
+                    {ONLINE_PROGRAMMING_FIELDS.map((opt) => (
+                      <option key={opt.id} value={opt.id}>
+                        {opt.label}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              )}
+            </div>
+
+            {mode === 'offline' && (
+              <div className="flex flex-wrap gap-1.5">
+                {OFFLINE_DS_PROMPTS.map((chip) => (
+                  <button
+                    key={chip.label}
+                    type="button"
+                    onClick={() => setPrompt(chip.prompt)}
+                    className="px-2 py-1 text-[10px] rounded-md border border-slate-200 dark:border-slate-700 hover:border-teal-500/60 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
+                  >
+                    {chip.label}
+                  </button>
+                ))}
+              </div>
+            )}
+
+            <textarea
+              value={prompt}
+              onChange={(e) => setPrompt(e.target.value)}
+              rows={4}
+              placeholder={
+                mode === 'offline'
+                  ? 'Describe your Data Science / ML task, Pandas cleaning pipeline, Scikit-learn model, or bug to explain & fix…'
+                  : 'Describe what to build, explain, refactor, or fix across any language or framework…'
+              }
+              className="w-full p-3 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 focus:border-teal-500 focus:outline-none resize-y"
+            />
+
+            <div className="flex items-center justify-between gap-2">
+              <label className="inline-flex items-center gap-1.5 text-[11px] text-slate-600 dark:text-slate-400 cursor-pointer select-none">
+                <input
+                  type="checkbox"
+                  checked={includeSiblings}
+                  onChange={(e) => setIncludeSiblings(e.target.checked)}
+                  className="accent-teal-600"
+                />
+                Read related project files
+              </label>
+              <button
+                type="submit"
+                disabled={!prompt.trim() || busy !== null}
+                className="inline-flex items-center gap-1.5 px-4 py-2 font-medium text-white bg-teal-600 hover:bg-teal-500 rounded-lg disabled:opacity-40 cursor-pointer"
+              >
+                {busy === 'assistant' ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <Sparkles className="w-3.5 h-3.5" />
+                )}
+                {task === 'fix' ? 'Analyze & Propose Fix' : task === 'explain' ? 'Explain Code' : 'Generate Code'}
+              </button>
+            </div>
+          </form>
+
+          {/* Static Inspector Findings (explicitly NOT AI) */}
+          {staticFindings !== null && (
+            <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 space-y-2 text-[11px]">
+              <div className="font-semibold text-slate-900 dark:text-slate-100">
+                Static Code Inspector (Heuristic · Not AI)
+              </div>
+              {staticFindings.length === 0 ? (
+                <div className="text-teal-600 dark:text-teal-400 flex items-center gap-1.5">
+                  <CheckCircle2 className="w-3.5 h-3.5" />
+                  No delimiter, JSON, or common Python ML issues detected.
+                </div>
+              ) : (
+                <div className="space-y-2 max-h-48 overflow-y-auto">
+                  {staticFindings.map((f, idx) => (
+                    <div key={idx} className="p-2 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800">
+                      <div className="font-medium text-slate-900 dark:text-slate-100">
+                        <span className={f.severity === 'error' ? 'text-rose-500' : f.severity === 'warning' ? 'text-amber-500' : 'text-sky-500'}>
+                          [{f.severity.toUpperCase()}]
+                        </span>{' '}
+                        {f.title} {f.line ? `(L${f.line})` : ''}
+                      </div>
+                      <div className="text-slate-500 mt-0.5">{f.cause}</div>
+                      <div className="text-teal-700 dark:text-teal-300 mt-0.5">{f.suggestion}</div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* AI Response Summary & Issues */}
+          {aiResponse && (
+            <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-950 border border-teal-500/30 space-y-3 text-xs">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="font-semibold text-slate-900 dark:text-slate-100">
+                  {aiResponse.modelLabel || 'Assistant Response'}
+                </span>
+                {aiResponse.changes.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => setMobileTab('changes')}
+                    className="font-mono text-[10px] font-semibold text-teal-600 dark:text-teal-400 cursor-pointer"
+                  >
+                    {pendingOnly.length} pending diff(s)
+                  </button>
+                )}
+              </div>
+
+              {aiResponse.chosenStack.length > 0 && (
+                <div className="text-[11px] font-mono text-slate-500">
+                  Stack: {aiResponse.chosenStack.join(' · ')}
+                </div>
+              )}
+
+              <div className="text-slate-700 dark:text-slate-300 whitespace-pre-wrap leading-relaxed max-h-60 overflow-y-auto">
+                {aiResponse.summary}
+              </div>
+
+              {aiResponse.issues.length > 0 && (
+                <div className="space-y-1.5 pt-2 border-t border-slate-200 dark:border-slate-800">
+                  <div className="font-semibold text-[11px] text-slate-900 dark:text-slate-100">
+                    Issues Found ({aiResponse.issues.length})
+                  </div>
+                  {aiResponse.issues.map((iss, idx) => (
+                    <div key={idx} className="p-2 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-[11px]">
+                      <div className="font-medium text-slate-900 dark:text-slate-100">
+                        <span className={iss.severity === 'error' ? 'text-rose-500' : 'text-amber-500'}>
+                          [{iss.severity.toUpperCase()}]
+                        </span>{' '}
+                        {iss.title} — <span className="font-mono text-slate-400">{iss.filePath}{iss.line ? `:${iss.line}` : ''}</span>
+                      </div>
+                      <div className="text-slate-500 mt-0.5">{iss.cause}</div>
+                      <div className="text-teal-700 dark:text-teal-300 mt-0.5">{iss.suggestion}</div>
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              {aiResponse.notes.length > 0 && (
+                <ul className="list-disc pl-4 space-y-1 text-[11px] text-slate-500">
+                  {aiResponse.notes.map((n, i) => (
+                    <li key={i}>{n}</li>
+                  ))}
+                </ul>
+              )}
+            </div>
+          )}
+        </section>
+      </div>
+
+      {/* DIFF & CHANGE REVIEW PANEL (Always review before applying!) */}
+      <section
+        className={`rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 overflow-hidden ${
+          mobileTab === 'changes' || pendingChanges.length > 0 ? 'block' : 'hidden lg:block'
+        }`}
+      >
+        <div className="px-4 py-3 border-b border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2 text-sm font-semibold text-slate-900 dark:text-slate-100">
+            <GitCompare className="w-4 h-4 text-teal-500" />
+            Proposed File Changes (Review Diff Before Applying)
+          </div>
+          {pendingOnly.length > 1 && (
+            <button
+              type="button"
+              onClick={() => void handleApplyAllPending()}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-white bg-teal-600 hover:bg-teal-500 rounded-lg cursor-pointer"
+            >
+              <Check className="w-3.5 h-3.5" />
+              Apply All ({pendingOnly.length})
+            </button>
+          )}
+        </div>
+
+        {pendingChanges.length === 0 ? (
+          <div className="p-5 text-xs text-slate-400">
+            No proposed file changes yet. Ask the assistant to generate or fix code — every file edit will appear here as an exact line-by-line diff before touching your project.
+          </div>
+        ) : (
+          <div className="divide-y divide-slate-200 dark:divide-slate-800">
+            {pendingChanges.map((chg) => {
+              const existing = files.find((f) => f.path === chg.path);
+              const diff = computeLineDiff(existing?.content || '', chg.content);
+              return (
+                <div key={chg.id} className="p-4 space-y-2.5 text-xs">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="min-w-0">
+                      <div className="font-mono font-semibold text-slate-900 dark:text-slate-100">
+                        {chg.path}{' '}
+                        <span className="text-[10px] uppercase text-teal-600 dark:text-teal-400">
+                          [{existing ? 'modify' : 'create'}]
+                        </span>
+                        <span className="ml-2 text-[10px] text-emerald-600 dark:text-emerald-400">+{diff.added}</span>
+                        <span className="ml-1.5 text-[10px] text-rose-600 dark:text-rose-400">-{diff.removed}</span>
+                      </div>
+                      <div className="text-[11px] text-slate-500">{chg.reason}</div>
+                    </div>
+
+                    {chg.status === 'pending' ? (
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => handleRejectChange(chg.id)}
+                          className="px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                        >
+                          Reject
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => void applySingleChange(chg)}
+                          className="inline-flex items-center gap-1 px-3 py-1.5 font-medium text-white bg-teal-600 hover:bg-teal-500 rounded-lg cursor-pointer"
+                        >
+                          <Check className="w-3.5 h-3.5" />
+                          Apply Change
+                        </button>
+                      </div>
+                    ) : (
+                      <span
+                        className={`font-mono text-[10px] font-semibold uppercase ${
+                          chg.status === 'applied' ? 'text-teal-600 dark:text-teal-400' : 'text-slate-400'
+                        }`}
+                      >
+                        {chg.status}
+                      </span>
+                    )}
+                  </div>
+
+                  <div className="rounded-xl bg-slate-950 text-slate-200 font-mono text-[11px] overflow-x-auto max-h-64 border border-slate-800">
+                    {diff.lines.slice(0, 260).map((line, li) => (
+                      <div
+                        key={li}
+                        className={`px-3 py-0.5 whitespace-pre ${
+                          line.type === 'add'
+                            ? 'bg-emerald-500/15 text-emerald-300'
+                            : line.type === 'remove'
+                              ? 'bg-rose-500/15 text-rose-300'
+                              : 'text-slate-400'
+                        }`}
+                      >
+                        {line.type === 'add' ? '+ ' : line.type === 'remove' ? '- ' : '  '}
+                        {line.text}
+                      </div>
+                    ))}
+                    {diff.lines.length > 260 && (
+                      <div className="px-3 py-1.5 text-[10px] text-slate-500 border-t border-slate-800">
+                        Preview truncated to first 260 lines ({diff.lines.length} total).
+                      </div>
+                    )}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </section>
+    </div>
+  );
+};

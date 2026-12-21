@@ -136,11 +136,45 @@ interface MobileBuilderNative {
   }>;
   getBuildLogs(): Promise<{ ok: boolean; logs: string }>;
   pickSafFolder(): Promise<{ uri: string }>;
+  listWorkspaceFiles(params: { treeUri: string }): Promise<{ ok: boolean; files: Array<{ path: string; size: number }> }>;
+  readWorkspaceFile(params: { treeUri: string; relativePath: string }): Promise<{ ok: boolean; path: string; content: string }>;
+  writeWorkspaceFile(params: { treeUri: string; relativePath: string; content: string }): Promise<{ ok: boolean; path: string }>;
+  getLocalAiStatus(): Promise<{
+    nativeRuntimePresent: boolean;
+    runtimeDetail: string;
+    totalRamMb: number;
+    availableRamMb: number;
+    freeStorageMb: number;
+    modelsDir: string;
+    models: Array<{
+      id: 'qwen2.5-coder-0.5b' | 'qwen2.5-coder-1.5b' | 'qwen2.5-coder-3b';
+      displayName: string;
+      fileName: string;
+      approxMb: number;
+      minRamMb: number;
+      specialization: string;
+      installed: boolean;
+      sizeBytes: number;
+    }>;
+  }>;
+  downloadLocalModel(params: { modelId: string }): Promise<{
+    ok: boolean;
+    modelId: string;
+    filePath: string;
+    sizeBytes: number;
+    sha256: string;
+  }>;
+  deleteLocalModel(params: { modelId: string }): Promise<{ ok: boolean }>;
+  inferLocalModel(params: { modelId: string; prompt: string }): Promise<{ ok: boolean; output: string }>;
   installApk(params: { apkPath?: string; contentUri?: string }): Promise<{ launched: boolean; uri: string }>;
   openTermux(): Promise<{ launched: boolean }>;
   addListener(
     eventName: 'buildProgress',
     listenerFunc: (event: BuildProgressEvent) => void
+  ): Promise<{ remove: () => Promise<void> }>;
+  addListener(
+    eventName: 'localModelProgress',
+    listenerFunc: (event: { modelId: string; percent: number; message: string }) => void
   ): Promise<{ remove: () => Promise<void> }>;
 }
 
@@ -540,6 +574,128 @@ export async function openPhoneTermux(): Promise<{ ok: true } | { ok: false; err
     return { ok: true };
   } catch (err) {
     return { ok: false, error: err instanceof Error ? err.message : 'Optional Termux app is not installed.' };
+  }
+}
+
+export async function listSafWorkspaceFiles(treeUri: string): Promise<
+  { ok: true; files: Array<{ path: string; size: number }> } | { ok: false; error: string }
+> {
+  if (!isNativeApk()) {
+    return { ok: false, error: 'SAF folder listing runs inside the installed Nice App Factory Android APK.' };
+  }
+  try {
+    const res = await MobileBuilder.listWorkspaceFiles({ treeUri });
+    return { ok: true, files: res.files || [] };
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : 'Could not list SAF folder.' };
+  }
+}
+
+export async function readSafWorkspaceFile(
+  treeUri: string,
+  relativePath: string
+): Promise<{ ok: true; content: string } | { ok: false; error: string }> {
+  if (!isNativeApk()) {
+    return { ok: false, error: 'SAF file reading runs inside the installed Nice App Factory Android APK.' };
+  }
+  try {
+    const res = await MobileBuilder.readWorkspaceFile({ treeUri, relativePath });
+    return { ok: true, content: res.content };
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : 'Could not read SAF file.' };
+  }
+}
+
+export async function writeSafWorkspaceFile(
+  treeUri: string,
+  relativePath: string,
+  content: string
+): Promise<{ ok: true } | { ok: false; error: string }> {
+  if (!isNativeApk()) {
+    return { ok: false, error: 'SAF file saving runs inside the installed Nice App Factory Android APK.' };
+  }
+  try {
+    await MobileBuilder.writeWorkspaceFile({ treeUri, relativePath, content });
+    return { ok: true };
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : 'Could not write SAF file.' };
+  }
+}
+
+export async function fetchLocalAiStatus(): Promise<
+  | {
+      ok: true;
+      data: {
+        nativeRuntimePresent: boolean;
+        runtimeDetail: string;
+        totalRamMb: number;
+        availableRamMb: number;
+        freeStorageMb: number;
+        modelsDir: string;
+        models: Array<{
+          id: 'qwen2.5-coder-0.5b' | 'qwen2.5-coder-1.5b' | 'qwen2.5-coder-3b';
+          displayName: string;
+          fileName: string;
+          approxMb: number;
+          minRamMb: number;
+          specialization: string;
+          installed: boolean;
+          sizeBytes: number;
+        }>;
+      };
+    }
+  | { ok: false; error: string }
+> {
+  if (!isNativeApk()) {
+    return {
+      ok: false,
+      error: 'Direct on-device GGUF storage requires the installed Nice App Factory Android APK.',
+    };
+  }
+  try {
+    const data = await MobileBuilder.getLocalAiStatus();
+    return { ok: true, data };
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : 'Local AI status unavailable.' };
+  }
+}
+
+export async function downloadLocalGgufModel(modelId: string): Promise<
+  | { ok: true; filePath: string; sizeBytes: number; sha256: string }
+  | { ok: false; error: string }
+> {
+  if (!isNativeApk()) {
+    return { ok: false, error: 'Downloading GGUF models to device storage runs inside the Android APK.' };
+  }
+  try {
+    const res = await MobileBuilder.downloadLocalModel({ modelId });
+    return { ok: true, filePath: res.filePath, sizeBytes: res.sizeBytes, sha256: res.sha256 };
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : 'Model download failed.' };
+  }
+}
+
+export async function deleteLocalGgufModel(modelId: string): Promise<boolean> {
+  if (!isNativeApk()) return false;
+  try {
+    const res = await MobileBuilder.deleteLocalModel({ modelId });
+    return Boolean(res.ok);
+  } catch {
+    return false;
+  }
+}
+
+export async function subscribeLocalModelProgress(
+  listener: (event: { modelId: string; percent: number; message: string }) => void
+): Promise<() => Promise<void>> {
+  if (!isNativeApk()) return async () => {};
+  try {
+    const handle = await MobileBuilder.addListener('localModelProgress', listener);
+    return async () => {
+      await handle.remove();
+    };
+  } catch {
+    return async () => {};
   }
 }
 

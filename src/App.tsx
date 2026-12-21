@@ -8,6 +8,7 @@ import {
   Cpu,
   Database,
   Download,
+  FileCode2,
   FolderArchive,
   FolderKanban,
   Github,
@@ -30,6 +31,7 @@ import { AndroidProject, ModuleId } from './types/factory';
 import { exportAndroidProjectZip } from './services/androidGenerator';
 import { getApiJson, getApiUrl, isNativeApk } from './services/aiClient';
 import { AgentView } from './components/factory/AgentView';
+import { ProgrammingWorkspaceView } from './components/factory/ProgrammingWorkspaceView';
 import { ArchitectView } from './components/factory/ArchitectView';
 import { ChangesRebuildView } from './components/factory/ChangesRebuildView';
 import { DesignerView } from './components/factory/DesignerView';
@@ -50,6 +52,7 @@ const STORAGE_KEY_THEME = 'nice_app_factory_theme_v1';
 
 const NAV_ITEMS: { id: ModuleId; label: string; icon: React.ComponentType<{ className?: string }> }[] = [
   { id: 'agent', label: 'AI Agent', icon: Bot },
+  { id: 'workspace', label: 'Programming Workspace', icon: FileCode2 },
   { id: 'architect', label: 'App Spec', icon: Sparkles },
   { id: 'changes', label: 'Change & Rebuild', icon: RefreshCw },
   { id: 'designer', label: 'GUI Designer', icon: LayoutGrid },
@@ -570,6 +573,9 @@ export default function App() {
               onExportAndroidZip={handleExportAndroidZip}
               onNotify={notify}
             />
+          )}
+          {activeModule === 'workspace' && (
+            <ProgrammingWorkspaceView onNotify={notify} />
           )}
           {activeModule === 'architect' &&
             (activeProject ? (
