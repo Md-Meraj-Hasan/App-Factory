@@ -51,6 +51,40 @@ export interface FeatureVerificationItem {
   nextStep: string;
 }
 
+export type QualityGateId =
+  | 'ui_implemented'
+  | 'business_logic_implemented'
+  | 'native_integration_verified'
+  | 'storage_verified'
+  | 'editor_verified'
+  | 'functional_tests_passed'
+  | 'build_verified'
+  | 'apk_artifact_verified';
+
+export type QualityGateStatus = 'VERIFIED' | 'PASSED' | 'IMPLEMENTED' | 'FAILED' | 'NOT VERIFIED';
+
+export interface QualityGateItem {
+  id: QualityGateId;
+  label: string;
+  status: QualityGateStatus;
+  evidence: string;
+  blockers: string[];
+}
+
+export interface AntiFakeViolation {
+  rule:
+    | 'snackbar-only-button'
+    | 'empty-click-listener'
+    | 'hardcoded-storage-path'
+    | 'todo-stub'
+    | 'fake-progress'
+    | 'fake-sample-records';
+  severity: 'error' | 'warning';
+  filePath: string;
+  line?: number;
+  message: string;
+}
+
 export interface MemoryEntry {
   id: string;
   category: 'architecture' | 'feature' | 'bugfix' | 'decision' | 'note';

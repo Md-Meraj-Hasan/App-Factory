@@ -26,6 +26,9 @@ jobs:
       - name: Type check
         run: npm run lint
 
+      - name: Run automated engineering & anti-fake verification
+        run: npx tsx scripts/verify-engineering.ts
+
       - name: Build production bundle & repo ZIP
         run: npm run build
 
@@ -190,15 +193,41 @@ jobs:
         with:
           validate-wrappers: false
 
-      - name: Compile Debug APK
+      - name: Compile Debug APK & Verify Artifact
         working-directory: android
         run: |
+          mkdir -p "$GITHUB_WORKSPACE/build-diagnostics"
           chmod +x gradlew
-          ./gradlew assembleDebug --no-daemon --stacktrace
+          set -o pipefail
+          ./gradlew assembleDebug --no-daemon --stacktrace 2>&1 | tee "$GITHUB_WORKSPACE/build-diagnostics/gradle-build.log"
+          APK="app/build/outputs/apk/debug/app-debug.apk"
+          if [ ! -s "$APK" ]; then
+            echo "ERROR: APK missing or empty" | tee -a "$GITHUB_WORKSPACE/build-diagnostics/apk-verify.log"
+            exit 1
+          fi
+          SDK_DIR="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
+          BUILD_TOOLS="${SDK_DIR}/build-tools/36.0.0"
+          echo "SHA256: $(sha256sum "$APK" | awk '{print $1}')" | tee "$GITHUB_WORKSPACE/build-diagnostics/apk-verify.log"
+          echo "SizeBytes: $(stat -c%s "$APK")" | tee -a "$GITHUB_WORKSPACE/build-diagnostics/apk-verify.log"
+          if [ -x "${BUILD_TOOLS}/aapt" ]; then
+            "${BUILD_TOOLS}/aapt" dump badging "$APK" | head -n 5 | tee -a "$GITHUB_WORKSPACE/build-diagnostics/apk-verify.log"
+          fi
+          if [ -x "${BUILD_TOOLS}/apksigner" ]; then
+            "${BUILD_TOOLS}/apksigner" verify --print-certs "$APK" >> "$GITHUB_WORKSPACE/build-diagnostics/apk-verify.log" 2>&1
+          fi
 
       - name: Upload Android APK
+        if: success()
         uses: actions/upload-artifact@v4
         with:
           name: Nice-App-Factory-Debug-APK
           path: android/app/build/outputs/apk/debug/app-debug.apk
+          retention-days: 30
+
+      - name: Upload Build Logs & Verification Diagnostics (Always)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: Nice-App-Factory-Build-Diagnostics
+          path: build-diagnostics/
           retention-days: 30

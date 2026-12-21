@@ -1,7 +1,9 @@
 import { Capacitor } from '@capacitor/core';
 import { Directory, Filesystem } from '@capacitor/filesystem';
 import { Share } from '@capacitor/share';
-import { saveAs } from 'file-saver';
+import FileSaver from 'file-saver';
+
+const saveAs: typeof FileSaver.saveAs = FileSaver.saveAs ?? FileSaver;
 
 export type ApiCallResult<T> =
   | { ok: true; data: T }

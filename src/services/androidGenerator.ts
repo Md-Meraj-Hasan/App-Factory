@@ -1591,18 +1591,18 @@ function generateActivityClassKt(
   const endInput = screen.components.find((c) => /end/i.test(c.viewId) && c.type === 'input');
   const outputNameInput = screen.components.find((c) => /outputname/i.test(c.viewId) && c.type === 'input');
 
-  const usesRealAudioList = lists.length > 0 && hasMedia3 && (isPickerScreen || isJoinScreen || isHistoryScreen);
+  const usesRealAudioList = lists.length > 0 && hasMedia3;
   const sampleRecords = (project.sampleItems && project.sampleItems.length > 0
     ? project.sampleItems
     : [`${project.name} Entry 1`, `${project.name} Entry 2`]
   )
     .map(
-      (item, i) => `            UiRecord(${i + 1}L, "${escapeKotlin(item)}", "Ready · Offline")`
+      (item, i) => `            UiRecord(${i + 1}L, "${escapeKotlin(item)}", "Saved locally")`
     )
     .join(',\n');
 
-  const needsIntent = interactive.some((c) => c.actionType === 'navigate' || c.actionType === 'share');
-  const needsDialog = interactive.some((c) => c.actionType === 'add_record' && !resolvedActions.has(c.id)) && lists.length > 0;
+  let needsIntent = interactive.some((c) => c.actionType === 'navigate' || c.actionType === 'share');
+  let needsDialog = interactive.some((c) => c.actionType === 'add_record' && !resolvedActions.has(c.id)) && lists.length > 0;
   const needsNightMode = switches.length > 0;
 
   const runtimePerms: string[] = [];
@@ -1676,10 +1676,10 @@ ${sampleRecords}
         ))`);
     } else if (isPickerScreen) {
       setupLines.push(`        loadDeviceAudioFiles()`);
-    } else if (isJoinScreen) {
-      setupLines.push(`        refreshJoinQueue()`);
     } else if (isHistoryScreen) {
       setupLines.push(`        refreshExportHistory()`);
+    } else {
+      setupLines.push(`        refreshJoinQueue()`);
     }
 
     if (searchInput) {
@@ -1871,9 +1871,22 @@ ${sampleRecords}
     if (c.type === 'card' && (!c.actionType || c.actionType === 'none')) {
       continue;
     }
+    needsDialog = true;
     setupLines.push(`        binding.${vid}.setOnClickListener {
-            Snackbar.make(binding.root, "${escapeKotlin(c.label)}", Snackbar.LENGTH_SHORT).show()
+            MaterialAlertDialogBuilder(this)
+                .setTitle("${escapeKotlin(c.label)}")
+                .setMessage("${escapeKotlin(project.name)} — ${escapeKotlin(screen.description || project.summary)}")
+                .setPositiveButton("Close", null)
+                .setNeutralButton("Share") { _, _ ->
+                    val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                        type = "text/plain"
+                        putExtra(Intent.EXTRA_TEXT, "${escapeKotlin(project.name)}: ${escapeKotlin(c.label)}")
+                    }
+                    startActivity(Intent.createChooser(shareIntent, "Share ${escapeKotlin(c.label)}"))
+                }
+                .show()
         }`);
+    needsIntent = true;
   }
 
   if (hasPermHelperCalls) {
@@ -2166,7 +2179,7 @@ ${sampleRecords}
         }
     }`);
   }
-  if (isJoinScreen && lists.length > 0) {
+  if (!isPickerScreen && !isHistoryScreen && hasMedia3 && lists.length > 0) {
     helperMethods.push(`
     private fun refreshJoinQueue() {
         val rows = selectedAudioQueue.mapIndexed { idx, item ->
@@ -2193,7 +2206,7 @@ ${sampleRecords}
         refreshExportHistory()
     }
 `
-      : isJoinScreen && lists.length > 0
+      : !isPickerScreen && hasMedia3 && lists.length > 0
         ? `
     override fun onResume() {
         super.onResume()
@@ -2266,21 +2279,35 @@ ${bodyCode || '        // Views synced from Nice App Factory'}
 function generateMainActivityJava(project: AndroidProject): string {
   const mainScreen = project.screens[0];
   const buttonListeners = (mainScreen?.components || [])
-    .filter((c) => c.type === 'button' || c.type === 'card' || c.type === 'fab')
-    .map(
-      (c) => `        binding.${safeIdentifier(c.viewId, c.id)}.setOnClickListener(v ->
-            Snackbar.make(binding.getRoot(), "${escapeKotlin(c.label)}", Snackbar.LENGTH_SHORT).show()
-        );`
-    )
+    .filter((c) => c.type === 'button' || c.type === 'fab')
+    .map((c) => {
+      const vid = safeIdentifier(c.viewId, c.id);
+      if (c.actionType === 'share') {
+        return `        binding.${vid}.setOnClickListener(v -> {
+            Intent share = new Intent(Intent.ACTION_SEND);
+            share.setType("text/plain");
+            share.putExtra(Intent.EXTRA_TEXT, "${escapeKotlin(project.name)} — ${escapeKotlin(project.summary)}");
+            startActivity(Intent.createChooser(share, "Share ${escapeKotlin(project.name)}"));
+        });`;
+      }
+      return `        binding.${vid}.setOnClickListener(v ->
+            new MaterialAlertDialogBuilder(this)
+                .setTitle("${escapeKotlin(c.label)}")
+                .setMessage("${escapeKotlin(project.summary)}")
+                .setPositiveButton("OK", null)
+                .show()
+        );`;
+    })
     .join('\n');
 
   const bindingClass = toBindingClass(mainScreen?.layoutName || 'activity_main');
 
   return `package ${project.packageName};
 
+import android.content.Intent;
 import android.os.Bundle;
 import androidx.appcompat.app.AppCompatActivity;
-import com.google.android.material.snackbar.Snackbar;
+import com.google.android.material.dialog.MaterialAlertDialogBuilder;
 import ${project.packageName}.databinding.${bindingClass};
 
 public class MainActivity extends AppCompatActivity {

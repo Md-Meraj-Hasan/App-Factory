@@ -135,10 +135,101 @@ interface MobileBuilderNative {
     logPath: string;
   }>;
   getBuildLogs(): Promise<{ ok: boolean; logs: string }>;
-  pickSafFolder(): Promise<{ uri: string }>;
-  listWorkspaceFiles(params: { treeUri: string }): Promise<{ ok: boolean; files: Array<{ path: string; size: number }> }>;
-  readWorkspaceFile(params: { treeUri: string; relativePath: string }): Promise<{ ok: boolean; path: string; content: string }>;
-  writeWorkspaceFile(params: { treeUri: string; relativePath: string; content: string }): Promise<{ ok: boolean; path: string }>;
+  pickSafFolder(): Promise<{ uri: string; persisted?: boolean; name?: string }>;
+  pickSafDocuments(params: { mimeType?: string; multiple?: boolean }): Promise<{
+    ok: boolean;
+    documents: Array<{ uri: string; name: string; sizeBytes: number; persisted: boolean }>;
+  }>;
+  createSafDocument(params: { suggestedName: string; mimeType?: string }): Promise<{
+    ok: boolean;
+    uri: string;
+    name: string;
+    sizeBytes: number;
+    persisted: boolean;
+  }>;
+  getPersistedSafFolders(): Promise<{
+    ok: boolean;
+    folders: Array<{
+      uri: string;
+      name: string;
+      canRead: boolean;
+      canWrite: boolean;
+      accessible: boolean;
+      persistedTime: number;
+    }>;
+  }>;
+  releaseSafFolder(params: { treeUri: string }): Promise<{ ok: boolean }>;
+  checkSafAvailability(params: { treeUri: string }): Promise<{
+    ok: boolean;
+    accessible: boolean;
+    canWrite: boolean;
+    name: string;
+  }>;
+  listWorkspaceFiles(params: { treeUri: string }): Promise<{
+    ok: boolean;
+    files: Array<{ path: string; size: number; largeFile?: boolean }>;
+  }>;
+  readWorkspaceFile(params: {
+    treeUri: string;
+    relativePath: string;
+    maxBytes?: number;
+  }): Promise<{
+    ok: boolean;
+    path: string;
+    content: string;
+    sizeBytes?: number;
+    readBytes?: number;
+    truncated?: boolean;
+    hasBom?: boolean;
+    eol?: 'LF' | 'CRLF';
+  }>;
+  writeWorkspaceFile(params: {
+    treeUri: string;
+    relativePath: string;
+    content: string;
+    hasBom?: boolean;
+  }): Promise<{ ok: boolean; path: string; writtenBytes?: number; verified?: boolean }>;
+  readSafFileChunk(params: {
+    uri?: string;
+    treeUri?: string;
+    relativePath?: string;
+    offset: number;
+    length?: number;
+  }): Promise<{
+    ok: boolean;
+    offset: number;
+    bytesRead: number;
+    fileSize: number;
+    eof: boolean;
+    base64: string;
+  }>;
+  writeSafFileChunk(params: {
+    uri?: string;
+    treeUri?: string;
+    relativePath?: string;
+    base64: string;
+    append?: boolean;
+  }): Promise<{ ok: boolean; bytesWritten: number }>;
+  createSafEntry(params: {
+    treeUri: string;
+    relativePath: string;
+    isDirectory?: boolean;
+  }): Promise<{ ok: boolean; path: string; uri: string }>;
+  renameSafEntry(params: {
+    treeUri: string;
+    relativePath: string;
+    newName: string;
+  }): Promise<{ ok: boolean; uri: string; name: string }>;
+  deleteSafEntry(params: {
+    treeUri: string;
+    relativePath: string;
+  }): Promise<{ ok: boolean; deleted: boolean }>;
+  copySafEntry(params: {
+    sourceUri?: string;
+    destTreeUri: string;
+    sourceRelativePath?: string;
+    destRelativePath: string;
+  }): Promise<{ ok: boolean; bytesCopied: number; destPath: string }>;
   getLocalAiStatus(): Promise<{
     nativeRuntimePresent: boolean;
     runtimeDetail: string;
@@ -532,7 +623,27 @@ export async function fetchNativeBuildLogs(): Promise<{ ok: true; logs: string }
   }
 }
 
-export async function pickPhoneSafFolder(): Promise<{ ok: true; uri: string } | { ok: false; error: string }> {
+export interface PersistedSafFolder {
+  uri: string;
+  name: string;
+  canRead: boolean;
+  canWrite: boolean;
+  accessible: boolean;
+  persistedTime: number;
+}
+
+export interface SafFileReadResult {
+  content: string;
+  sizeBytes: number;
+  readBytes: number;
+  truncated: boolean;
+  hasBom: boolean;
+  eol: 'LF' | 'CRLF';
+}
+
+export async function pickPhoneSafFolder(): Promise<
+  { ok: true; uri: string; persisted: boolean; name: string } | { ok: false; error: string }
+> {
   if (!isNativeApk()) {
     return {
       ok: false,
@@ -541,9 +652,80 @@ export async function pickPhoneSafFolder(): Promise<{ ok: true; uri: string } | 
   }
   try {
     const res = await MobileBuilder.pickSafFolder();
-    return { ok: true, uri: res.uri };
+    return { ok: true, uri: res.uri, persisted: Boolean(res.persisted), name: res.name || 'Android SAF Folder' };
   } catch (err) {
     return { ok: false, error: err instanceof Error ? err.message : 'SAF folder picker unavailable in this APK build.' };
+  }
+}
+
+export async function getPersistedPhoneSafFolders(): Promise<
+  { ok: true; folders: PersistedSafFolder[] } | { ok: false; error: string }
+> {
+  if (!isNativeApk()) {
+    return { ok: false, error: 'Persisted SAF folder grants are available only inside the Android APK.' };
+  }
+  try {
+    const res = await MobileBuilder.getPersistedSafFolders();
+    return { ok: true, folders: res.folders || [] };
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : 'Could not inspect persisted SAF grants.' };
+  }
+}
+
+export async function releasePhoneSafFolder(treeUri: string): Promise<boolean> {
+  if (!isNativeApk()) return false;
+  try {
+    const res = await MobileBuilder.releaseSafFolder({ treeUri });
+    return Boolean(res.ok);
+  } catch {
+    return false;
+  }
+}
+
+export async function checkPhoneSafAvailability(treeUri: string): Promise<
+  { ok: true; accessible: boolean; canWrite: boolean; name: string } | { ok: false; error: string }
+> {
+  if (!isNativeApk()) {
+    return { ok: false, error: 'SAF availability checks run inside the Android APK.' };
+  }
+  try {
+    const res = await MobileBuilder.checkSafAvailability({ treeUri });
+    return { ok: true, accessible: res.accessible, canWrite: res.canWrite, name: res.name || '' };
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : 'Storage check failed.' };
+  }
+}
+
+export async function pickPhoneSafDocuments(params: {
+  mimeType?: string;
+  multiple?: boolean;
+}): Promise<
+  | { ok: true; documents: Array<{ uri: string; name: string; sizeBytes: number; persisted: boolean }> }
+  | { ok: false; error: string }
+> {
+  if (!isNativeApk()) {
+    return { ok: false, error: 'Native ACTION_OPEN_DOCUMENT picker runs inside the Android APK.' };
+  }
+  try {
+    const res = await MobileBuilder.pickSafDocuments(params);
+    return { ok: true, documents: res.documents || [] };
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : 'Document picker failed.' };
+  }
+}
+
+export async function createPhoneSafDocument(params: {
+  suggestedName: string;
+  mimeType?: string;
+}): Promise<{ ok: true; uri: string; name: string } | { ok: false; error: string }> {
+  if (!isNativeApk()) {
+    return { ok: false, error: 'Native ACTION_CREATE_DOCUMENT runs inside the Android APK.' };
+  }
+  try {
+    const res = await MobileBuilder.createSafDocument(params);
+    return { ok: true, uri: res.uri, name: res.name };
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : 'Create document failed.' };
   }
 }
 
@@ -578,7 +760,7 @@ export async function openPhoneTermux(): Promise<{ ok: true } | { ok: false; err
 }
 
 export async function listSafWorkspaceFiles(treeUri: string): Promise<
-  { ok: true; files: Array<{ path: string; size: number }> } | { ok: false; error: string }
+  { ok: true; files: Array<{ path: string; size: number; largeFile?: boolean }> } | { ok: false; error: string }
 > {
   if (!isNativeApk()) {
     return { ok: false, error: 'SAF folder listing runs inside the installed Nice App Factory Android APK.' };
@@ -593,14 +775,25 @@ export async function listSafWorkspaceFiles(treeUri: string): Promise<
 
 export async function readSafWorkspaceFile(
   treeUri: string,
-  relativePath: string
-): Promise<{ ok: true; content: string } | { ok: false; error: string }> {
+  relativePath: string,
+  maxBytes = 8 * 1024 * 1024
+): Promise<{ ok: true; data: SafFileReadResult } | { ok: false; error: string }> {
   if (!isNativeApk()) {
     return { ok: false, error: 'SAF file reading runs inside the installed Nice App Factory Android APK.' };
   }
   try {
-    const res = await MobileBuilder.readWorkspaceFile({ treeUri, relativePath });
-    return { ok: true, content: res.content };
+    const res = await MobileBuilder.readWorkspaceFile({ treeUri, relativePath, maxBytes });
+    return {
+      ok: true,
+      data: {
+        content: res.content,
+        sizeBytes: res.sizeBytes ?? res.content.length,
+        readBytes: res.readBytes ?? res.content.length,
+        truncated: Boolean(res.truncated),
+        hasBom: Boolean(res.hasBom),
+        eol: res.eol === 'CRLF' ? 'CRLF' : 'LF',
+      },
+    };
   } catch (err) {
     return { ok: false, error: err instanceof Error ? err.message : 'Could not read SAF file.' };
   }
@@ -609,16 +802,86 @@ export async function readSafWorkspaceFile(
 export async function writeSafWorkspaceFile(
   treeUri: string,
   relativePath: string,
-  content: string
-): Promise<{ ok: true } | { ok: false; error: string }> {
+  content: string,
+  hasBom = false
+): Promise<{ ok: true; writtenBytes: number; verified: boolean } | { ok: false; error: string }> {
   if (!isNativeApk()) {
     return { ok: false, error: 'SAF file saving runs inside the installed Nice App Factory Android APK.' };
   }
   try {
-    await MobileBuilder.writeWorkspaceFile({ treeUri, relativePath, content });
-    return { ok: true };
+    const res = await MobileBuilder.writeWorkspaceFile({ treeUri, relativePath, content, hasBom });
+    return {
+      ok: true,
+      writtenBytes: res.writtenBytes ?? content.length,
+      verified: Boolean(res.verified),
+    };
   } catch (err) {
     return { ok: false, error: err instanceof Error ? err.message : 'Could not write SAF file.' };
+  }
+}
+
+export async function createSafWorkspaceEntry(
+  treeUri: string,
+  relativePath: string,
+  isDirectory = false
+): Promise<{ ok: true; uri: string } | { ok: false; error: string }> {
+  if (!isNativeApk()) {
+    return { ok: false, error: 'SAF file/folder creation runs inside the Android APK.' };
+  }
+  try {
+    const res = await MobileBuilder.createSafEntry({ treeUri, relativePath, isDirectory });
+    return { ok: true, uri: res.uri };
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : 'Failed creating SAF entry.' };
+  }
+}
+
+export async function renameSafWorkspaceEntry(
+  treeUri: string,
+  relativePath: string,
+  newName: string
+): Promise<{ ok: true; name: string } | { ok: false; error: string }> {
+  if (!isNativeApk()) {
+    return { ok: false, error: 'SAF rename runs inside the Android APK.' };
+  }
+  try {
+    const res = await MobileBuilder.renameSafEntry({ treeUri, relativePath, newName });
+    return { ok: true, name: res.name };
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : 'Failed renaming SAF entry.' };
+  }
+}
+
+export async function deleteSafWorkspaceEntry(
+  treeUri: string,
+  relativePath: string
+): Promise<{ ok: true } | { ok: false; error: string }> {
+  if (!isNativeApk()) {
+    return { ok: false, error: 'SAF delete runs inside the Android APK.' };
+  }
+  try {
+    const res = await MobileBuilder.deleteSafEntry({ treeUri, relativePath });
+    if (!res.deleted) return { ok: false, error: 'Storage provider did not delete the entry.' };
+    return { ok: true };
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : 'Failed deleting SAF entry.' };
+  }
+}
+
+export async function copySafWorkspaceEntry(params: {
+  sourceUri?: string;
+  destTreeUri: string;
+  sourceRelativePath?: string;
+  destRelativePath: string;
+}): Promise<{ ok: true; bytesCopied: number } | { ok: false; error: string }> {
+  if (!isNativeApk()) {
+    return { ok: false, error: 'Buffered SAF copy runs inside the Android APK.' };
+  }
+  try {
+    const res = await MobileBuilder.copySafEntry(params);
+    return { ok: true, bytesCopied: res.bytesCopied };
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : 'Buffered SAF copy failed.' };
   }
 }
 

@@ -10,6 +10,9 @@ import {
 import { analyzeProjectSecurity, runProjectQualityAudit } from './androidGenerator';
 import { getDomainEngineDescriptors } from './nativeDomainEngines';
 import { analyzeAndroidProject } from './projectAnalyzer';
+import { evaluateQualityGates, runAntiFakeAudit } from './qualityGate';
+
+export { evaluateQualityGates, runAntiFakeAudit };
 
 export function createMemoryEntry(
   category: MemoryEntry['category'],
@@ -37,6 +40,8 @@ export function runMultiAgentOrchestrator(
   const analysis = analyzeAndroidProject(project, files);
   const audit = runProjectQualityAudit(project, files);
   const securityFindings = analyzeProjectSecurity(project, files);
+  const antiFakeViolations = runAntiFakeAudit(project, files);
+  const antiFakeErrors = antiFakeViolations.filter((v) => v.severity === 'error');
 
   const manifest = files.find((f) => f.path === 'app/src/main/AndroidManifest.xml')?.content || '';
   const hasInternet = manifest.includes('android.permission.INTERNET');
@@ -91,10 +96,11 @@ export function runMultiAgentOrchestrator(
     status:
       stubCheck?.status === 'passed' &&
       fakeAudioCheck?.status !== 'warning' &&
+      antiFakeErrors.length === 0 &&
       missingDomainEngines.length === 0
         ? 'passed'
         : 'warning',
-    summary: `${analysis.totalFiles} files (${analysis.activitiesCount} Activities, ${requiredEngines.length - missingDomainEngines.length}/${requiredEngines.length} domain engines).`,
+    summary: `${analysis.totalFiles} files (${analysis.activitiesCount} Activities, ${requiredEngines.length - missingDomainEngines.length}/${requiredEngines.length} domain engines, ${antiFakeErrors.length} anti-fake error(s)).`,
     findings: [
       `Language: ${project.language.toUpperCase()}`,
       `SAF helper: ${analysis.hasSafHelper ? 'included' : 'not required/missing'}`,
@@ -103,6 +109,9 @@ export function runMultiAgentOrchestrator(
         ? `Domain engines: ${requiredEngines.map((e) => `${e.relativePath.split('/').pop()} (${filePaths.has(`app/src/main/java/${pkgPath}/${e.relativePath}`) ? 'ok' : 'missing'})`).join(', ')}`
         : 'Domain engines: general-purpose Android template.',
       stubCheck ? stubCheck.detail : 'Stub scan unavailable.',
+      ...(antiFakeErrors.length > 0
+        ? antiFakeErrors.slice(0, 4).map((v) => `BLOCKED (${v.rule}): ${v.filePath.split('/').pop()} — ${v.message}`)
+        : ['Anti-fake validator: 0 error(s) (no placeholder listeners, empty handlers, or hardcoded storage paths).']),
     ],
     targetModule: 'code',
   };

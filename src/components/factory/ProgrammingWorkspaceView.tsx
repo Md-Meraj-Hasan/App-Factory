@@ -3,14 +3,19 @@ import {
   AlertCircle,
   Check,
   CheckCircle2,
+  ChevronDown,
+  ChevronRight,
   Cpu,
   Download,
   FileCode2,
   FilePlus2,
+  Folder,
   FolderOpen,
+  FolderPlus,
   GitCompare,
   Globe,
   Loader2,
+  Pencil,
   RefreshCw,
   RotateCcw,
   Save,
@@ -22,8 +27,11 @@ import {
   X,
 } from 'lucide-react';
 import {
+  applyLineEnding,
+  detectEncodingAndEol,
+} from '../../services/codeHighlight';
+import {
   computeLineDiff,
-  detectFileLanguage,
   isSafeRelativePath,
   normalizeRelativePath,
   runStaticCodeInspection,
@@ -51,15 +59,21 @@ import {
   WorkspaceTask,
 } from '../../services/programmingWorkspaceService';
 import {
+  createSafWorkspaceEntry,
   deleteLocalGgufModel,
+  deleteSafWorkspaceEntry,
   downloadLocalGgufModel,
   fetchLocalAiStatus,
+  getPersistedPhoneSafFolders,
   listSafWorkspaceFiles,
+  PersistedSafFolder,
   pickPhoneSafFolder,
   readSafWorkspaceFile,
+  renameSafWorkspaceEntry,
   subscribeLocalModelProgress,
   writeSafWorkspaceFile,
 } from '../../services/mobileDeviceBridge';
+import { CodeEditorPane } from './CodeEditorPane';
 
 interface ProgrammingWorkspaceViewProps {
   onNotify: (msg: string) => void;
@@ -93,6 +107,15 @@ export const ProgrammingWorkspaceView: React.FC<ProgrammingWorkspaceViewProps> =
   const [fileFilter, setFileFilter] = useState('');
   const [showNewFile, setShowNewFile] = useState(false);
   const [newFilePath, setNewFilePath] = useState('');
+  const [showNewFolder, setShowNewFolder] = useState(false);
+  const [newFolderPath, setNewFolderPath] = useState('');
+  const [renamingPath, setRenamingPath] = useState<string | null>(null);
+  const [renameValue, setRenameValue] = useState('');
+  const [confirmDeletePath, setConfirmDeletePath] = useState<string | null>(null);
+  const [confirmDiscardAction, setConfirmDiscardAction] = useState<'open-folder' | 'clear' | null>(null);
+  const [collapsedDirs, setCollapsedDirs] = useState<Record<string, boolean>>({});
+  const [persistedFolders, setPersistedFolders] = useState<PersistedSafFolder[]>([]);
+  const [historyByPath, setHistoryByPath] = useState<Record<string, { undo: string[]; redo: string[] }>>({});
   const [selectedSnippet, setSelectedSnippet] = useState('');
   const [includeSiblings, setIncludeSiblings] = useState(true);
 
@@ -124,7 +147,6 @@ export const ProgrammingWorkspaceView: React.FC<ProgrammingWorkspaceViewProps> =
   const [localServerHealth, setLocalServerHealth] = useState<LocalServerHealth | null>(null);
   const [selectedLocalModel, setSelectedLocalModel] = useState('');
 
-  const editorRef = useRef<HTMLTextAreaElement | null>(null);
   const folderInputRef = useRef<HTMLInputElement | null>(null);
   const filesInputRef = useRef<HTMLInputElement | null>(null);
 
@@ -132,6 +154,8 @@ export const ProgrammingWorkspaceView: React.FC<ProgrammingWorkspaceViewProps> =
     () => files.find((f) => f.path === activePath) || null,
     [files, activePath]
   );
+
+  const dirtyFiles = useMemo(() => files.filter((f) => f.modified), [files]);
 
   const filteredFiles = useMemo(() => {
     const q = fileFilter.trim().toLowerCase();
@@ -142,6 +166,25 @@ export const ProgrammingWorkspaceView: React.FC<ProgrammingWorkspaceViewProps> =
     () => pendingChanges.filter((c) => c.status === 'pending'),
     [pendingChanges]
   );
+
+  // Warn before closing tab/window with unsaved edits
+  useEffect(() => {
+    if (dirtyFiles.length === 0) return;
+    const handler = (e: BeforeUnloadEvent) => {
+      e.preventDefault();
+      e.returnValue = '';
+    };
+    window.addEventListener('beforeunload', handler);
+    return () => window.removeEventListener('beforeunload', handler);
+  }, [dirtyFiles.length]);
+
+  // Restore previously granted Android SAF folders on mount
+  useEffect(() => {
+    if (!inApk) return;
+    void getPersistedPhoneSafFolders().then((res) => {
+      if (res.ok) setPersistedFolders(res.folders);
+    });
+  }, [inApk]);
 
   useEffect(() => {
     let active = true;
@@ -226,8 +269,47 @@ export const ProgrammingWorkspaceView: React.FC<ProgrammingWorkspaceViewProps> =
     }
   };
 
-  const handleOpenFolder = async () => {
+  const loadSafTree = async (treeUri: string, folderLabel: string) => {
+    const listRes = await listSafWorkspaceFiles(treeUri);
+    if (!listRes.ok) {
+      setErrorMsg(listRes.error);
+      return;
+    }
+    const loaded: WorkspaceFile[] = [];
+    for (const entry of listRes.files.slice(0, 120)) {
+      const readRes = await readSafWorkspaceFile(treeUri, entry.path);
+      if (readRes.ok) {
+        const display = readRes.data.content.replace(/\r\n/g, '\n');
+        loaded.push({
+          path: normalizeRelativePath(entry.path),
+          content: display,
+          originalContent: display,
+          source: 'saf',
+          hasBom: readRes.data.hasBom,
+          eol: readRes.data.eol,
+          sizeBytes: readRes.data.sizeBytes,
+          truncated: readRes.data.truncated,
+        });
+      }
+    }
+    setSafTreeUri(treeUri);
+    setWorkspaceName(folderLabel);
+    setFiles(loaded.sort((a, b) => a.path.localeCompare(b.path)));
+    setActivePath(loaded[0]?.path || '');
+    setHistoryByPath({});
+    setPendingChanges([]);
+    setStaticFindings(null);
+    setMobileTab('files');
+    onNotify(`Loaded ${loaded.length} readable file(s) from ${folderLabel}.`);
+  };
+
+  const handleOpenFolder = async (bypassDirtyCheck = false) => {
     setErrorMsg(null);
+    if (!bypassDirtyCheck && dirtyFiles.length > 0) {
+      setConfirmDiscardAction('open-folder');
+      return;
+    }
+    setConfirmDiscardAction(null);
     if (inApk) {
       setBusy('open-folder');
       try {
@@ -236,31 +318,9 @@ export const ProgrammingWorkspaceView: React.FC<ProgrammingWorkspaceViewProps> =
           setErrorMsg(picked.error);
           return;
         }
-        const listRes = await listSafWorkspaceFiles(picked.uri);
-        if (!listRes.ok) {
-          setErrorMsg(listRes.error);
-          return;
-        }
-        const loaded: WorkspaceFile[] = [];
-        for (const entry of listRes.files.slice(0, 80)) {
-          const readRes = await readSafWorkspaceFile(picked.uri, entry.path);
-          if (readRes.ok) {
-            loaded.push({
-              path: normalizeRelativePath(entry.path),
-              content: readRes.content,
-              originalContent: readRes.content,
-              source: 'saf',
-            });
-          }
-        }
-        setSafTreeUri(picked.uri);
-        setWorkspaceName('Android SAF Folder');
-        setFiles(loaded);
-        setActivePath(loaded[0]?.path || '');
-        setPendingChanges([]);
-        setStaticFindings(null);
-        setMobileTab('files');
-        onNotify(`Loaded ${loaded.length} readable file(s) from SAF storage.`);
+        await loadSafTree(picked.uri, picked.name || 'Android SAF Folder');
+        const refreshed = await getPersistedPhoneSafFolders();
+        if (refreshed.ok) setPersistedFolders(refreshed.folders);
       } finally {
         setBusy(null);
       }
@@ -275,6 +335,7 @@ export const ProgrammingWorkspaceView: React.FC<ProgrammingWorkspaceViewProps> =
         setWorkspaceName(result.folderName);
         setFiles(result.files);
         setActivePath(result.files[0]?.path || '');
+        setHistoryByPath({});
         setPendingChanges([]);
         setStaticFindings(null);
         setMobileTab('files');
@@ -298,8 +359,9 @@ export const ProgrammingWorkspaceView: React.FC<ProgrammingWorkspaceViewProps> =
     setErrorMsg(null);
     try {
       const collected: WorkspaceFile[] = [];
+      const MAX_READ_BYTES = 8 * 1024 * 1024;
       let detectedName = fromFolder ? 'Imported Folder' : workspaceName;
-      for (const fileObj of Array.from(list).slice(0, 150)) {
+      for (const fileObj of Array.from(list).slice(0, 500)) {
         const relRaw =
           fromFolder && (fileObj as File & { webkitRelativePath?: string }).webkitRelativePath
             ? (fileObj as File & { webkitRelativePath?: string }).webkitRelativePath!
@@ -310,13 +372,21 @@ export const ProgrammingWorkspaceView: React.FC<ProgrammingWorkspaceViewProps> =
         }
         const rel = fromFolder && parts.length > 1 ? parts.slice(1).join('/') : parts.join('/');
         if (!isSafeRelativePath(rel) || shouldIgnoreWorkspacePath(rel)) continue;
-        if (fileObj.size > 512 * 1024) continue;
-        const content = await fileObj.text();
+        const truncated = fileObj.size > MAX_READ_BYTES;
+        const rawText = truncated
+          ? await fileObj.slice(0, MAX_READ_BYTES).text()
+          : await fileObj.text();
+        const meta = detectEncodingAndEol(rawText);
+        const display = meta.text.replace(/\r\n/g, '\n');
         collected.push({
           path: rel,
-          content,
-          originalContent: content,
+          content: display,
+          originalContent: display,
           source: 'memory',
+          hasBom: meta.hasBom,
+          eol: meta.eol,
+          sizeBytes: fileObj.size,
+          truncated,
         });
       }
       if (fromFolder) {
@@ -324,6 +394,7 @@ export const ProgrammingWorkspaceView: React.FC<ProgrammingWorkspaceViewProps> =
         setWorkspaceName(detectedName);
         setFiles(collected.sort((a, b) => a.path.localeCompare(b.path)));
         setActivePath(collected[0]?.path || '');
+        setHistoryByPath({});
         setPendingChanges([]);
       } else {
         setFiles((prev) => {
@@ -343,7 +414,7 @@ export const ProgrammingWorkspaceView: React.FC<ProgrammingWorkspaceViewProps> =
     }
   };
 
-  const handleCreateNewFile = (e: React.FormEvent) => {
+  const handleCreateNewFile = async (e: React.FormEvent) => {
     e.preventDefault();
     const cleaned = normalizeRelativePath(newFilePath);
     if (!isSafeRelativePath(cleaned)) {
@@ -356,43 +427,189 @@ export const ProgrammingWorkspaceView: React.FC<ProgrammingWorkspaceViewProps> =
       setNewFilePath('');
       return;
     }
+    if (safTreeUri) {
+      const res = await createSafWorkspaceEntry(safTreeUri, cleaned, false);
+      if (!res.ok) {
+        setErrorMsg(res.error);
+        return;
+      }
+    }
     const created: WorkspaceFile = {
       path: cleaned,
       content: '',
       originalContent: '',
       source: safTreeUri ? 'saf' : 'memory',
-      isNew: true,
-      modified: true,
+      isNew: !safTreeUri,
+      modified: !safTreeUri,
+      hasBom: false,
+      eol: 'LF',
+      sizeBytes: 0,
     };
     setFiles((prev) => [...prev, created].sort((a, b) => a.path.localeCompare(b.path)));
     setActivePath(cleaned);
     setNewFilePath('');
     setShowNewFile(false);
     setMobileTab('editor');
-    onNotify(`Created ${cleaned}`);
+    onNotify(safTreeUri ? `Created ${cleaned} in storage.` : `Created ${cleaned}`);
+  };
+
+  const handleCreateNewFolder = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const cleaned = normalizeRelativePath(newFolderPath).replace(/\/+$/, '');
+    if (!isSafeRelativePath(cleaned)) {
+      setErrorMsg('Enter a valid relative folder path (e.g., src/models).');
+      return;
+    }
+    if (safTreeUri) {
+      const res = await createSafWorkspaceEntry(safTreeUri, cleaned, true);
+      if (!res.ok) {
+        setErrorMsg(res.error);
+        return;
+      }
+      onNotify(`Created folder "${cleaned}" in storage.`);
+    } else {
+      const placeholderPath = `${cleaned}/.keep`;
+      if (!files.some((f) => f.path === placeholderPath)) {
+        setFiles((prev) =>
+          [...prev, { path: placeholderPath, content: '', originalContent: '', source: 'memory' as const, modified: true, isNew: true, eol: 'LF' as const }].sort((a, b) =>
+            a.path.localeCompare(b.path)
+          )
+        );
+      }
+      onNotify(`Created folder "${cleaned}".`);
+    }
+    setNewFolderPath('');
+    setShowNewFolder(false);
+  };
+
+  const handleRenameSubmit = async (e: React.FormEvent, oldPath: string) => {
+    e.preventDefault();
+    const newBase = renameValue.trim();
+    if (!newBase || newBase.includes('/') || newBase.includes('\\') || newBase === '.' || newBase === '..') {
+      setErrorMsg('Enter a valid file name without slashes.');
+      return;
+    }
+    const dir = oldPath.includes('/') ? oldPath.slice(0, oldPath.lastIndexOf('/')) : '';
+    const nextPath = dir ? `${dir}/${newBase}` : newBase;
+    if (nextPath === oldPath) {
+      setRenamingPath(null);
+      return;
+    }
+    if (files.some((f) => f.path === nextPath)) {
+      setErrorMsg(`A file named "${nextPath}" already exists.`);
+      return;
+    }
+    const targetFile = files.find((f) => f.path === oldPath);
+    if (safTreeUri && targetFile?.source === 'saf') {
+      const res = await renameSafWorkspaceEntry(safTreeUri, oldPath, newBase);
+      if (!res.ok) {
+        setErrorMsg(res.error);
+        return;
+      }
+    }
+    setFiles((prev) =>
+      prev
+        .map((f) => (f.path === oldPath ? { ...f, path: nextPath } : f))
+        .sort((a, b) => a.path.localeCompare(b.path))
+    );
+    if (activePath === oldPath) setActivePath(nextPath);
+    setRenamingPath(null);
+    onNotify(`Renamed to ${nextPath}`);
+  };
+
+  const handleDeleteFile = async (targetPath: string) => {
+    const targetFile = files.find((f) => f.path === targetPath);
+    if (safTreeUri && targetFile?.source === 'saf') {
+      const res = await deleteSafWorkspaceEntry(safTreeUri, targetPath);
+      if (!res.ok) {
+        setErrorMsg(res.error);
+        setConfirmDeletePath(null);
+        return;
+      }
+    }
+    setFiles((prev) => {
+      const next = prev.filter((f) => f.path !== targetPath);
+      if (activePath === targetPath) setActivePath(next[0]?.path || '');
+      return next;
+    });
+    setConfirmDeletePath(null);
+    onNotify(`Deleted ${targetPath}`);
   };
 
   const handleEditorChange = (value: string) => {
-    if (!activePath) return;
+    if (!activePath || !activeFile) return;
+    if (value === activeFile.content) return;
+    const prevContent = activeFile.content;
+    setHistoryByPath((prev) => {
+      const cur = prev[activePath] || { undo: [], redo: [] };
+      return {
+        ...prev,
+        [activePath]: {
+          undo: [...cur.undo, prevContent].slice(-60),
+          redo: [],
+        },
+      };
+    });
     setFiles((prev) =>
       prev.map((f) =>
-        f.path === activePath ? { ...f, content: value, modified: value !== f.originalContent || f.isNew } : f
+        f.path === activePath
+          ? { ...f, content: value, sizeBytes: value.length, modified: value !== f.originalContent || f.isNew }
+          : f
       )
     );
   };
 
-  const handleCaptureSelection = () => {
-    const el = editorRef.current;
-    if (!el) return;
-    const start = el.selectionStart ?? 0;
-    const end = el.selectionEnd ?? 0;
-    const snippet = end > start ? el.value.slice(start, end) : '';
-    setSelectedSnippet(snippet);
+  const handleEditorUndo = () => {
+    if (!activePath || !activeFile) return;
+    const cur = historyByPath[activePath];
+    if (!cur || cur.undo.length === 0) return;
+    const prevVal = cur.undo[cur.undo.length - 1];
+    setHistoryByPath((prev) => ({
+      ...prev,
+      [activePath]: {
+        undo: cur.undo.slice(0, -1),
+        redo: [...cur.redo, activeFile.content].slice(-60),
+      },
+    }));
+    setFiles((prev) =>
+      prev.map((f) =>
+        f.path === activePath ? { ...f, content: prevVal, modified: prevVal !== f.originalContent || f.isNew } : f
+      )
+    );
+  };
+
+  const handleEditorRedo = () => {
+    if (!activePath || !activeFile) return;
+    const cur = historyByPath[activePath];
+    if (!cur || cur.redo.length === 0) return;
+    const nextVal = cur.redo[cur.redo.length - 1];
+    setHistoryByPath((prev) => ({
+      ...prev,
+      [activePath]: {
+        undo: [...cur.undo, activeFile.content].slice(-60),
+        redo: cur.redo.slice(0, -1),
+      },
+    }));
+    setFiles((prev) =>
+      prev.map((f) =>
+        f.path === activePath ? { ...f, content: nextVal, modified: nextVal !== f.originalContent || f.isNew } : f
+      )
+    );
+  };
+
+  const handleToggleEol = () => {
+    if (!activeFile) return;
+    const nextEol: 'LF' | 'CRLF' = activeFile.eol === 'CRLF' ? 'LF' : 'CRLF';
+    setFiles((prev) =>
+      prev.map((f) => (f.path === activeFile.path ? { ...f, eol: nextEol, modified: true } : f))
+    );
+    onNotify(`Line endings set to ${nextEol} (applied on save).`);
   };
 
   const persistFileToDiskIfSupported = async (file: WorkspaceFile): Promise<boolean> => {
+    const formattedContent = applyLineEnding(file.content, file.eol || 'LF');
     if (safTreeUri && file.source === 'saf') {
-      const res = await writeSafWorkspaceFile(safTreeUri, file.path, file.content);
+      const res = await writeSafWorkspaceFile(safTreeUri, file.path, formattedContent, Boolean(file.hasBom));
       if (!res.ok) throw new Error(res.error);
       return true;
     }
@@ -417,11 +634,48 @@ export const ProgrammingWorkspaceView: React.FC<ProgrammingWorkspaceViewProps> =
       );
       onNotify(
         wroteDisk
-          ? `Saved ${activeFile.path} directly to storage.`
-          : `Saved ${activeFile.path} in workspace. Use Export ZIP to download changes.`
+          ? `Saved & verified ${activeFile.path} on device storage.`
+          : `Saved ${activeFile.path} in workspace memory only — link a folder or Export ZIP to write to disk.`
       );
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Failed saving file.');
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const handleSaveAllFiles = async () => {
+    if (dirtyFiles.length === 0) return;
+    setBusy('save-all');
+    setErrorMsg(null);
+    let diskCount = 0;
+    let memoryCount = 0;
+    const savedPaths = new Set<string>();
+    const failures: string[] = [];
+    try {
+      for (const file of dirtyFiles) {
+        try {
+          const wroteDisk = await persistFileToDiskIfSupported(file);
+          if (wroteDisk) diskCount++;
+          else memoryCount++;
+          savedPaths.add(file.path);
+        } catch (err) {
+          failures.push(`${file.path}: ${err instanceof Error ? err.message : 'write failed'}`);
+        }
+      }
+      setFiles((prev) =>
+        prev.map((f) =>
+          savedPaths.has(f.path) ? { ...f, originalContent: f.content, modified: false, isNew: false } : f
+        )
+      );
+      if (failures.length > 0) {
+        setErrorMsg(`Failed saving: ${failures.join('; ')}`);
+      }
+      onNotify(
+        diskCount > 0
+          ? `Saved & verified ${diskCount} file(s) to storage${memoryCount > 0 ? ` (${memoryCount} in memory only)` : ''}.`
+          : `Saved ${memoryCount} file(s) in workspace memory. Use Export ZIP to download.`
+      );
     } finally {
       setBusy(null);
     }
@@ -735,6 +989,7 @@ export const ProgrammingWorkspaceView: React.FC<ProgrammingWorkspaceViewProps> =
             type="button"
             onClick={() => {
               setShowNewFile(true);
+              setShowNewFolder(false);
               setMobileTab('files');
             }}
             className="inline-flex items-center gap-1.5 px-3 py-1.5 font-medium rounded-lg border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
@@ -742,6 +997,29 @@ export const ProgrammingWorkspaceView: React.FC<ProgrammingWorkspaceViewProps> =
             <FilePlus2 className="w-3.5 h-3.5" />
             New File
           </button>
+          <button
+            type="button"
+            onClick={() => {
+              setShowNewFolder(true);
+              setShowNewFile(false);
+              setMobileTab('files');
+            }}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 font-medium rounded-lg border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+          >
+            <FolderPlus className="w-3.5 h-3.5" />
+            New Folder
+          </button>
+          {dirtyFiles.length > 0 && (
+            <button
+              type="button"
+              onClick={() => void handleSaveAllFiles()}
+              disabled={busy !== null}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 font-medium text-white bg-emerald-600 hover:bg-emerald-500 rounded-lg cursor-pointer disabled:opacity-50"
+            >
+              <Save className="w-3.5 h-3.5" />
+              Save All ({dirtyFiles.length})
+            </button>
+          )}
           <button
             type="button"
             onClick={() => void handleExportZip()}
@@ -762,6 +1040,35 @@ export const ProgrammingWorkspaceView: React.FC<ProgrammingWorkspaceViewProps> =
             </button>
           )}
         </div>
+
+        {/* Persisted Android SAF Folders (restored across restarts) */}
+        {inApk && persistedFolders.length > 0 && (
+          <div className="flex flex-wrap items-center gap-1.5 text-[11px] pt-1">
+            <span className="text-slate-500 font-medium">Saved folders:</span>
+            {persistedFolders.map((pf) => (
+              <button
+                key={pf.uri}
+                type="button"
+                onClick={() => {
+                  if (!pf.accessible) {
+                    setErrorMsg(`Folder "${pf.name}" is unavailable or permission was revoked. Tap Open Folder to re-grant access.`);
+                    return;
+                  }
+                  setBusy('open-folder');
+                  void loadSafTree(pf.uri, pf.name).finally(() => setBusy(null));
+                }}
+                className={`inline-flex items-center gap-1 px-2 py-1 rounded border cursor-pointer ${
+                  pf.accessible
+                    ? 'border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200'
+                    : 'border-rose-500/40 text-rose-600 dark:text-rose-400'
+                }`}
+              >
+                <Folder className="w-3 h-3" />
+                {pf.name}{!pf.accessible ? ' (Revoked)' : ''}
+              </button>
+            ))}
+          </div>
+        )}
 
         {/* Mobile Tab Switcher */}
         <div className="grid grid-cols-4 gap-1 lg:hidden pt-1 text-xs">
@@ -788,6 +1095,43 @@ export const ProgrammingWorkspaceView: React.FC<ProgrammingWorkspaceViewProps> =
           ))}
         </div>
 
+        {confirmDiscardAction && (
+          <div className="p-3 rounded-lg bg-amber-500/10 border border-amber-500/30 text-xs text-amber-800 dark:text-amber-200 flex flex-wrap items-center justify-between gap-2">
+            <span>
+              You have {dirtyFiles.length} unsaved file(s). Continue and discard unsaved changes?
+            </span>
+            <div className="flex items-center gap-1.5 shrink-0">
+              <button
+                type="button"
+                onClick={() => {
+                  const action = confirmDiscardAction;
+                  setConfirmDiscardAction(null);
+                  if (action === 'clear') {
+                    setFiles([]);
+                    setActivePath('');
+                    setHistoryByPath({});
+                    setPendingChanges([]);
+                    setSafTreeUri(null);
+                    setWorkspaceName('Untitled Workspace');
+                  } else if (action === 'open-folder') {
+                    void handleOpenFolder(true);
+                  }
+                }}
+                className="px-2.5 py-1 font-medium rounded bg-amber-600 text-white cursor-pointer"
+              >
+                Discard &amp; Continue
+              </button>
+              <button
+                type="button"
+                onClick={() => setConfirmDiscardAction(null)}
+                className="px-2.5 py-1 rounded border border-amber-500/40 cursor-pointer"
+              >
+                Cancel
+              </button>
+            </div>
+          </div>
+        )}
+
         {errorMsg && (
           <div className="p-3 rounded-lg bg-rose-500/10 border border-rose-500/30 text-xs text-rose-700 dark:text-rose-300 flex items-start justify-between gap-2">
             <div className="flex items-start gap-2">
@@ -803,7 +1147,7 @@ export const ProgrammingWorkspaceView: React.FC<ProgrammingWorkspaceViewProps> =
 
       {/* Main Responsive Workspace Grid */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
-        {/* FILES PANE */}
+        {/* FILES PANE (Collapsible Nested Tree + Rename / Delete) */}
         <section
           className={`lg:col-span-3 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 overflow-hidden ${
             mobileTab === 'files' ? 'block' : 'hidden lg:block'
@@ -811,13 +1155,18 @@ export const ProgrammingWorkspaceView: React.FC<ProgrammingWorkspaceViewProps> =
         >
           <div className="p-3 border-b border-slate-200 dark:border-slate-800 space-y-2">
             <div className="flex items-center justify-between text-xs font-semibold text-slate-900 dark:text-slate-100">
-              <span>Project Files</span>
+              <span>Project Tree ({files.length})</span>
               {files.length > 0 && (
                 <button
                   type="button"
                   onClick={() => {
+                    if (dirtyFiles.length > 0) {
+                      setConfirmDiscardAction('clear');
+                      return;
+                    }
                     setFiles([]);
                     setActivePath('');
+                    setHistoryByPath({});
                     setPendingChanges([]);
                     setSafTreeUri(null);
                     setWorkspaceName('Untitled Workspace');
@@ -839,7 +1188,7 @@ export const ProgrammingWorkspaceView: React.FC<ProgrammingWorkspaceViewProps> =
               />
             </div>
             {showNewFile && (
-              <form onSubmit={handleCreateNewFile} className="flex gap-1.5">
+              <form onSubmit={(e) => void handleCreateNewFile(e)} className="flex gap-1.5">
                 <input
                   type="text"
                   value={newFilePath}
@@ -855,108 +1204,197 @@ export const ProgrammingWorkspaceView: React.FC<ProgrammingWorkspaceViewProps> =
                 </button>
               </form>
             )}
+            {showNewFolder && (
+              <form onSubmit={(e) => void handleCreateNewFolder(e)} className="flex gap-1.5">
+                <input
+                  type="text"
+                  value={newFolderPath}
+                  onChange={(e) => setNewFolderPath(e.target.value)}
+                  placeholder="src/utils"
+                  className="flex-1 min-w-0 px-2.5 py-1.5 text-xs font-mono rounded-lg bg-slate-50 dark:bg-slate-950 border border-teal-500/50"
+                />
+                <button
+                  type="submit"
+                  className="px-2.5 py-1.5 text-xs font-medium text-white bg-teal-600 rounded-lg cursor-pointer"
+                >
+                  Mkdir
+                </button>
+              </form>
+            )}
           </div>
 
-          <div className="max-h-[460px] overflow-y-auto divide-y divide-slate-100 dark:divide-slate-800/80">
+          <div className="max-h-[540px] overflow-y-auto divide-y divide-slate-100 dark:divide-slate-800/70">
             {filteredFiles.length === 0 ? (
               <div className="p-5 text-center text-xs text-slate-400 space-y-2">
                 <FileCode2 className="w-6 h-6 mx-auto opacity-50" />
                 <p>Open a project folder, import files, or create a new file to inspect and edit.</p>
               </div>
             ) : (
-              filteredFiles.map((f) => {
-                const isActive = f.path === activePath;
-                const hasPending = pendingOnly.some((c) => c.path === f.path);
-                return (
-                  <button
-                    key={f.path}
-                    type="button"
-                    onClick={() => {
-                      setActivePath(f.path);
-                      setSelectedSnippet('');
-                      setMobileTab('editor');
-                    }}
-                    className={`w-full px-3 py-2.5 text-left text-xs flex items-center justify-between gap-2 cursor-pointer transition-colors ${
-                      isActive
-                        ? 'bg-teal-500/10 text-teal-700 dark:text-teal-300 font-medium'
-                        : 'text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800/60'
-                    }`}
-                  >
-                    <span className="font-mono truncate">{f.path}</span>
-                    <span className="flex items-center gap-1 shrink-0 font-mono text-[10px]">
-                      {hasPending && <span className="text-amber-500">DIFF</span>}
-                      {f.modified && <span className="text-teal-500">●</span>}
-                    </span>
-                  </button>
-                );
-              })
+              (() => {
+                const seenDirs = new Set<string>();
+                const rows: React.ReactNode[] = [];
+                for (const f of filteredFiles) {
+                  const parts = f.path.split('/');
+                  let hiddenByCollapse = false;
+                  let accum = '';
+                  for (let i = 0; i < parts.length - 1; i++) {
+                    accum = accum ? `${accum}/${parts[i]}` : parts[i];
+                    if (collapsedDirs[accum]) hiddenByCollapse = true;
+                    if (!seenDirs.has(accum) && !fileFilter.trim()) {
+                      seenDirs.add(accum);
+                      const dirKey = accum;
+                      const isCollapsed = Boolean(collapsedDirs[dirKey]);
+                      rows.push(
+                        <button
+                          key={`dir:${dirKey}`}
+                          type="button"
+                          onClick={() => setCollapsedDirs((prev) => ({ ...prev, [dirKey]: !prev[dirKey] }))}
+                          style={{ paddingLeft: `${10 + i * 12}px` }}
+                          className="w-full pr-3 py-1.5 text-left text-[11px] font-medium flex items-center gap-1.5 text-slate-600 dark:text-slate-400 hover:bg-slate-50 dark:hover:bg-slate-800/60 cursor-pointer"
+                        >
+                          {isCollapsed ? <ChevronRight className="w-3 h-3 shrink-0" /> : <ChevronDown className="w-3 h-3 shrink-0" />}
+                          <Folder className="w-3.5 h-3.5 text-amber-500/80 shrink-0" />
+                          <span className="truncate font-mono">{parts[i]}</span>
+                        </button>
+                      );
+                    }
+                  }
+                  if (hiddenByCollapse && !fileFilter.trim()) continue;
+                  const isActive = f.path === activePath;
+                  const hasPending = pendingOnly.some((c) => c.path === f.path);
+                  const fileName = parts[parts.length - 1];
+                  const indent = fileFilter.trim() ? 10 : 12 + (parts.length - 1) * 12;
+
+                  rows.push(
+                    <div
+                      key={f.path}
+                      className={`group flex items-center justify-between gap-1 pr-2 text-xs transition-colors ${
+                        isActive
+                          ? 'bg-teal-500/10 text-teal-700 dark:text-teal-300 font-medium'
+                          : 'text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800/60'
+                      }`}
+                    >
+                      {renamingPath === f.path ? (
+                        <form
+                          onSubmit={(e) => void handleRenameSubmit(e, f.path)}
+                          className="flex items-center gap-1 flex-1 py-1 pl-2"
+                        >
+                          <input
+                            type="text"
+                            value={renameValue}
+                            onChange={(e) => setRenameValue(e.target.value)}
+                            className="flex-1 min-w-0 px-1.5 py-0.5 text-xs font-mono rounded border border-teal-500 bg-white dark:bg-slate-950"
+                            autoFocus
+                          />
+                          <button type="submit" className="text-[10px] px-1.5 py-0.5 bg-teal-600 text-white rounded cursor-pointer">
+                            OK
+                          </button>
+                          <button type="button" onClick={() => setRenamingPath(null)} className="text-slate-400 cursor-pointer">
+                            <X className="w-3 h-3" />
+                          </button>
+                        </form>
+                      ) : confirmDeletePath === f.path ? (
+                        <div className="flex items-center justify-between gap-1 flex-1 py-1.5 pl-3 text-[11px]">
+                          <span className="text-rose-500 truncate">Delete {fileName}?</span>
+                          <div className="flex items-center gap-1 shrink-0">
+                            <button
+                              type="button"
+                              onClick={() => void handleDeleteFile(f.path)}
+                              className="px-1.5 py-0.5 rounded bg-rose-600 text-white text-[10px] cursor-pointer"
+                            >
+                              Yes
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setConfirmDeletePath(null)}
+                              className="px-1.5 py-0.5 rounded border border-slate-300 dark:border-slate-700 text-[10px] cursor-pointer"
+                            >
+                              No
+                            </button>
+                          </div>
+                        </div>
+                      ) : (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setActivePath(f.path);
+                              setSelectedSnippet('');
+                              setMobileTab('editor');
+                            }}
+                            style={{ paddingLeft: `${indent}px` }}
+                            className="flex-1 min-w-0 py-2 text-left flex items-center gap-1.5 cursor-pointer"
+                          >
+                            <span className="font-mono truncate">{fileFilter.trim() ? f.path : fileName}</span>
+                            {hasPending && <span className="text-amber-500 font-mono text-[9px] shrink-0">DIFF</span>}
+                            {f.modified && <span className="text-teal-500 font-mono text-[10px] shrink-0">●</span>}
+                          </button>
+                          <div className="flex items-center gap-0.5 opacity-60 group-hover:opacity-100 shrink-0">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setRenamingPath(f.path);
+                                setRenameValue(fileName);
+                                setConfirmDeletePath(null);
+                              }}
+                              className="p-1 rounded hover:bg-slate-200/60 dark:hover:bg-slate-700/60 cursor-pointer"
+                              title="Rename file"
+                            >
+                              <Pencil className="w-3 h-3" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setConfirmDeletePath(f.path);
+                                setRenamingPath(null);
+                              }}
+                              className="p-1 rounded text-rose-500 hover:bg-rose-500/10 cursor-pointer"
+                              title="Delete file"
+                            >
+                              <Trash2 className="w-3 h-3" />
+                            </button>
+                          </div>
+                        </>
+                      )}
+                    </div>
+                  );
+                }
+                return rows;
+              })()
             )}
           </div>
         </section>
 
-        {/* EDITOR PANE */}
+        {/* REAL CODE EDITOR PANE */}
         <section
           className={`lg:col-span-5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 overflow-hidden flex flex-col ${
             mobileTab === 'editor' ? 'flex' : 'hidden lg:flex'
           }`}
         >
-          <div className="px-3.5 py-2.5 border-b border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2 text-xs">
-            <div className="min-w-0">
-              <div className="font-mono font-medium text-slate-900 dark:text-slate-100 truncate">
-                {activeFile ? activeFile.path : 'No file selected'}
-              </div>
-              {activeFile && (
-                <div className="text-[10px] text-slate-400 font-mono">
-                  {detectFileLanguage(activeFile.path)} · {activeFile.content.split('\n').length} lines
-                  {selectedSnippet ? ` · ${selectedSnippet.length} chars selected` : ''}
-                </div>
-              )}
-            </div>
-            <div className="flex items-center gap-1.5 shrink-0">
-              <button
-                type="button"
-                onClick={handleRunStaticCheck}
-                disabled={!activeFile}
-                className="px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-40 cursor-pointer"
-                title="Deterministic syntax and ML pitfall check (Not AI)"
-              >
-                Static Check
-              </button>
-              <button
-                type="button"
-                onClick={handleRevertActiveFile}
-                disabled={!activeFile || !activeFile.modified}
-                className="px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-40 cursor-pointer"
-              >
-                Revert
-              </button>
-              <button
-                type="button"
-                onClick={() => void handleSaveActiveFile()}
-                disabled={!activeFile || busy !== null}
-                className="inline-flex items-center gap-1 px-2.5 py-1.5 font-medium text-white bg-teal-600 hover:bg-teal-500 rounded-lg disabled:opacity-40 cursor-pointer"
-              >
-                <Save className="w-3 h-3" />
-                Save
-              </button>
-            </div>
-          </div>
-
           {activeFile ? (
-            <textarea
-              ref={editorRef}
-              value={activeFile.content}
-              onChange={(e) => handleEditorChange(e.target.value)}
-              onSelect={handleCaptureSelection}
-              onMouseUp={handleCaptureSelection}
-              onKeyUp={handleCaptureSelection}
-              spellCheck={false}
-              className="w-full min-h-[420px] flex-1 p-3.5 font-mono text-xs leading-relaxed bg-slate-950 text-slate-100 focus:outline-none resize-y"
-              placeholder="Write or paste code here. Highlight a section to use Modify Selection."
+            <CodeEditorPane
+              filePath={activeFile.path}
+              content={activeFile.content}
+              modified={Boolean(activeFile.modified)}
+              hasBom={Boolean(activeFile.hasBom)}
+              eol={activeFile.eol || 'LF'}
+              sizeBytes={activeFile.sizeBytes}
+              truncated={Boolean(activeFile.truncated)}
+              canUndo={(historyByPath[activeFile.path]?.undo.length || 0) > 0}
+              canRedo={(historyByPath[activeFile.path]?.redo.length || 0) > 0}
+              busy={busy !== null}
+              onChange={handleEditorChange}
+              onSelectionChange={setSelectedSnippet}
+              onToggleEol={handleToggleEol}
+              onUndo={handleEditorUndo}
+              onRedo={handleEditorRedo}
+              onSave={() => void handleSaveActiveFile()}
+              onRevert={handleRevertActiveFile}
+              onStaticCheck={handleRunStaticCheck}
             />
           ) : (
-            <div className="min-h-[420px] flex items-center justify-center p-6 text-center text-xs text-slate-400">
-              Open a folder, import a file, or create a new file on the left to inspect and edit code. You can also ask the AI assistant to generate a fresh project structure directly.
+            <div className="min-h-[460px] flex items-center justify-center p-6 text-center text-xs text-slate-400">
+              Open a folder, import a file, or create a new file on the left to inspect and edit code with syntax highlighting, line numbers, search &amp; replace, undo/redo, and verified saving.
             </div>
           )}
         </section>

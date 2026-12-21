@@ -6,6 +6,8 @@ import {
   shouldIgnoreWorkspacePath,
 } from './workspaceDiff';
 
+import { applyLineEnding, detectEncodingAndEol } from './codeHighlight';
+
 export type WorkspaceMode = 'offline' | 'online';
 export type WorkspaceTask = 'generate' | 'fix' | 'explain' | 'modify_selection' | 'scaffold';
 
@@ -16,6 +18,10 @@ export interface WorkspaceFile {
   source: 'saf' | 'fs-handle' | 'memory';
   modified?: boolean;
   isNew?: boolean;
+  hasBom?: boolean;
+  eol?: 'LF' | 'CRLF';
+  sizeBytes?: number;
+  truncated?: boolean;
   /** File System Access API handle when opened via showDirectoryPicker() */
   fsHandle?: FileSystemFileHandle;
 }
@@ -424,11 +430,11 @@ export async function openBrowserDirectory(): Promise<{
   ).showDirectoryPicker;
   const rootHandle = await picker({ mode: 'readwrite' });
   const collected: WorkspaceFile[] = [];
-  const MAX_FILES = 150;
-  const MAX_BYTES = 500 * 1024;
+  const MAX_FILES = 1000;
+  const MAX_READ_BYTES = 8 * 1024 * 1024;
 
   async function walk(dir: FileSystemDirectoryHandle, prefix: string, depth: number) {
-    if (depth > 5 || collected.length >= MAX_FILES) return;
+    if (depth > 8 || collected.length >= MAX_FILES) return;
     const entries = (dir as FileSystemDirectoryHandle & {
       entries: () => AsyncIterable<[string, FileSystemHandle]>;
     }).entries();
@@ -442,13 +448,21 @@ export async function openBrowserDirectory(): Promise<{
         try {
           const fh = handle as FileSystemFileHandle;
           const fileObj = await fh.getFile();
-          if (fileObj.size > MAX_BYTES) continue;
-          const content = await fileObj.text();
+          const truncated = fileObj.size > MAX_READ_BYTES;
+          const rawText = truncated
+            ? await fileObj.slice(0, MAX_READ_BYTES).text()
+            : await fileObj.text();
+          const meta = detectEncodingAndEol(rawText);
+          const normalizedDisplay = meta.text.replace(/\r\n/g, '\n');
           collected.push({
             path: normalizeRelativePath(rel),
-            content,
-            originalContent: content,
+            content: normalizedDisplay,
+            originalContent: normalizedDisplay,
             source: 'fs-handle',
+            hasBom: meta.hasBom,
+            eol: meta.eol,
+            sizeBytes: fileObj.size,
+            truncated,
             fsHandle: fh,
           });
         } catch {
@@ -470,7 +484,9 @@ export async function saveBrowserFileHandle(file: WorkspaceFile): Promise<boolea
       createWritable: () => Promise<{ write: (data: string) => Promise<void>; close: () => Promise<void> }>;
     }
   ).createWritable();
-  await writable.write(file.content);
+  const formatted = applyLineEnding(file.content, file.eol || 'LF');
+  const payload = file.hasBom ? `\uFEFF${formatted}` : formatted;
+  await writable.write(payload);
   await writable.close();
   return true;
 }

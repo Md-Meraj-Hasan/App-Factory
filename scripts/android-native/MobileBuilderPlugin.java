@@ -3,17 +3,21 @@ package com.niceappfactory.studio.plugins;
 import android.app.Activity;
 import android.app.ActivityManager;
 import android.app.ApplicationExitInfo;
+import android.content.ClipData;
 import android.content.ContentResolver;
 import android.content.Context;
 import android.content.Intent;
+import android.content.UriPermission;
 import android.content.pm.PackageManager;
 import android.database.Cursor;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Environment;
+import android.os.ParcelFileDescriptor;
 import android.os.StatFs;
 import android.provider.DocumentsContract;
 import android.provider.Settings;
+import android.util.Base64;
 
 import androidx.activity.result.ActivityResult;
 import androidx.core.content.FileProvider;
@@ -625,14 +629,232 @@ public class MobileBuilderPlugin extends Plugin {
             call.reject("No folder URI returned.");
             return;
         }
+        boolean persisted = false;
         try {
             int takeFlags = Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION;
             getContext().getContentResolver().takePersistableUriPermission(treeUri, takeFlags);
+            persisted = true;
         } catch (Exception ignored) {
             // Some OEM providers do not persist URI grants
         }
+        String displayName = querySafDisplayName(getContext().getContentResolver(), treeUri);
         JSObject ret = new JSObject();
         ret.put("uri", treeUri.toString());
+        ret.put("persisted", persisted);
+        ret.put("name", displayName);
+        call.resolve(ret);
+    }
+
+    @PluginMethod
+    public void pickSafDocuments(PluginCall call) {
+        String mimeType = call.getString("mimeType", "*/*");
+        boolean multiple = Boolean.TRUE.equals(call.getBoolean("multiple", false));
+        Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+        intent.addCategory(Intent.CATEGORY_OPENABLE);
+        intent.setType(mimeType != null && !mimeType.isEmpty() ? mimeType : "*/*");
+        intent.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, multiple);
+        intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION
+                | Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+                | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION);
+        startActivityForResult(call, intent, "handleSafDocumentsResult");
+    }
+
+    @ActivityCallback
+    private void handleSafDocumentsResult(PluginCall call, ActivityResult result) {
+        if (call == null) return;
+        if (result.getResultCode() != Activity.RESULT_OK || result.getData() == null) {
+            call.reject("Document selection cancelled.");
+            return;
+        }
+        Intent data = result.getData();
+        ContentResolver cr = getContext().getContentResolver();
+        JSArray out = new JSArray();
+        ClipData clip = data.getClipData();
+        if (clip != null && clip.getItemCount() > 0) {
+            for (int i = 0; i < clip.getItemCount(); i++) {
+                Uri uri = clip.getItemAt(i).getUri();
+                if (uri != null) out.put(buildSafUriMeta(cr, uri, true));
+            }
+        } else if (data.getData() != null) {
+            out.put(buildSafUriMeta(cr, data.getData(), true));
+        }
+        if (out.length() == 0) {
+            call.reject("No document URI returned.");
+            return;
+        }
+        JSObject ret = new JSObject();
+        ret.put("ok", true);
+        ret.put("documents", out);
+        call.resolve(ret);
+    }
+
+    @PluginMethod
+    public void createSafDocument(PluginCall call) {
+        String suggestedName = call.getString("suggestedName", "untitled.txt");
+        String mimeType = call.getString("mimeType", "text/plain");
+        Intent intent = new Intent(Intent.ACTION_CREATE_DOCUMENT);
+        intent.addCategory(Intent.CATEGORY_OPENABLE);
+        intent.setType(mimeType != null && !mimeType.isEmpty() ? mimeType : "text/plain");
+        intent.putExtra(Intent.EXTRA_TITLE, suggestedName);
+        intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION
+                | Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+                | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION);
+        startActivityForResult(call, intent, "handleCreateSafDocResult");
+    }
+
+    @ActivityCallback
+    private void handleCreateSafDocResult(PluginCall call, ActivityResult result) {
+        if (call == null) return;
+        if (result.getResultCode() != Activity.RESULT_OK || result.getData() == null || result.getData().getData() == null) {
+            call.reject("Document creation cancelled.");
+            return;
+        }
+        Uri uri = result.getData().getData();
+        JSObject ret = buildSafUriMeta(getContext().getContentResolver(), uri, true);
+        ret.put("ok", true);
+        call.resolve(ret);
+    }
+
+    private JSObject buildSafUriMeta(ContentResolver cr, Uri uri, boolean tryPersist) {
+        boolean persisted = false;
+        if (tryPersist) {
+            try {
+                cr.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION);
+                persisted = true;
+            } catch (Exception ignored) {
+                try {
+                    cr.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                    persisted = true;
+                } catch (Exception ignored2) {
+                    persisted = false;
+                }
+            }
+        }
+        String name = querySafDisplayName(cr, uri);
+        long size = querySafDocumentSize(cr, uri);
+        JSObject item = new JSObject();
+        item.put("uri", uri.toString());
+        item.put("name", name);
+        item.put("sizeBytes", size);
+        item.put("persisted", persisted);
+        return item;
+    }
+
+    private String querySafDisplayName(ContentResolver cr, Uri uri) {
+        try {
+            Uri target = DocumentsContract.isTreeUri(uri)
+                    ? DocumentsContract.buildDocumentUriUsingTree(uri, DocumentsContract.getTreeDocumentId(uri))
+                    : uri;
+            try (Cursor c = cr.query(target, new String[]{DocumentsContract.Document.COLUMN_DISPLAY_NAME}, null, null, null)) {
+                if (c != null && c.moveToFirst() && !c.isNull(0)) return c.getString(0);
+            }
+        } catch (Exception ignored) {
+        }
+        return uri.getLastPathSegment() != null ? uri.getLastPathSegment() : "SAF Storage";
+    }
+
+    private long querySafDocumentSize(ContentResolver cr, Uri uri) {
+        try {
+            try (Cursor c = cr.query(uri, new String[]{DocumentsContract.Document.COLUMN_SIZE}, null, null, null)) {
+                if (c != null && c.moveToFirst() && !c.isNull(0)) return c.getLong(0);
+            }
+        } catch (Exception ignored) {
+        }
+        return -1L;
+    }
+
+    private boolean isTreeUriAccessible(ContentResolver cr, Uri treeUri) {
+        try {
+            String rootId = DocumentsContract.getTreeDocumentId(treeUri);
+            Uri rootDoc = DocumentsContract.buildDocumentUriUsingTree(treeUri, rootId);
+            try (Cursor c = cr.query(rootDoc, new String[]{DocumentsContract.Document.COLUMN_DOCUMENT_ID}, null, null, null)) {
+                return c != null && c.moveToFirst();
+            }
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    @PluginMethod
+    public void getPersistedSafFolders(PluginCall call) {
+        ContentResolver cr = getContext().getContentResolver();
+        List<UriPermission> perms = cr.getPersistedUriPermissions();
+        JSArray folders = new JSArray();
+        for (UriPermission perm : perms) {
+            Uri uri = perm.getUri();
+            if (uri == null || !DocumentsContract.isTreeUri(uri)) continue;
+            boolean accessible = isTreeUriAccessible(cr, uri);
+            JSObject item = new JSObject();
+            item.put("uri", uri.toString());
+            item.put("name", accessible ? querySafDisplayName(cr, uri) : "Unavailable / Revoked Folder");
+            item.put("canRead", perm.isReadPermission());
+            item.put("canWrite", perm.isWritePermission());
+            item.put("accessible", accessible);
+            item.put("persistedTime", perm.getPersistedTime());
+            folders.put(item);
+        }
+        JSObject ret = new JSObject();
+        ret.put("ok", true);
+        ret.put("folders", folders);
+        call.resolve(ret);
+    }
+
+    @PluginMethod
+    public void releaseSafFolder(PluginCall call) {
+        String treeStr = call.getString("treeUri", "");
+        if (treeStr == null || !treeStr.startsWith("content://")) {
+            call.reject("Invalid SAF tree URI.");
+            return;
+        }
+        try {
+            Uri uri = Uri.parse(treeStr);
+            getContext().getContentResolver().releasePersistableUriPermission(
+                    uri, Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION);
+            JSObject ret = new JSObject();
+            ret.put("ok", true);
+            call.resolve(ret);
+        } catch (Exception e) {
+            call.reject("Failed releasing SAF folder permission: " + e.getMessage());
+        }
+    }
+
+    @PluginMethod
+    public void checkSafAvailability(PluginCall call) {
+        String treeStr = call.getString("treeUri", "");
+        if (treeStr == null || !treeStr.startsWith("content://")) {
+            call.reject("Invalid SAF tree URI.");
+            return;
+        }
+        Uri treeUri = Uri.parse(treeStr);
+        ContentResolver cr = getContext().getContentResolver();
+        boolean accessible = isTreeUriAccessible(cr, treeUri);
+        boolean canWrite = false;
+        if (accessible) {
+            for (UriPermission p : cr.getPersistedUriPermissions()) {
+                if (treeUri.equals(p.getUri())) {
+                    canWrite = p.isWritePermission();
+                    break;
+                }
+            }
+            if (!canWrite) {
+                try {
+                    String rootId = DocumentsContract.getTreeDocumentId(treeUri);
+                    Uri rootDoc = DocumentsContract.buildDocumentUriUsingTree(treeUri, rootId);
+                    try (Cursor c = cr.query(rootDoc, new String[]{DocumentsContract.Document.COLUMN_FLAGS}, null, null, null)) {
+                        if (c != null && c.moveToFirst() && !c.isNull(0)) {
+                            int flags = c.getInt(0);
+                            canWrite = (flags & DocumentsContract.Document.FLAG_DIR_SUPPORTS_CREATE) != 0;
+                        }
+                    }
+                } catch (Exception ignored) {
+                }
+            }
+        }
+        JSObject ret = new JSObject();
+        ret.put("ok", true);
+        ret.put("accessible", accessible);
+        ret.put("canWrite", canWrite);
+        ret.put("name", accessible ? querySafDisplayName(cr, treeUri) : "");
         call.resolve(ret);
     }
 
@@ -713,7 +935,7 @@ public class MobileBuilderPlugin extends Plugin {
             int depth,
             JSArray out
     ) {
-        if (depth > 4 || out.length() >= 150) return;
+        if (depth > 8 || out.length() >= 1000) return;
         Uri childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, docId);
         String[] proj = {
                 DocumentsContract.Document.COLUMN_DOCUMENT_ID,
@@ -723,16 +945,17 @@ public class MobileBuilderPlugin extends Plugin {
         };
         try (Cursor c = cr.query(childrenUri, proj, null, null, null)) {
             if (c == null) return;
-            while (c.moveToNext() && out.length() < 150) {
+            while (c.moveToNext() && out.length() < 1000) {
                 String childId = c.getString(0);
                 String name = c.getString(1);
                 String mime = c.getString(2);
-                long size = c.getLong(3);
+                long size = c.isNull(3) ? -1L : c.getLong(3);
                 if (name == null || WORKSPACE_IGNORED.contains(name)) continue;
                 String rel = prefix.isEmpty() ? name : prefix + "/" + name;
-                if (DocumentsContract.Document.MIME_TYPE_DIR.equals(mime)) {
+                boolean isDir = DocumentsContract.Document.MIME_TYPE_DIR.equals(mime);
+                if (isDir) {
                     walkSafTree(cr, treeUri, childId, rel, depth + 1, out);
-                } else if (size <= 512L * 1024L) {
+                } else {
                     String lower = name.toLowerCase(Locale.US);
                     if (lower.endsWith(".png") || lower.endsWith(".jpg") || lower.endsWith(".jpeg")
                             || lower.endsWith(".mp3") || lower.endsWith(".mp4") || lower.endsWith(".zip")
@@ -742,7 +965,8 @@ public class MobileBuilderPlugin extends Plugin {
                     }
                     JSObject item = new JSObject();
                     item.put("path", rel);
-                    item.put("size", size);
+                    item.put("size", Math.max(0L, size));
+                    item.put("largeFile", size > 2L * 1024L * 1024L);
                     out.put(item);
                 }
             }
@@ -823,46 +1047,66 @@ public class MobileBuilderPlugin extends Plugin {
     public void readWorkspaceFile(PluginCall call) {
         String treeStr = call.getString("treeUri", "");
         String relPath = call.getString("relativePath", "");
+        int maxBytes = Math.max(64 * 1024, Math.min(32 * 1024 * 1024, call.getInt("maxBytes", 8 * 1024 * 1024)));
         if (treeStr == null || !treeStr.startsWith("content://") || !isSafeRelativeWorkspacePath(relPath)) {
             call.reject("Invalid SAF URI or relative path.");
             return;
         }
         Uri treeUri = Uri.parse(treeStr);
         ContentResolver cr = getContext().getContentResolver();
-        try {
-            String rootId = DocumentsContract.getTreeDocumentId(treeUri);
-            String docId = findSafDocumentId(cr, treeUri, rootId, relPath.split("/"), 0);
-            if (docId == null) {
-                call.reject("File not found in selected folder: " + relPath);
-                return;
-            }
-            Uri docUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, docId);
-            ByteArrayOutputStream bos = new ByteArrayOutputStream();
-            try (InputStream in = cr.openInputStream(docUri)) {
-                if (in == null) {
-                    call.reject("Unable to open file stream.");
+        new Thread(() -> {
+            try {
+                String rootId = DocumentsContract.getTreeDocumentId(treeUri);
+                String docId = findSafDocumentId(cr, treeUri, rootId, relPath.split("/"), 0);
+                if (docId == null) {
+                    call.reject("File not found in selected folder: " + relPath);
                     return;
                 }
-                byte[] buf = new byte[16 * 1024];
-                int n;
-                int total = 0;
-                while ((n = in.read(buf)) > 0) {
-                    total += n;
-                    if (total > 512 * 1024) {
-                        call.reject("File exceeds 512 KB editor limit.");
+                Uri docUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, docId);
+                long declaredSize = querySafDocumentSize(cr, docUri);
+                ByteArrayOutputStream bos = new ByteArrayOutputStream();
+                boolean truncated = false;
+                try (InputStream in = cr.openInputStream(docUri)) {
+                    if (in == null) {
+                        call.reject("Unable to open file stream (permission revoked or storage disconnected).");
                         return;
                     }
-                    bos.write(buf, 0, n);
+                    byte[] buf = new byte[64 * 1024];
+                    int n;
+                    int total = 0;
+                    while ((n = in.read(buf)) > 0) {
+                        if (total + n > maxBytes) {
+                            int remaining = maxBytes - total;
+                            if (remaining > 0) bos.write(buf, 0, remaining);
+                            truncated = true;
+                            break;
+                        }
+                        bos.write(buf, 0, n);
+                        total += n;
+                    }
                 }
+                byte[] bytes = bos.toByteArray();
+                boolean hasBom = bytes.length >= 3
+                        && (bytes[0] & 0xFF) == 0xEF
+                        && (bytes[1] & 0xFF) == 0xBB
+                        && (bytes[2] & 0xFF) == 0xBF;
+                int startOffset = hasBom ? 3 : 0;
+                String text = new String(bytes, startOffset, bytes.length - startOffset, StandardCharsets.UTF_8);
+                String eol = text.contains("\r\n") ? "CRLF" : "LF";
+                JSObject ret = new JSObject();
+                ret.put("ok", true);
+                ret.put("path", relPath);
+                ret.put("content", text);
+                ret.put("sizeBytes", declaredSize >= 0 ? declaredSize : bytes.length);
+                ret.put("readBytes", bytes.length);
+                ret.put("truncated", truncated);
+                ret.put("hasBom", hasBom);
+                ret.put("eol", eol);
+                call.resolve(ret);
+            } catch (Exception e) {
+                call.reject("Failed reading SAF file: " + e.getMessage());
             }
-            JSObject ret = new JSObject();
-            ret.put("ok", true);
-            ret.put("path", relPath);
-            ret.put("content", bos.toString(StandardCharsets.UTF_8.name()));
-            call.resolve(ret);
-        } catch (Exception e) {
-            call.reject("Failed reading SAF file: " + e.getMessage());
-        }
+        }, "NiceSafRead").start();
     }
 
     @PluginMethod
@@ -870,29 +1114,321 @@ public class MobileBuilderPlugin extends Plugin {
         String treeStr = call.getString("treeUri", "");
         String relPath = call.getString("relativePath", "");
         String content = call.getString("content", "");
+        boolean includeBom = Boolean.TRUE.equals(call.getBoolean("hasBom", false));
         if (treeStr == null || !treeStr.startsWith("content://") || !isSafeRelativeWorkspacePath(relPath)) {
             call.reject("Invalid SAF URI or relative path.");
             return;
         }
         Uri treeUri = Uri.parse(treeStr);
         ContentResolver cr = getContext().getContentResolver();
-        try {
-            Uri docUri = ensureSafFileUri(cr, treeUri, relPath);
-            try (OutputStream out = cr.openOutputStream(docUri, "wt")) {
-                if (out == null) {
-                    call.reject("Unable to open output stream for writing.");
+        new Thread(() -> {
+            try {
+                Uri docUri = ensureSafFileUri(cr, treeUri, relPath);
+                byte[] payload = (content != null ? content : "").getBytes(StandardCharsets.UTF_8);
+                long expectedBytes = payload.length + (includeBom ? 3L : 0L);
+                try (OutputStream out = cr.openOutputStream(docUri, "wt")) {
+                    if (out == null) {
+                        call.reject("Unable to open output stream for writing (storage read-only or permission revoked).");
+                        return;
+                    }
+                    if (includeBom) {
+                        out.write(new byte[]{(byte) 0xEF, (byte) 0xBB, (byte) 0xBF});
+                    }
+                    int offset = 0;
+                    int chunkSize = 64 * 1024;
+                    while (offset < payload.length) {
+                        int len = Math.min(chunkSize, payload.length - offset);
+                        out.write(payload, offset, len);
+                        offset += len;
+                    }
+                    out.flush();
+                }
+                long verifiedBytes = 0L;
+                try (InputStream verifyIn = cr.openInputStream(docUri)) {
+                    if (verifyIn != null) {
+                        byte[] buf = new byte[64 * 1024];
+                        int n;
+                        while ((n = verifyIn.read(buf)) > 0) verifiedBytes += n;
+                    }
+                }
+                if (verifiedBytes != expectedBytes) {
+                    call.reject("Write verification failed: expected " + expectedBytes + " bytes but read back " + verifiedBytes + " bytes.");
                     return;
                 }
-                out.write((content != null ? content : "").getBytes(StandardCharsets.UTF_8));
-                out.flush();
+                JSObject ret = new JSObject();
+                ret.put("ok", true);
+                ret.put("path", relPath);
+                ret.put("writtenBytes", verifiedBytes);
+                ret.put("verified", true);
+                call.resolve(ret);
+            } catch (Exception e) {
+                call.reject("Failed writing SAF file: " + e.getMessage());
+            }
+        }, "NiceSafWrite").start();
+    }
+
+    @PluginMethod
+    public void readSafFileChunk(PluginCall call) {
+        String uriStr = call.getString("uri", "");
+        String treeStr = call.getString("treeUri", "");
+        String relPath = call.getString("relativePath", "");
+        long offset = Math.max(0L, call.getLong("offset", 0L));
+        int length = Math.max(1024, Math.min(1024 * 1024, call.getInt("length", 64 * 1024)));
+        ContentResolver cr = getContext().getContentResolver();
+        new Thread(() -> {
+            try {
+                Uri docUri;
+                if (uriStr != null && uriStr.startsWith("content://")) {
+                    docUri = Uri.parse(uriStr);
+                } else if (treeStr != null && treeStr.startsWith("content://") && isSafeRelativeWorkspacePath(relPath)) {
+                    Uri treeUri = Uri.parse(treeStr);
+                    String docId = findSafDocumentId(cr, treeUri, DocumentsContract.getTreeDocumentId(treeUri), relPath.split("/"), 0);
+                    if (docId == null) {
+                        call.reject("File not found: " + relPath);
+                        return;
+                    }
+                    docUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, docId);
+                } else {
+                    call.reject("Provide a valid content:// uri or treeUri + relativePath.");
+                    return;
+                }
+                byte[] buffer = new byte[length];
+                int totalRead = 0;
+                try (InputStream in = cr.openInputStream(docUri)) {
+                    if (in == null) {
+                        call.reject("Unable to open stream for chunked read.");
+                        return;
+                    }
+                    long skipped = 0L;
+                    while (skipped < offset) {
+                        long s = in.skip(offset - skipped);
+                        if (s <= 0) {
+                            if (in.read() == -1) break;
+                            skipped++;
+                        } else {
+                            skipped += s;
+                        }
+                    }
+                    while (totalRead < length) {
+                        int n = in.read(buffer, totalRead, length - totalRead);
+                        if (n <= 0) break;
+                        totalRead += n;
+                    }
+                }
+                long fileSize = querySafDocumentSize(cr, docUri);
+                byte[] exact = Arrays.copyOf(buffer, totalRead);
+                JSObject ret = new JSObject();
+                ret.put("ok", true);
+                ret.put("offset", offset);
+                ret.put("bytesRead", totalRead);
+                ret.put("fileSize", fileSize);
+                ret.put("eof", totalRead < length);
+                ret.put("base64", Base64.encodeToString(exact, Base64.NO_WRAP));
+                call.resolve(ret);
+            } catch (Exception e) {
+                call.reject("Chunked read failed: " + e.getMessage());
+            }
+        }, "NiceSafChunkRead").start();
+    }
+
+    @PluginMethod
+    public void writeSafFileChunk(PluginCall call) {
+        String uriStr = call.getString("uri", "");
+        String treeStr = call.getString("treeUri", "");
+        String relPath = call.getString("relativePath", "");
+        String base64 = call.getString("base64", "");
+        boolean append = Boolean.TRUE.equals(call.getBoolean("append", false));
+        ContentResolver cr = getContext().getContentResolver();
+        new Thread(() -> {
+            try {
+                Uri docUri;
+                if (uriStr != null && uriStr.startsWith("content://")) {
+                    docUri = Uri.parse(uriStr);
+                } else if (treeStr != null && treeStr.startsWith("content://") && isSafeRelativeWorkspacePath(relPath)) {
+                    docUri = ensureSafFileUri(cr, Uri.parse(treeStr), relPath);
+                } else {
+                    call.reject("Provide a valid content:// uri or treeUri + relativePath.");
+                    return;
+                }
+                byte[] chunk = Base64.decode(base64 != null ? base64 : "", Base64.DEFAULT);
+                String mode = append ? "wa" : "wt";
+                try (OutputStream out = cr.openOutputStream(docUri, mode)) {
+                    if (out == null) {
+                        call.reject("Unable to open output stream for chunked write.");
+                        return;
+                    }
+                    out.write(chunk);
+                    out.flush();
+                }
+                JSObject ret = new JSObject();
+                ret.put("ok", true);
+                ret.put("bytesWritten", chunk.length);
+                call.resolve(ret);
+            } catch (Exception e) {
+                call.reject("Chunked write failed: " + e.getMessage());
+            }
+        }, "NiceSafChunkWrite").start();
+    }
+
+    @PluginMethod
+    public void createSafEntry(PluginCall call) {
+        String treeStr = call.getString("treeUri", "");
+        String relPath = call.getString("relativePath", "");
+        boolean isDirectory = Boolean.TRUE.equals(call.getBoolean("isDirectory", false));
+        if (treeStr == null || !treeStr.startsWith("content://") || !isSafeRelativeWorkspacePath(relPath)) {
+            call.reject("Invalid SAF URI or relative path.");
+            return;
+        }
+        ContentResolver cr = getContext().getContentResolver();
+        try {
+            Uri treeUri = Uri.parse(treeStr);
+            String[] parts = relPath.split("/");
+            String currentId = DocumentsContract.getTreeDocumentId(treeUri);
+            for (int i = 0; i < parts.length; i++) {
+                String seg = parts[i];
+                boolean leaf = (i == parts.length - 1);
+                String found = findSafDocumentId(cr, treeUri, currentId, new String[]{seg}, 0);
+                if (found != null) {
+                    currentId = found;
+                } else {
+                    Uri parentUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, currentId);
+                    String mime = (leaf && !isDirectory) ? "text/plain" : DocumentsContract.Document.MIME_TYPE_DIR;
+                    Uri created = DocumentsContract.createDocument(cr, parentUri, mime, seg);
+                    if (created == null) {
+                        call.reject("Could not create: " + seg);
+                        return;
+                    }
+                    currentId = DocumentsContract.getDocumentId(created);
+                }
             }
             JSObject ret = new JSObject();
             ret.put("ok", true);
             ret.put("path", relPath);
+            ret.put("uri", DocumentsContract.buildDocumentUriUsingTree(treeUri, currentId).toString());
             call.resolve(ret);
         } catch (Exception e) {
-            call.reject("Failed writing SAF file: " + e.getMessage());
+            call.reject("Failed creating SAF entry: " + e.getMessage());
         }
+    }
+
+    @PluginMethod
+    public void renameSafEntry(PluginCall call) {
+        String treeStr = call.getString("treeUri", "");
+        String relPath = call.getString("relativePath", "");
+        String newName = call.getString("newName", "").trim();
+        if (treeStr == null || !treeStr.startsWith("content://") || !isSafeRelativeWorkspacePath(relPath)
+                || newName.isEmpty() || newName.contains("/") || newName.contains("\\") || "..".equals(newName)) {
+            call.reject("Invalid SAF URI, path, or target name.");
+            return;
+        }
+        ContentResolver cr = getContext().getContentResolver();
+        try {
+            Uri treeUri = Uri.parse(treeStr);
+            String docId = findSafDocumentId(cr, treeUri, DocumentsContract.getTreeDocumentId(treeUri), relPath.split("/"), 0);
+            if (docId == null) {
+                call.reject("Entry not found: " + relPath);
+                return;
+            }
+            Uri docUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, docId);
+            Uri renamed = DocumentsContract.renameDocument(cr, docUri, newName);
+            if (renamed == null) {
+                call.reject("Storage provider rejected rename operation.");
+                return;
+            }
+            JSObject ret = new JSObject();
+            ret.put("ok", true);
+            ret.put("uri", renamed.toString());
+            ret.put("name", newName);
+            call.resolve(ret);
+        } catch (Exception e) {
+            call.reject("Rename failed: " + e.getMessage());
+        }
+    }
+
+    @PluginMethod
+    public void deleteSafEntry(PluginCall call) {
+        String treeStr = call.getString("treeUri", "");
+        String relPath = call.getString("relativePath", "");
+        if (treeStr == null || !treeStr.startsWith("content://") || !isSafeRelativeWorkspacePath(relPath)) {
+            call.reject("Invalid SAF URI or relative path.");
+            return;
+        }
+        ContentResolver cr = getContext().getContentResolver();
+        try {
+            Uri treeUri = Uri.parse(treeStr);
+            String docId = findSafDocumentId(cr, treeUri, DocumentsContract.getTreeDocumentId(treeUri), relPath.split("/"), 0);
+            if (docId == null) {
+                call.reject("Entry not found: " + relPath);
+                return;
+            }
+            Uri docUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, docId);
+            boolean deleted = DocumentsContract.deleteDocument(cr, docUri);
+            if (!deleted) {
+                call.reject("Storage provider refused delete operation.");
+                return;
+            }
+            JSObject ret = new JSObject();
+            ret.put("ok", true);
+            ret.put("deleted", true);
+            call.resolve(ret);
+        } catch (Exception e) {
+            call.reject("Delete failed: " + e.getMessage());
+        }
+    }
+
+    @PluginMethod
+    public void copySafEntry(PluginCall call) {
+        String sourceUriStr = call.getString("sourceUri", "");
+        String destTreeStr = call.getString("destTreeUri", "");
+        String sourceRel = call.getString("sourceRelativePath", "");
+        String destRel = call.getString("destRelativePath", "");
+        if (destTreeStr == null || !destTreeStr.startsWith("content://") || !isSafeRelativeWorkspacePath(destRel)) {
+            call.reject("Invalid destination tree URI or relative path.");
+            return;
+        }
+        ContentResolver cr = getContext().getContentResolver();
+        new Thread(() -> {
+            try {
+                Uri destTree = Uri.parse(destTreeStr);
+                Uri srcUri;
+                if (sourceUriStr != null && sourceUriStr.startsWith("content://")) {
+                    srcUri = Uri.parse(sourceUriStr);
+                } else if (isSafeRelativeWorkspacePath(sourceRel)) {
+                    String srcDocId = findSafDocumentId(cr, destTree, DocumentsContract.getTreeDocumentId(destTree), sourceRel.split("/"), 0);
+                    if (srcDocId == null) {
+                        call.reject("Source file not found: " + sourceRel);
+                        return;
+                    }
+                    srcUri = DocumentsContract.buildDocumentUriUsingTree(destTree, srcDocId);
+                } else {
+                    call.reject("Provide a valid sourceUri or sourceRelativePath.");
+                    return;
+                }
+                Uri dstUri = ensureSafFileUri(cr, destTree, destRel);
+                long copied = 0L;
+                try (InputStream in = cr.openInputStream(srcUri);
+                     OutputStream out = cr.openOutputStream(dstUri, "wt")) {
+                    if (in == null || out == null) {
+                        call.reject("Could not open source or destination stream.");
+                        return;
+                    }
+                    byte[] buf = new byte[64 * 1024];
+                    int n;
+                    while ((n = in.read(buf)) > 0) {
+                        out.write(buf, 0, n);
+                        copied += n;
+                    }
+                    out.flush();
+                }
+                JSObject ret = new JSObject();
+                ret.put("ok", true);
+                ret.put("bytesCopied", copied);
+                ret.put("destPath", destRel);
+                call.resolve(ret);
+            } catch (Exception e) {
+                call.reject("Buffered copy failed: " + e.getMessage());
+            }
+        }, "NiceSafCopy").start();
     }
 
     // --- Programming Workspace: Local AI Model Management (Data Science & ML) ---
