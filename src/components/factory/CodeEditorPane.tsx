@@ -16,7 +16,7 @@ import {
   TokenKind,
   tokenizeLine,
 } from '../../services/codeHighlight';
-import { detectFileLanguage } from '../../services/workspaceDiff';
+import { detectFileLanguage, StaticIssueFinding } from '../../services/workspaceDiff';
 
 interface CodeEditorPaneProps {
   filePath: string;
@@ -37,6 +37,7 @@ interface CodeEditorPaneProps {
   onSave: () => void;
   onRevert: () => void;
   onStaticCheck: () => void;
+  errorMarkers?: StaticIssueFinding[];
 }
 
 const TOKEN_COLORS: Record<TokenKind, string> = {
@@ -71,6 +72,7 @@ export const CodeEditorPane: React.FC<CodeEditorPaneProps> = ({
   onSave,
   onRevert,
   onStaticCheck,
+  errorMarkers = [],
 }) => {
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const preRef = useRef<HTMLPreElement | null>(null);
@@ -98,9 +100,16 @@ export const CodeEditorPane: React.FC<CodeEditorPaneProps> = ({
     [showFind, findQuery, content, caseSensitive]
   );
 
-  useEffect(() => {
-    if (activeMatchIdx >= matches.length) setActiveMatchIdx(0);
-  }, [matches.length, activeMatchIdx]);
+  const markersByLine = useMemo(() => {
+    const map = new Map<number, 'error' | 'warning' | 'info'>();
+    for (const m of errorMarkers) {
+      if (!m.line || m.line < 1) continue;
+      const prev = map.get(m.line);
+      if (m.severity === 'error' || !prev) map.set(m.line, m.severity);
+      else if (m.severity === 'warning' && prev === 'info') map.set(m.line, 'warning');
+    }
+    return map;
+  }, [errorMarkers]);
 
   const syncScroll = useCallback(() => {
     const ta = textareaRef.current;
@@ -113,6 +122,28 @@ export const CodeEditorPane: React.FC<CodeEditorPaneProps> = ({
       gutterRef.current.scrollTop = ta.scrollTop;
     }
   }, []);
+
+  const jumpToLine = useCallback(
+    (lineNum: number) => {
+      const ta = textareaRef.current;
+      if (!ta) return;
+      const allLines = ta.value.split('\n');
+      let offset = 0;
+      for (let i = 0; i < Math.min(lineNum - 1, allLines.length); i++) {
+        offset += allLines[i].length + 1;
+      }
+      ta.focus();
+      ta.setSelectionRange(offset, offset);
+      ta.scrollTop = Math.max(0, (lineNum - 4) * 20);
+      syncScroll();
+      setCursor({ line: lineNum, col: 1 });
+    },
+    [syncScroll]
+  );
+
+  useEffect(() => {
+    if (activeMatchIdx >= matches.length) setActiveMatchIdx(0);
+  }, [matches.length, activeMatchIdx]);
 
   const updateCursorMeta = useCallback(() => {
     const ta = textareaRef.current;
@@ -351,6 +382,26 @@ export const CodeEditorPane: React.FC<CodeEditorPaneProps> = ({
         </div>
       )}
 
+      {errorMarkers.length > 0 && (
+        <div className="px-3 py-1.5 bg-rose-950/60 border-b border-rose-500/30 flex flex-wrap items-center gap-2 text-[11px] text-rose-200 max-h-20 overflow-y-auto">
+          <span className="font-mono font-semibold text-rose-400 shrink-0">
+            {errorMarkers.filter((e) => e.severity === 'error').length} error(s),{' '}
+            {errorMarkers.filter((e) => e.severity === 'warning').length} warning(s):
+          </span>
+          {errorMarkers.slice(0, 6).map((err, i) => (
+            <button
+              key={i}
+              type="button"
+              onClick={() => err.line && jumpToLine(err.line)}
+              className="px-1.5 py-0.5 rounded bg-rose-500/15 hover:bg-rose-500/30 font-mono text-[10px] cursor-pointer"
+              title={err.cause}
+            >
+              {err.line ? `L${err.line}: ` : ''}{err.title}
+            </button>
+          ))}
+        </div>
+      )}
+
       {/* Line-Number Gutter + Syntax Overlay + Editable Textarea */}
       <div className="relative flex flex-1 min-h-[420px] max-h-[600px] bg-slate-950 overflow-hidden font-mono text-[12px] leading-[20px]">
         {/* Line Numbers */}
@@ -359,16 +410,32 @@ export const CodeEditorPane: React.FC<CodeEditorPaneProps> = ({
           aria-hidden="true"
           className="select-none shrink-0 w-12 py-3 px-2 text-right bg-slate-900/80 border-r border-slate-800 text-slate-500 overflow-hidden"
         >
-          {lines.map((_, idx) => (
-            <div
-              key={idx}
-              className={`h-[20px] ${
-                cursor.line === idx + 1 ? 'text-teal-300 font-semibold' : ''
-              }`}
-            >
-              {idx + 1}
-            </div>
-          ))}
+          {lines.map((_, idx) => {
+            const sev = markersByLine.get(idx + 1);
+            return (
+              <div
+                key={idx}
+                className={`h-[20px] flex items-center justify-end gap-1 ${
+                  sev === 'error'
+                    ? 'text-rose-400 font-semibold'
+                    : sev === 'warning'
+                      ? 'text-amber-400 font-semibold'
+                      : cursor.line === idx + 1
+                        ? 'text-teal-300 font-semibold'
+                        : ''
+                }`}
+              >
+                {sev && (
+                  <span
+                    className={`w-1.5 h-1.5 rounded-full shrink-0 ${
+                      sev === 'error' ? 'bg-rose-500' : sev === 'warning' ? 'bg-amber-400' : 'bg-sky-400'
+                    }`}
+                  />
+                )}
+                <span>{idx + 1}</span>
+              </div>
+            );
+          })}
         </div>
 
         {/* Code Layer */}
@@ -379,15 +446,29 @@ export const CodeEditorPane: React.FC<CodeEditorPaneProps> = ({
               aria-hidden="true"
               className="pointer-events-none absolute inset-0 m-0 p-3 overflow-hidden whitespace-pre font-mono text-[12px] leading-[20px]"
             >
-              {highlightedLines.map((toks, li) => (
-                <div key={li} className={`min-h-[20px] ${cursor.line === li + 1 ? 'bg-slate-900/50' : ''}`}>
-                  {toks.length === 0 ? ' ' : toks.map((t, ti) => (
-                    <span key={ti} className={TOKEN_COLORS[t.kind]}>
-                      {t.text}
-                    </span>
-                  ))}
-                </div>
-              ))}
+              {highlightedLines.map((toks, li) => {
+                const sev = markersByLine.get(li + 1);
+                return (
+                  <div
+                    key={li}
+                    className={`min-h-[20px] ${
+                      sev === 'error'
+                        ? 'bg-rose-500/15'
+                        : sev === 'warning'
+                          ? 'bg-amber-500/10'
+                          : cursor.line === li + 1
+                            ? 'bg-slate-900/50'
+                            : ''
+                    }`}
+                  >
+                    {toks.length === 0 ? ' ' : toks.map((t, ti) => (
+                      <span key={ti} className={TOKEN_COLORS[t.kind]}>
+                        {t.text}
+                      </span>
+                    ))}
+                  </div>
+                );
+              })}
             </pre>
           )}
           <textarea

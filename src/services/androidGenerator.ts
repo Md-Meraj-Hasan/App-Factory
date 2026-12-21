@@ -2924,6 +2924,9 @@ export function generateProjectFiles(project: AndroidProject): GeneratedFile[] {
       'implementation("com.google.android.material:material:1.12.0")',
       'implementation("androidx.constraintlayout:constraintlayout:2.1.4")',
       'testImplementation("junit:junit:4.13.2")',
+      'androidTestImplementation("androidx.test.ext:junit:1.2.1")',
+      'androidTestImplementation("androidx.test:runner:1.6.2")',
+      'androidTestImplementation("androidx.test:core:1.6.1")',
       ...enabledPlugins.flatMap((p) => p.gradleDeps),
     ])
   )
@@ -2999,6 +3002,7 @@ android {
         targetSdk = ${project.targetSdk}
         versionCode = ${project.buildConfig.versionCode}
         versionName = "${project.buildConfig.versionName}"
+        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
     buildFeatures {
@@ -3150,6 +3154,57 @@ ${depLines}
       path: `app/src/test/java/${pkgPath}/AppVerificationTest.kt`,
       language: 'kotlin',
       content: generateJUnitVerificationTestKt(project),
+    });
+
+    // Android Instrumentation / UI smoke test (requires emulator or physical device)
+    files.push({
+      path: `app/src/androidTest/java/${pkgPath}/AppInstrumentationTest.kt`,
+      language: 'kotlin',
+      content: `package ${project.packageName}
+
+import androidx.test.core.app.ActivityScenario
+import androidx.test.core.app.ApplicationProvider
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import ${project.packageName}.storage.TempAttachmentManager
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import org.junit.runner.RunWith
+
+/**
+ * Generated Android Instrumentation / UI smoke test.
+ * Run on an attached Android device or emulator with:
+ *   ./gradlew connectedDebugAndroidTest
+ */
+@RunWith(AndroidJUnit4::class)
+class AppInstrumentationTest {
+
+    @Test
+    fun appContextPackageMatches() {
+        val ctx = ApplicationProvider.getApplicationContext<android.content.Context>()
+        assertTrue(ctx.packageName.startsWith("${project.packageName}"))
+    }
+
+    @Test
+    fun mainActivityLaunchesWithoutCrash() {
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            scenario.onActivity { activity ->
+                assertNotNull(activity)
+            }
+        }
+    }
+
+    @Test
+    fun tempSessionAutoDeleteVerifiesEmptyDirectory() {
+        val ctx = ApplicationProvider.getApplicationContext<android.content.Context>()
+        val sessionId = TempAttachmentManager.createSessionId("inst")
+        val cleared = TempAttachmentManager.clearSessionAndVerify(ctx, sessionId)
+        assertEquals(true, cleared.verified)
+        assertEquals(0, cleared.remainingCount)
+    }
+}
+`,
     });
   }
 

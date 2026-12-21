@@ -21,6 +21,10 @@ import {
 import { buildLocalAgentResponse } from '../src/services/localAgentEngine.ts';
 import { generateProjectFiles } from '../src/services/androidGenerator.ts';
 import { evaluateQualityGates, runAntiFakeAudit } from '../src/services/qualityGate.ts';
+import {
+  buildRequirementImplementationPlan,
+  coordinateAgentPatches,
+} from '../src/services/multiAgentOrchestrator.ts';
 import type { AndroidProject, CodeLanguage, GeneratedFile, PluginId } from '../src/types/factory.ts';
 
 function buildOfflineProject(command: string, language: CodeLanguage): AndroidProject {
@@ -222,20 +226,24 @@ test('Generated MP3 Editor includes real SAF/MediaStore/Media3/MP3/Room/Tests an
   assert.ok(paths.has(`app/src/main/java/${pkgPath}/media/Mp3FrameProcessor.kt`), 'Missing Mp3FrameProcessor.kt');
   assert.ok(paths.has(`app/src/main/java/${pkgPath}/storage/LocalHistoryStore.kt`), 'Missing LocalHistoryStore.kt');
   assert.ok(paths.has(`app/src/test/java/${pkgPath}/AppVerificationTest.kt`), 'Missing AppVerificationTest.kt');
+  assert.ok(paths.has(`app/src/androidTest/java/${pkgPath}/AppInstrumentationTest.kt`), 'Missing AppInstrumentationTest.kt');
 
   const violations = runAntiFakeAudit(project, files);
   const errors = violations.filter((v) => v.severity === 'error');
   assert.equal(errors.length, 0, `Unexpected anti-fake errors: ${JSON.stringify(errors)}`);
 
   const gates = evaluateQualityGates(project, files);
-  assert.equal(gates.length, 8);
+  assert.equal(gates.length, 12);
   const byId = Object.fromEntries(gates.map((g) => [g.id, g.status]));
   assert.equal(byId.ui_implemented, 'IMPLEMENTED');
   assert.equal(byId.business_logic_implemented, 'IMPLEMENTED');
   // Strict honesty: never claim VERIFIED/PASSED without actual CI/device execution!
-  assert.equal(byId.build_verified, 'NOT VERIFIED');
+  assert.equal(byId.apk_build_successful, 'NOT VERIFIED');
   assert.equal(byId.apk_artifact_verified, 'NOT VERIFIED');
   assert.equal(byId.native_integration_verified, 'NOT VERIFIED');
+  assert.equal(byId.unit_tests_passed, 'NOT VERIFIED');
+  assert.equal(byId.integration_tests_status, 'UNAVAILABLE');
+  assert.equal(byId.device_testing_status, 'NOT VERIFIED');
 });
 
 // 5. Native Java SAF Storage Layer structural check (no 512 KB cap!)
@@ -415,4 +423,33 @@ test('Generated Kotlin & Java APKs enforce TempAttachmentManager auto-deletion p
   assert.ok(mb.includes('ctx.getCacheDir(), "ai-temp-sessions"'));
 });
 
-console.log(`\nALL_ENGINEERING_TESTS_PASSED (${passed}/12)`);
+// 9. Requirement Traceability Plan & Multi-Agent Conflict Prevention
+test('Requirement traceability plan maps screens/storage/temp-delete and orchestrator blocks competing overwrites', () => {
+  const proj = buildOfflineProject('Build an MP3 Editor with Room history and SAF export', 'kotlin');
+  const files = generateProjectFiles(proj);
+  const plan = buildRequirementImplementationPlan(proj, files);
+  assert.ok(plan.some((p) => p.id === 'req-storage-saf' && p.status === 'mapped'));
+  assert.ok(plan.some((p) => p.id === 'req-storage-temp' && p.status === 'mapped'));
+  assert.ok(plan.some((p) => p.category === 'screen'));
+
+  const gradleFile = files.find((f) => f.path === 'app/build.gradle.kts')?.content || '';
+  assert.ok(gradleFile.includes('testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"'));
+  assert.ok(gradleFile.includes('androidx.test.ext:junit:1.2.1'));
+
+  const mergeResult = coordinateAgentPatches(
+    { 'MainActivity.kt': 'base' },
+    [
+      { agentRole: 'android_dev', filePath: 'MainActivity.kt', content: 'from-android', reason: 'Add SAF' },
+      { agentRole: 'ui_dev', filePath: 'MainActivity.kt', content: 'from-ui', reason: 'Tweak layout' },
+      { agentRole: 'security_dev', filePath: 'TempAttachmentManager.kt', content: 'secure', reason: 'Cleanup' },
+    ]
+  );
+  assert.equal(mergeResult.applied.length, 2);
+  assert.equal(mergeResult.conflicts.length, 1);
+  assert.equal(mergeResult.conflicts[0].ownerAgent, 'android_dev');
+  assert.equal(mergeResult.conflicts[0].competingAgent, 'ui_dev');
+  assert.equal(mergeResult.mergedFiles['MainActivity.kt'], 'from-android');
+  assert.equal(mergeResult.mergedFiles['TempAttachmentManager.kt'], 'secure');
+});
+
+console.log(`\nALL_ENGINEERING_TESTS_PASSED (${passed}/13)`);

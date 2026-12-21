@@ -54,6 +54,7 @@ export const RepairView: React.FC<RepairViewProps> = ({
   const [tempError, setTempError] = useState<string | null>(null);
   const [tempClearReport, setTempClearReport] = useState<TempSessionClearReport | null>(null);
   const tempAttachmentsRef = useRef<TempAttachmentItem[]>([]);
+  const tempFilesRef = useRef<Map<string, File>>(new Map());
   const tempSessionIdRef = useRef<string>(tempSessionId);
 
   useEffect(() => {
@@ -66,6 +67,7 @@ export const RepairView: React.FC<RepairViewProps> = ({
 
   useEffect(() => {
     const onUnload = () => {
+      tempFilesRef.current.clear();
       if (tempAttachmentsRef.current.length > 0) {
         markTempSessionForCleanupBeacon(tempSessionIdRef.current);
       }
@@ -75,6 +77,7 @@ export const RepairView: React.FC<RepairViewProps> = ({
     return () => {
       window.removeEventListener('pagehide', onUnload);
       window.removeEventListener('beforeunload', onUnload);
+      tempFilesRef.current.clear();
       if (tempAttachmentsRef.current.length > 0) {
         void clearTempSessionAndVerify(tempSessionIdRef.current, {
           hadServerFiles: tempAttachmentsRef.current.some((a) => a.storedServer),
@@ -93,13 +96,18 @@ export const RepairView: React.FC<RepairViewProps> = ({
     const added: TempAttachmentItem[] = [];
     for (const file of Array.from(fileList)) {
       const res = await attachFileToTempSession(tempSessionId, file);
-      if (res.ok) added.push(res.item);
-      else setTempError(res.error);
+      if (res.ok) {
+        added.push(res.item);
+        tempFilesRef.current.set(res.item.id, file);
+      } else {
+        setTempError(res.error);
+      }
     }
     if (added.length > 0) setTempAttachments((prev) => [...prev, ...added]);
   };
 
   const handleRemoveTempAttachment = (id: string) => {
+    tempFilesRef.current.delete(id);
     setTempAttachments((prev) => {
       const target = prev.find((a) => a.id === id);
       if (target?.previewUrl) {
@@ -114,6 +122,7 @@ export const RepairView: React.FC<RepairViewProps> = ({
   };
 
   const handleEndRepairSession = async () => {
+    tempFilesRef.current.clear();
     const report = await clearTempSessionAndVerify(tempSessionId, {
       hadServerFiles: tempAttachments.some((a) => a.storedServer),
       hadNativeFiles: tempAttachments.some((a) => a.storedNative),
@@ -126,6 +135,18 @@ export const RepairView: React.FC<RepairViewProps> = ({
     }
     onNotify(report.message);
   };
+
+  const readFileAsBase64 = (file: File): Promise<string> =>
+    new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => {
+        const raw = typeof reader.result === 'string' ? reader.result : '';
+        const commaIdx = raw.indexOf(',');
+        resolve(commaIdx >= 0 ? raw.slice(commaIdx + 1) : raw);
+      };
+      reader.onerror = () => reject(new Error('Could not read temporary screenshot.'));
+      reader.readAsDataURL(file);
+    });
 
   const targetFile = files.find((f) => f.path === selectedFilePath);
 
@@ -140,10 +161,28 @@ export const RepairView: React.FC<RepairViewProps> = ({
         .filter((a) => a.textExcerpt)
         .map((a) => `\n[Temp Log: ${a.name}]\n${a.textExcerpt!.slice(0, 6000)}`)
         .join('\n');
+
+      let screenshotBase64: string | undefined;
+      let screenshotMimeType: string | undefined;
+      const imageAtt = tempAttachments.find(
+        (a) =>
+          ['image/png', 'image/jpeg', 'image/webp'].includes(a.mimeType) &&
+          a.sizeBytes <= 2.5 * 1024 * 1024 &&
+          tempFilesRef.current.has(a.id)
+      );
+      if (imageAtt) {
+        const fileObj = tempFilesRef.current.get(imageAtt.id);
+        if (fileObj) {
+          screenshotBase64 = await readFileAsBase64(fileObj);
+          screenshotMimeType = imageAtt.mimeType;
+        }
+      }
+
       const result = await postAiJson<RepairProposal>('/api/ai/repair', {
         errorLog: tempLogContext ? `${errorLog.trim()}\n${tempLogContext}` : errorLog.trim(),
         filePath: selectedFilePath,
         fileContent: targetFile?.content || '',
+        ...(screenshotBase64 ? { screenshotBase64, screenshotMimeType } : {}),
       });
       let data: RepairProposal;
       if (result.ok) {

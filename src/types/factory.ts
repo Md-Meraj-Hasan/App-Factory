@@ -52,16 +52,20 @@ export interface FeatureVerificationItem {
 }
 
 export type QualityGateId =
+  | 'requirements_understood'
+  | 'architecture_completed'
   | 'ui_implemented'
   | 'business_logic_implemented'
   | 'native_integration_verified'
   | 'storage_verified'
-  | 'editor_verified'
-  | 'functional_tests_passed'
-  | 'build_verified'
-  | 'apk_artifact_verified';
+  | 'security_checks_completed'
+  | 'unit_tests_passed'
+  | 'integration_tests_status'
+  | 'apk_build_successful'
+  | 'apk_artifact_verified'
+  | 'device_testing_status';
 
-export type QualityGateStatus = 'VERIFIED' | 'PASSED' | 'IMPLEMENTED' | 'FAILED' | 'NOT VERIFIED';
+export type QualityGateStatus = 'VERIFIED' | 'PASSED' | 'IMPLEMENTED' | 'FAILED' | 'NOT VERIFIED' | 'UNAVAILABLE';
 
 export interface QualityGateItem {
   id: QualityGateId;
@@ -69,6 +73,15 @@ export interface QualityGateItem {
   status: QualityGateStatus;
   evidence: string;
   blockers: string[];
+}
+
+export interface RequirementPlanItem {
+  id: string;
+  category: 'feature' | 'screen' | 'storage' | 'permission' | 'database' | 'plugin';
+  requirement: string;
+  status: 'mapped' | 'partial' | 'missing';
+  backingFile?: string;
+  note: string;
 }
 
 export interface AntiFakeViolation {

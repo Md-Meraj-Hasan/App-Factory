@@ -8,6 +8,10 @@ import {
   Sun,
   Trash2,
   AlertCircle,
+  CheckCircle2,
+  AlertTriangle,
+  Smartphone,
+  Tablet,
 } from 'lucide-react';
 import { AndroidProject, ComponentType, ScreenSpec, UiComponent } from '../../types/factory';
 import { generateComposePreviewForScreen, generateLayoutXml } from '../../services/androidGenerator';
@@ -47,6 +51,7 @@ export const DesignerView: React.FC<DesignerViewProps> = ({
   );
   const [mode, setMode] = useState<'manual' | 'ai'>('manual');
   const [previewTheme, setPreviewTheme] = useState<'dark' | 'light'>('dark');
+  const [previewWidth, setPreviewWidth] = useState<320 | 360 | 412 | 768>(360);
   const [aiPrompt, setAiPrompt] = useState('');
   const [isDesigning, setIsDesigning] = useState(false);
   const [aiError, setAiError] = useState<string | null>(null);
@@ -62,6 +67,90 @@ export const DesignerView: React.FC<DesignerViewProps> = ({
   const liveXml = useMemo(() => {
     return activeScreen ? generateLayoutXml(activeScreen) : '';
   }, [activeScreen]);
+
+  const compatibilityChecks = useMemo(() => {
+    if (!activeScreen) return [];
+    const checks: Array<{ id: string; label: string; status: 'ok' | 'warn'; detail: string }> = [];
+    const screenNames = new Set(project.screens.map((s) => s.name.toLowerCase()));
+    const screenLayouts = new Set(project.screens.map((s) => s.layoutName.toLowerCase()));
+
+    // 1. Touch targets & interactive labels
+    const interactive = activeScreen.components.filter((c) =>
+      ['button', 'fab', 'switch'].includes(c.type)
+    );
+    const unlabeled = interactive.filter((c) => !c.label.trim());
+    checks.push({
+      id: 'touch-targets',
+      label: 'Touch Targets (48dp)',
+      status: unlabeled.length === 0 ? 'ok' : 'warn',
+      detail:
+        unlabeled.length === 0
+          ? `${interactive.length} interactive control(s) configured with readable labels; XML dimens enforce 48dp minimum.`
+          : `${unlabeled.length} interactive control(s) missing a clear label.`,
+    });
+
+    // 2. Horizontal overflow check on current viewport width
+    const denseTabs = activeScreen.components.filter(
+      (c) => c.type === 'tabs' && c.label.split('|').filter((t) => t.trim()).length > (previewWidth <= 320 ? 3 : 5)
+    );
+    const veryLongLabels = activeScreen.components.filter(
+      (c) => c.type === 'button' && c.widthMode === 'wrap_content' && c.label.trim().length > (previewWidth <= 320 ? 22 : 34)
+    );
+    checks.push({
+      id: 'overflow',
+      label: `Overflow @ ${previewWidth}dp`,
+      status: denseTabs.length === 0 && veryLongLabels.length === 0 ? 'ok' : 'warn',
+      detail:
+        denseTabs.length > 0
+          ? `${denseTabs.length} TabLayout(s) have many tabs for ${previewWidth}dp — enable scrollable mode on compact phones.`
+          : veryLongLabels.length > 0
+            ? `${veryLongLabels.length} wrap_content button(s) may clip text at ${previewWidth}dp.`
+            : `No horizontal clipping risk detected at ${previewWidth}dp.`,
+    });
+
+    // 3. Keyboard / scroll safety for forms
+    const inputs = activeScreen.components.filter((c) => c.type === 'input');
+    checks.push({
+      id: 'keyboard',
+      label: 'Keyboard & Scroll Safety',
+      status: inputs.length <= 4 ? 'ok' : 'warn',
+      detail:
+        inputs.length === 0
+          ? 'No text input fields on this screen.'
+          : inputs.length <= 4
+            ? `${inputs.length} input field(s) wrapped inside ScrollView layout for soft-keyboard clearance.`
+            : `${inputs.length} input fields detected — verify IME next/done actions on compact screens.`,
+    });
+
+    // 4. Navigation target integrity
+    const brokenNavs = activeScreen.components.filter((c) => {
+      if (c.actionType !== 'navigate' || !c.actionTarget) return false;
+      const target = c.actionTarget.toLowerCase();
+      return !screenNames.has(target) && !screenLayouts.has(target);
+    });
+    checks.push({
+      id: 'navigation',
+      label: 'Navigation Integrity',
+      status: brokenNavs.length === 0 ? 'ok' : 'warn',
+      detail:
+        brokenNavs.length === 0
+          ? 'All screen navigation targets resolve to existing screens.'
+          : `${brokenNavs.length} control(s) point to missing target screen: ${brokenNavs.map((b) => b.actionTarget).join(', ')}.`,
+    });
+
+    // 5. Android API range compatibility
+    const validApi = project.minSdk >= 23 && project.targetSdk >= 34 && project.targetSdk >= project.minSdk;
+    checks.push({
+      id: 'api-range',
+      label: `API ${project.minSdk}–${project.targetSdk}`,
+      status: validApi ? 'ok' : 'warn',
+      detail: validApi
+        ? 'Covers Android 6+ minimum through Android 14/15 target requirements.'
+        : 'Review minSdk/targetSdk values (recommended minSdk >= 24, targetSdk >= 34).',
+    });
+
+    return checks;
+  }, [activeScreen, project.screens, project.minSdk, project.targetSdk, previewWidth]);
 
   const updateScreen = (updatedScreen: ScreenSpec) => {
     onUpdateProject({
@@ -460,9 +549,39 @@ export const DesignerView: React.FC<DesignerViewProps> = ({
         </div>
 
         {/* Center: Responsive Android Screen Preview */}
-        <div className="xl:col-span-4 flex justify-center">
+        <div className="xl:col-span-4 flex flex-col items-center gap-3">
+          <div className="flex flex-wrap items-center justify-center gap-1 p-1 rounded-lg bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700">
+            {(
+              [
+                { width: 320 as const, label: '320dp', icon: 'phone' },
+                { width: 360 as const, label: '360dp', icon: 'phone' },
+                { width: 412 as const, label: '412dp', icon: 'phone' },
+                { width: 768 as const, label: '768dp', icon: 'tablet' },
+              ] as const
+            ).map((preset) => (
+              <button
+                key={preset.width}
+                type="button"
+                onClick={() => setPreviewWidth(preset.width)}
+                className={`inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-medium rounded-md transition-colors cursor-pointer ${
+                  previewWidth === preset.width
+                    ? 'bg-white dark:bg-slate-900 text-teal-600 dark:text-teal-400 shadow-sm'
+                    : 'text-slate-500 hover:text-slate-800 dark:hover:text-slate-200'
+                }`}
+              >
+                {preset.icon === 'tablet' ? (
+                  <Tablet className="w-3 h-3" />
+                ) : (
+                  <Smartphone className="w-3 h-3" />
+                )}
+                {preset.label}
+              </button>
+            ))}
+          </div>
+
           <div
-            className={`w-full max-w-[330px] rounded-[28px] border-[6px] p-4 transition-colors ${
+            style={{ maxWidth: previewWidth === 768 ? '100%' : `${previewWidth}px` }}
+            className={`w-full rounded-[28px] border-[6px] p-4 transition-all ${
               previewTheme === 'dark'
                 ? 'bg-slate-950 border-slate-800 text-slate-100'
                 : 'bg-white border-slate-300 text-slate-900'
@@ -470,8 +589,8 @@ export const DesignerView: React.FC<DesignerViewProps> = ({
           >
             <div className="flex items-center justify-between text-[11px] font-mono opacity-60 pb-3 mb-2 border-b border-current/10">
               <span>9:41</span>
-              <span>{activeScreen.layoutName}</span>
-              <span>API {project.targetSdk}</span>
+              <span className="truncate px-1">{activeScreen.layoutName}</span>
+              <span>{previewWidth}dp · API {project.targetSdk}</span>
             </div>
 
             <div className="space-y-2.5 min-h-[460px]">
@@ -687,6 +806,40 @@ export const DesignerView: React.FC<DesignerViewProps> = ({
                   </div>
                 );
               })}
+            </div>
+          </div>
+
+          {/* Compatibility & Layout Diagnostics */}
+          <div className="w-full rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-3.5 space-y-2">
+            <div className="flex items-center justify-between">
+              <h4 className="text-xs font-semibold text-slate-900 dark:text-slate-100">
+                Compatibility Diagnostics
+              </h4>
+              <span className="text-[10px] font-mono text-slate-500">
+                {compatibilityChecks.filter((c) => c.status === 'ok').length}/{compatibilityChecks.length} OK
+              </span>
+            </div>
+            <div className="space-y-1.5">
+              {compatibilityChecks.map((check) => (
+                <div
+                  key={check.id}
+                  className={`flex items-start gap-2 p-2 rounded-lg text-[11px] border ${
+                    check.status === 'ok'
+                      ? 'bg-emerald-500/5 border-emerald-500/20 text-emerald-700 dark:text-emerald-300'
+                      : 'bg-amber-500/10 border-amber-500/30 text-amber-800 dark:text-amber-300'
+                  }`}
+                >
+                  {check.status === 'ok' ? (
+                    <CheckCircle2 className="w-3.5 h-3.5 mt-0.5 shrink-0" />
+                  ) : (
+                    <AlertTriangle className="w-3.5 h-3.5 mt-0.5 shrink-0" />
+                  )}
+                  <div className="min-w-0">
+                    <div className="font-semibold">{check.label}</div>
+                    <div className="opacity-85 leading-snug">{check.detail}</div>
+                  </div>
+                </div>
+              ))}
             </div>
           </div>
         </div>

@@ -35,8 +35,10 @@ import {
 } from '../../services/hybridRouter';
 import {
   buildAutonomousUpgradePatch,
+  buildRequirementImplementationPlan,
   createMemoryEntry,
   evaluateFeatureVerificationMatrix,
+  evaluateQualityGates,
   runMultiAgentOrchestrator,
 } from '../../services/multiAgentOrchestrator';
 import { LocalAgentTab } from './LocalAgentTab';
@@ -100,6 +102,8 @@ export const ProEngineView: React.FC<ProEngineViewProps> = ({
   const files = useMemo(() => generateProjectFiles(project), [project]);
   const readiness = useMemo(() => computeOfflineReadiness(project, files), [project, files]);
   const featureMatrix = useMemo(() => evaluateFeatureVerificationMatrix(project, files), [project, files]);
+  const qualityGates = useMemo(() => evaluateQualityGates(project, files), [project, files]);
+  const requirementPlan = useMemo(() => buildRequirementImplementationPlan(project, files), [project, files]);
 
   useEffect(() => {
     let active = true;
@@ -387,6 +391,81 @@ export const ProEngineView: React.FC<ProEngineViewProps> = ({
                   </div>
                   <span className={`font-mono text-[11px] font-semibold shrink-0 ${honestStatusClass(item.status)}`}>
                     {item.status}
+                  </span>
+                </div>
+              ))}
+            </div>
+          </div>
+
+          {/* 12 Mandatory Strict Quality Gates */}
+          <div className="rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 overflow-hidden">
+            <div className="px-4 py-3 border-b border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2">
+              <div className="text-xs font-semibold text-slate-900 dark:text-slate-100">
+                Strict 12-Gate Quality Tracker (Never Marks Untested As VERIFIED)
+              </div>
+              <span className="font-mono text-[10px] text-slate-500">
+                {qualityGates.filter((g) => g.status === 'IMPLEMENTED' || g.status === 'PASSED' || g.status === 'VERIFIED').length}/12 ready ·{' '}
+                {qualityGates.filter((g) => g.status === 'FAILED').length} failed ·{' '}
+                {qualityGates.filter((g) => g.status === 'NOT VERIFIED' || g.status === 'UNAVAILABLE').length} pending CI/device
+              </span>
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 divide-y sm:divide-y-0 sm:gap-px bg-slate-200 dark:bg-slate-800">
+              {qualityGates.map((gate) => (
+                <div key={gate.id} className="bg-white dark:bg-slate-900 p-3 space-y-1 text-xs">
+                  <div className="flex items-start justify-between gap-2">
+                    <span className="font-medium text-slate-900 dark:text-slate-100">{gate.label}</span>
+                    <span
+                      className={`font-mono text-[10px] font-semibold shrink-0 ${
+                        gate.status === 'VERIFIED' || gate.status === 'PASSED'
+                          ? 'text-teal-600 dark:text-teal-400'
+                          : gate.status === 'IMPLEMENTED'
+                            ? 'text-indigo-600 dark:text-indigo-400'
+                            : gate.status === 'FAILED'
+                              ? 'text-rose-600 dark:text-rose-400'
+                              : 'text-slate-500 dark:text-slate-400'
+                      }`}
+                    >
+                      {gate.status}
+                    </span>
+                  </div>
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-snug">{gate.evidence}</p>
+                </div>
+              ))}
+            </div>
+          </div>
+
+          {/* Requirement Traceability Plan */}
+          <div className="rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 overflow-hidden">
+            <div className="px-4 py-3 border-b border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2">
+              <div className="text-xs font-semibold text-slate-900 dark:text-slate-100">
+                Requirement Traceability Plan ({requirementPlan.length} item(s))
+              </div>
+              <span className="font-mono text-[10px] text-slate-500">
+                {requirementPlan.filter((r) => r.status === 'mapped').length} mapped ·{' '}
+                {requirementPlan.filter((r) => r.status === 'partial').length} partial ·{' '}
+                {requirementPlan.filter((r) => r.status === 'missing').length} missing
+              </span>
+            </div>
+            <div className="max-h-60 overflow-y-auto divide-y divide-slate-200 dark:divide-slate-800">
+              {requirementPlan.map((req) => (
+                <div key={req.id} className="px-4 py-2.5 flex items-start justify-between gap-3 text-xs">
+                  <div className="min-w-0">
+                    <div className="text-slate-900 dark:text-slate-100">
+                      <span className="font-mono text-[10px] uppercase text-slate-400 mr-2">{req.category}</span>
+                      {req.requirement}
+                    </div>
+                    <div className="text-[11px] text-slate-500 dark:text-slate-400">{req.note}</div>
+                  </div>
+                  <span
+                    className={`font-mono text-[10px] font-semibold uppercase shrink-0 ${
+                      req.status === 'mapped'
+                        ? 'text-teal-600 dark:text-teal-400'
+                        : req.status === 'partial'
+                          ? 'text-amber-600 dark:text-amber-400'
+                          : 'text-rose-600 dark:text-rose-400'
+                    }`}
+                  >
+                    {req.status}
                   </span>
                 </div>
               ))}

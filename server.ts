@@ -834,26 +834,52 @@ Only patch paths included in supplied files, and return complete replacement con
       const errorLog = typeof req.body?.errorLog === 'string' ? req.body.errorLog.trim() : '';
       const filePath = typeof req.body?.filePath === 'string' ? req.body.filePath : '';
       const fileContent = typeof req.body?.fileContent === 'string' ? req.body.fileContent : '';
+      const screenshotBase64 =
+        typeof req.body?.screenshotBase64 === 'string' ? req.body.screenshotBase64.trim() : '';
+      const screenshotMimeType =
+        typeof req.body?.screenshotMimeType === 'string' ? req.body.screenshotMimeType.trim() : '';
 
       if (!errorLog) {
         res.status(400).json({ error: 'Please paste a Gradle, Kotlin, Java, AAPT2, or Manifest error log.' });
         return;
       }
 
+      if (screenshotBase64) {
+        if (!['image/png', 'image/jpeg', 'image/webp'].includes(screenshotMimeType)) {
+          res.status(400).json({ error: 'Unsupported temporary screenshot format. Use PNG, JPEG, or WebP.' });
+          return;
+        }
+        if (screenshotBase64.length > 3.6 * 1024 * 1024) {
+          res.status(413).json({ error: 'Temporary screenshot exceeds size limit (~2.5 MB image max).' });
+          return;
+        }
+      }
+
+      const textPrompt = `Build Error Log:
+${errorLog}
+
+Target File: ${filePath || 'unknown'}
+Current File Content:
+${fileContent || '(No file content attached)'}${
+        screenshotBase64
+          ? '\n\nA temporary bug-report screenshot is attached. Inspect visible layout, crash dialog, stack trace, or rendering clues without storing or inventing details.'
+          : ''
+      }`;
+
       const ai = getGeminiClient();
       const interaction = await ai.interactions.create({
         model: 'gemini-helium',
         store: false,
         system_instruction: `You are the AI Build Repair Engine inside Nice App Factory.
-Analyze real Android build errors (Gradle, kotlinc, javac, AAPT2, Manifest merger, D8/R8).
+Analyze real Android build errors (Gradle, kotlinc, javac, AAPT2, Manifest merger, D8/R8) and optional temporary screenshots.
 Never hide errors or suggest suppressing warnings with fake success.
 Identify the exact root cause, provide an impact check, and return a clean patched version of the provided source file when applicable.`,
-        input: `Build Error Log:
-${errorLog}
-
-Target File: ${filePath || 'unknown'}
-Current File Content:
-${fileContent || '(No file content attached)'}`,
+        input: screenshotBase64
+          ? [
+              { type: 'image', mime_type: screenshotMimeType, data: screenshotBase64 },
+              { type: 'text', text: textPrompt },
+            ]
+          : textPrompt,
         response_format: {
           type: 'text',
           mime_type: 'application/json',

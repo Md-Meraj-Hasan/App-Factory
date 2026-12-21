@@ -6,6 +6,7 @@ import {
   HonestFeatureStatus,
   MemoryEntry,
   PluginId,
+  RequirementPlanItem,
 } from '../types/factory';
 import { analyzeProjectSecurity, runProjectQualityAudit } from './androidGenerator';
 import { getDomainEngineDescriptors } from './nativeDomainEngines';
@@ -528,4 +529,159 @@ export function buildAutonomousUpgradePatch(
 
   return { updated, addedItems };
 }
+
+/**
+ * Requirement Traceability Plan:
+ * Maps every requested feature, screen, storage layer, permission, database table, and plugin
+ * to its concrete generated backing file so no requirement is silently omitted.
+ */
+export function buildRequirementImplementationPlan(
+  project: AndroidProject,
+  files: GeneratedFile[]
+): RequirementPlanItem[] {
+  const pkgPath = project.packageName.replace(/\./g, '/');
+  const filePaths = new Set(files.map((f) => f.path));
+  const combinedSource = files
+    .filter((f) => f.path.endsWith('.kt') || f.path.endsWith('.java') || f.path.endsWith('.xml'))
+    .map((f) => f.content.toLowerCase())
+    .join('\n');
+
+  const items: RequirementPlanItem[] = [];
+
+  for (let i = 0; i < project.screens.length; i++) {
+    const s = project.screens[i];
+    const layoutPath = `app/src/main/res/layout/${s.layoutName}.xml`;
+    const exists = filePaths.has(layoutPath);
+    items.push({
+      id: `req-screen-${i}`,
+      category: 'screen',
+      requirement: s.name,
+      status: exists ? 'mapped' : 'missing',
+      backingFile: exists ? layoutPath : undefined,
+      note: exists ? `${s.components.length} UI component(s) generated.` : 'Layout XML not found.',
+    });
+  }
+
+  for (let i = 0; i < project.features.length; i++) {
+    const feat = project.features[i];
+    const keywords = feat
+      .toLowerCase()
+      .split(/[^a-z0-9]+/)
+      .filter((w) => w.length >= 4);
+    const matched = keywords.filter((w) => combinedSource.includes(w));
+    const ratio = keywords.length === 0 ? 1 : matched.length / keywords.length;
+    items.push({
+      id: `req-feat-${i}`,
+      category: 'feature',
+      requirement: feat,
+      status: ratio >= 0.5 ? 'mapped' : matched.length > 0 ? 'partial' : 'missing',
+      note:
+        ratio >= 0.5
+          ? `Backed in generated source (${matched.slice(0, 3).join(', ')}).`
+          : matched.length > 0
+            ? `Partially matched (${matched.slice(0, 2).join(', ')}); review logic before build.`
+            : 'Needs explicit native handler verification.',
+    });
+  }
+
+  const safPath = `app/src/main/java/${pkgPath}/storage/SafStorageManager.kt`;
+  items.push({
+    id: 'req-storage-saf',
+    category: 'storage',
+    requirement: project.storageStrategy || 'Android SAF / scoped app storage',
+    status: filePaths.has(safPath) ? 'mapped' : project.language === 'java' ? 'partial' : 'missing',
+    backingFile: filePaths.has(safPath) ? safPath : undefined,
+    note: filePaths.has(safPath)
+      ? 'SafStorageManager.kt generated with persistable URIs and 64 KB buffered streaming.'
+      : 'Kotlin mode provides full reusable SafStorageManager.kt.',
+  });
+
+  const tempPath =
+    project.language === 'java'
+      ? `app/src/main/java/${pkgPath}/storage/TempAttachmentManager.java`
+      : `app/src/main/java/${pkgPath}/storage/TempAttachmentManager.kt`;
+  items.push({
+    id: 'req-storage-temp',
+    category: 'storage',
+    requirement: 'Temporary attachment auto-deletion on chat/session end',
+    status: filePaths.has(tempPath) ? 'mapped' : 'missing',
+    backingFile: filePaths.has(tempPath) ? tempPath : undefined,
+    note: filePaths.has(tempPath)
+      ? 'Wired into MainActivity onCreate() launch sweep and onDestroy() cleanup marker.'
+      : 'Missing TempAttachmentManager.',
+  });
+
+  for (const table of project.tables) {
+    const dbPath = `app/src/main/java/${pkgPath}/data/AppDatabase.kt`;
+    items.push({
+      id: `req-db-${table.id}`,
+      category: 'database',
+      requirement: `Room table: ${table.tableName} (${table.columns.length} columns)`,
+      status: filePaths.has(dbPath) ? 'mapped' : 'missing',
+      backingFile: filePaths.has(dbPath) ? dbPath : undefined,
+      note: filePaths.has(dbPath) ? 'Entity, DAO, and AppDatabase generated.' : 'AppDatabase.kt missing.',
+    });
+  }
+
+  for (const perm of project.permissionNotes || []) {
+    const manifest = files.find((f) => f.path === 'app/src/main/AndroidManifest.xml')?.content || '';
+    const declared = manifest.includes(perm.permission);
+    items.push({
+      id: `req-perm-${perm.permission}`,
+      category: 'permission',
+      requirement: perm.permission,
+      status: declared ? 'mapped' : 'partial',
+      backingFile: 'app/src/main/AndroidManifest.xml',
+      note: declared ? perm.reason : `Declared conditionally or review rationale: ${perm.reason}`,
+    });
+  }
+
+  return items;
+}
+
+export interface AgentPatchProposal {
+  agentRole: string;
+  filePath: string;
+  content: string;
+  reason: string;
+}
+
+export interface OrchestratorMergeResult {
+  applied: AgentPatchProposal[];
+  conflicts: Array<{ filePath: string; ownerAgent: string; competingAgent: string; reason: string }>;
+  mergedFiles: Record<string, string>;
+}
+
+/**
+ * Prevents collaborating agents from silently overwriting each other's changes.
+ * Assigns explicit per-file ownership locks and reports conflicts for orchestrator resolution.
+ */
+export function coordinateAgentPatches(
+  baseFiles: Record<string, string>,
+  proposals: AgentPatchProposal[]
+): OrchestratorMergeResult {
+  const mergedFiles: Record<string, string> = { ...baseFiles };
+  const ownerByPath = new Map<string, string>();
+  const applied: AgentPatchProposal[] = [];
+  const conflicts: OrchestratorMergeResult['conflicts'] = [];
+
+  for (const prop of proposals) {
+    const existingOwner = ownerByPath.get(prop.filePath);
+    if (existingOwner && existingOwner !== prop.agentRole) {
+      conflicts.push({
+        filePath: prop.filePath,
+        ownerAgent: existingOwner,
+        competingAgent: prop.agentRole,
+        reason: `Blocked overwrite: ${prop.filePath} is already owned by ${existingOwner} in this orchestration pass.`,
+      });
+      continue;
+    }
+    ownerByPath.set(prop.filePath, prop.agentRole);
+    mergedFiles[prop.filePath] = prop.content;
+    applied.push(prop);
+  }
+
+  return { applied, conflicts, mergedFiles };
+}
+
 

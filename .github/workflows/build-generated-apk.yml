@@ -141,12 +141,50 @@ jobs:
           PY
 
       - name: Upload Installable Debug APK
-        if: success()
+        if: success() && steps.verify_apk.outcome == 'success'
         uses: actions/upload-artifact@v4
         with:
           name: ${{ inputs.app_name }}-debug-apk
           path: ${{ inputs.project_path }}/app/build/outputs/apk/debug/app-debug.apk
           retention-days: 30
+
+      - name: Record Build History Entry (Preserves Last-Good APK)
+        if: always()
+        env:
+          APP_NAME: ${{ inputs.app_name }}
+          PROJECT_PATH: ${{ inputs.project_path }}
+          UNIT_STATUS: ${{ steps.unit_tests.outcome }}
+          BUILD_STATUS: ${{ steps.assemble_apk.outcome }}
+          VERIFY_STATUS: ${{ steps.verify_apk.outcome }}
+          COMMIT_SHA: ${{ github.sha }}
+        run: |
+          python3 - <<'PY'
+          import datetime, json, os
+          ok = (
+            os.environ.get("UNIT_STATUS") == "success"
+            and os.environ.get("BUILD_STATUS") == "success"
+            and os.environ.get("VERIFY_STATUS") == "success"
+          )
+          entry = {
+            "appName": os.environ.get("APP_NAME", ""),
+            "projectPath": os.environ.get("PROJECT_PATH", ""),
+            "status": "success" if ok else "failure",
+            "unitTestsOutcome": os.environ.get("UNIT_STATUS", "skipped"),
+            "assembleOutcome": os.environ.get("BUILD_STATUS", "skipped"),
+            "verifyOutcome": os.environ.get("VERIFY_STATUS", "skipped"),
+            "replacedWorkingApk": ok,
+            "commitSha": os.environ.get("COMMIT_SHA", ""),
+            "timestamp": datetime.datetime.now(datetime.timezone.utc).isoformat(),
+            "note": (
+              "Verified APK artifact uploaded."
+              if ok
+              else "Build or verification failed. Last-good working APK artifact was preserved and not overwritten."
+            ),
+          }
+          with open("build-diagnostics/build-history-entry.json", "w", encoding="utf-8") as f:
+            json.dump(entry, f, indent=2)
+          print(json.dumps(entry, indent=2))
+          PY
 
       - name: Upload Build Logs & Verification Diagnostics (Always)
         if: always()

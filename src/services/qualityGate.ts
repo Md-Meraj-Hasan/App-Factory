@@ -8,13 +8,16 @@ import { getDomainEngineDescriptors } from './nativeDomainEngines';
 
 export interface QualityGateEvidence {
   unitTestsPassed?: boolean;
+  integrationTestsPassed?: boolean;
+  integrationTestsUnavailableReason?: string;
   gradleBuildPassed?: boolean;
   apkVerified?: boolean;
   apkPackageId?: string;
   apkVersion?: string;
   storageVerifiedOnDevice?: boolean;
-  editorVerified?: boolean;
+  securityAuditCompleted?: boolean;
   nativeIntegrationVerified?: boolean;
+  deviceTestingPassed?: boolean;
 }
 
 /**
@@ -133,28 +136,50 @@ export function evaluateQualityGates(
   const hasTempCleanupManager =
     filePaths.has(`app/src/main/java/${pkgPath}/storage/TempAttachmentManager.kt`) ||
     filePaths.has(`app/src/main/java/${pkgPath}/storage/TempAttachmentManager.java`);
+  const hasKeystoreHelper = filePaths.has(`app/src/main/java/${pkgPath}/security/SecureStorageHelper.kt`);
+  const manifest = files.find((f) => f.path === 'app/src/main/AndroidManifest.xml')?.content || '';
+  const hasBroadStorage = manifest.includes('MANAGE_EXTERNAL_STORAGE');
   const hasRoomDb = project.tables.length === 0 || filePaths.has(`app/src/main/java/${pkgPath}/data/AppDatabase.kt`);
   const hasJUnit = files.some((f) => f.path.includes('/test/') && f.content.includes('@Test'));
+  const hasAndroidTest = files.some((f) => f.path.includes('/androidTest/') && f.content.includes('@Test'));
   const hasGradle = filePaths.has('build.gradle.kts') && filePaths.has('app/build.gradle.kts');
+  const hasRequirements = Boolean(project.summary?.trim()) && (project.features.length > 0 || project.screens.length > 0);
+  const hasArchitecture = Boolean(project.storageStrategy?.trim()) && project.screens.length > 0 && hasGradle;
 
   const gates: QualityGateItem[] = [
     {
+      id: 'requirements_understood',
+      label: 'Requirements understood',
+      status: hasRequirements ? 'IMPLEMENTED' : 'FAILED',
+      evidence: `${project.features.length} feature(s), ${project.screens.length} screen(s), ${project.plugins.length} plugin(s) captured in project spec.`,
+      blockers: hasRequirements ? [] : ['Project summary or requested features list is empty.'],
+    },
+    {
+      id: 'architecture_completed',
+      label: 'Architecture completed',
+      status: hasArchitecture ? 'IMPLEMENTED' : 'FAILED',
+      evidence: hasArchitecture
+        ? `API ${project.minSdk}–${project.targetSdk}, ${project.language.toUpperCase()}, Gradle configured, storage strategy defined.`
+        : 'Missing storage strategy, screens, or Gradle configuration.',
+      blockers: hasArchitecture ? [] : ['Complete App Spec storage strategy, screens, and Gradle project files.'],
+    },
+    {
       id: 'ui_implemented',
-      label: 'UI IMPLEMENTED',
+      label: 'UI implemented',
       status: project.screens.length > 0 && hasLayouts && hasActivities ? 'IMPLEMENTED' : 'FAILED',
       evidence: `${project.screens.length} screen spec(s), XML layouts=${hasLayouts}, Activities=${hasActivities}.`,
       blockers: hasLayouts && hasActivities ? [] : ['Missing XML layout or Activity source file.'],
     },
     {
       id: 'business_logic_implemented',
-      label: 'BUSINESS LOGIC IMPLEMENTED',
+      label: 'Business logic implemented',
       status:
         errorViolations.length === 0 && missingEngines.length === 0 && hasRoomDb && hasTempCleanupManager
           ? 'IMPLEMENTED'
           : 'FAILED',
       evidence:
         errorViolations.length === 0
-          ? `Zero anti-fake violations; ${requiredEngines.length - missingEngines.length}/${requiredEngines.length} domain engine(s) present; Room DB ready=${hasRoomDb}; Temp auto-delete=${hasTempCleanupManager}.`
+          ? `Zero anti-fake violations; ${requiredEngines.length - missingEngines.length}/${requiredEngines.length} domain engine(s) present; Room DB=${hasRoomDb}; Temp auto-delete=${hasTempCleanupManager}.`
           : `${errorViolations.length} anti-fake error(s) detected in generated source.`,
       blockers: [
         ...errorViolations.slice(0, 5).map((v) => `${v.filePath.split('/').pop()}: ${v.message}`),
@@ -165,7 +190,7 @@ export function evaluateQualityGates(
     },
     {
       id: 'native_integration_verified',
-      label: 'NATIVE INTEGRATION VERIFIED',
+      label: 'Native integration verified',
       status: evidence.nativeIntegrationVerified
         ? 'VERIFIED'
         : missingEngines.length > 0
@@ -180,7 +205,7 @@ export function evaluateQualityGates(
     },
     {
       id: 'storage_verified',
-      label: 'STORAGE VERIFIED',
+      label: 'Storage verified',
       status: evidence.storageVerifiedOnDevice
         ? 'VERIFIED'
         : hasSafHelper
@@ -198,17 +223,25 @@ export function evaluateQualityGates(
         : ['Pending real Android SAF read/write/restart persistence test.'],
     },
     {
-      id: 'editor_verified',
-      label: 'EDITOR VERIFIED',
-      status: evidence.editorVerified ? 'VERIFIED' : 'NOT VERIFIED',
-      evidence: evidence.editorVerified
-        ? 'Workspace editor automated tests passed (highlight, search/replace, undo/redo, encoding/EOL preservation, exact round-trip).'
-        : 'Run automated editor test suite (scripts/verify-engineering.ts) to verify.',
-      blockers: evidence.editorVerified ? [] : ['Automated editor verification not yet run.'],
+      id: 'security_checks_completed',
+      label: 'Security checks completed',
+      status: hasBroadStorage
+        ? 'FAILED'
+        : evidence.securityAuditCompleted && hasTempCleanupManager
+          ? 'PASSED'
+          : hasTempCleanupManager && (hasKeystoreHelper || project.language === 'java')
+            ? 'IMPLEMENTED'
+            : 'NOT VERIFIED',
+      evidence: `Scoped storage safe=${!hasBroadStorage}, Keystore helper=${hasKeystoreHelper}, Temp auto-deletion=${hasTempCleanupManager}.`,
+      blockers: hasBroadStorage
+        ? ['Remove MANAGE_EXTERNAL_STORAGE and use SAF / MediaStore instead.']
+        : evidence.securityAuditCompleted
+          ? []
+          : ['Review exported components, permissions, and secret handling before release.'],
     },
     {
-      id: 'functional_tests_passed',
-      label: 'FUNCTIONAL TESTS PASSED',
+      id: 'unit_tests_passed',
+      label: 'Unit tests passed',
       status: evidence.unitTestsPassed
         ? 'PASSED'
         : hasJUnit
@@ -217,7 +250,7 @@ export function evaluateQualityGates(
       evidence: evidence.unitTestsPassed
         ? 'Gradle testDebugUnitTest passed in CI.'
         : hasJUnit
-          ? 'JUnit test suite generated (AppVerificationTest.kt), awaiting Gradle execution in CI or device.'
+          ? 'JUnit test suite generated (AppVerificationTest.kt), awaiting Gradle execution in CI.'
           : 'No JUnit @Test suite generated.',
       blockers: evidence.unitTestsPassed
         ? []
@@ -226,8 +259,28 @@ export function evaluateQualityGates(
           : ['Add unit tests covering core business logic.'],
     },
     {
-      id: 'build_verified',
-      label: 'BUILD VERIFIED',
+      id: 'integration_tests_status',
+      label: 'Integration tests passed or explicitly unavailable',
+      status: evidence.integrationTestsPassed
+        ? 'PASSED'
+        : evidence.integrationTestsUnavailableReason
+          ? 'UNAVAILABLE'
+          : hasAndroidTest
+            ? 'UNAVAILABLE'
+            : 'NOT VERIFIED',
+      evidence: evidence.integrationTestsPassed
+        ? 'Android instrumentation/integration tests passed.'
+        : evidence.integrationTestsUnavailableReason ||
+          (hasAndroidTest
+            ? 'AppInstrumentationTest.kt generated; unavailable in this cloud container (requires Android emulator or physical phone).'
+            : 'No Android instrumentation test suite detected.'),
+      blockers: evidence.integrationTestsPassed
+        ? []
+        : ['Run connectedDebugAndroidTest on an Android emulator or physical device.'],
+    },
+    {
+      id: 'apk_build_successful',
+      label: 'APK build successful',
       status: evidence.gradleBuildPassed
         ? 'VERIFIED'
         : hasGradle
@@ -242,7 +295,7 @@ export function evaluateQualityGates(
     },
     {
       id: 'apk_artifact_verified',
-      label: 'APK ARTIFACT VERIFIED',
+      label: 'APK artifact verified',
       status: evidence.apkVerified ? 'VERIFIED' : 'NOT VERIFIED',
       evidence: evidence.apkVerified
         ? `Verified APK (${evidence.apkPackageId || project.packageName} v${evidence.apkVersion || project.buildConfig.versionName}) via apksigner + badging.`
@@ -250,6 +303,17 @@ export function evaluateQualityGates(
       blockers: evidence.apkVerified
         ? []
         : ['Compile and verify APK existence, package ID, version, and signature before marking complete.'],
+    },
+    {
+      id: 'device_testing_status',
+      label: 'Device testing status',
+      status: evidence.deviceTestingPassed ? 'VERIFIED' : 'NOT VERIFIED',
+      evidence: evidence.deviceTestingPassed
+        ? 'Physical Android device install, launch, and runtime checks completed.'
+        : 'Not tested on a physical Android phone yet.',
+      blockers: evidence.deviceTestingPassed
+        ? []
+        : ['Install verified APK on Android 10–15 phone and check SAF, permissions, UI, and crash logs.'],
     },
   ];
 

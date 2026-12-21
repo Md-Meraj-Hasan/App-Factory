@@ -104,6 +104,7 @@ export const ProgrammingWorkspaceView: React.FC<ProgrammingWorkspaceViewProps> =
   const [safTreeUri, setSafTreeUri] = useState<string | null>(null);
   const [files, setFiles] = useState<WorkspaceFile[]>([]);
   const [activePath, setActivePath] = useState<string>('');
+  const [openTabs, setOpenTabs] = useState<string[]>([]);
   const [fileFilter, setFileFilter] = useState('');
   const [showNewFile, setShowNewFile] = useState(false);
   const [newFilePath, setNewFilePath] = useState('');
@@ -185,6 +186,19 @@ export const ProgrammingWorkspaceView: React.FC<ProgrammingWorkspaceViewProps> =
       if (res.ok) setPersistedFolders(res.folders);
     });
   }, [inApk]);
+
+  // Keep open multi-file tabs synchronized with activePath and existing files
+  useEffect(() => {
+    const validPaths = new Set(files.map((f) => f.path));
+    setOpenTabs((prev) => {
+      const pruned = prev.filter((p) => validPaths.has(p));
+      if (activePath && validPaths.has(activePath) && !pruned.includes(activePath)) {
+        return [...pruned, activePath];
+      }
+      if (pruned.length !== prev.length) return pruned;
+      return prev;
+    });
+  }, [activePath, files]);
 
   useEffect(() => {
     let active = true;
@@ -1372,26 +1386,73 @@ export const ProgrammingWorkspaceView: React.FC<ProgrammingWorkspaceViewProps> =
           }`}
         >
           {activeFile ? (
-            <CodeEditorPane
-              filePath={activeFile.path}
-              content={activeFile.content}
-              modified={Boolean(activeFile.modified)}
-              hasBom={Boolean(activeFile.hasBom)}
-              eol={activeFile.eol || 'LF'}
-              sizeBytes={activeFile.sizeBytes}
-              truncated={Boolean(activeFile.truncated)}
-              canUndo={(historyByPath[activeFile.path]?.undo.length || 0) > 0}
-              canRedo={(historyByPath[activeFile.path]?.redo.length || 0) > 0}
-              busy={busy !== null}
-              onChange={handleEditorChange}
-              onSelectionChange={setSelectedSnippet}
-              onToggleEol={handleToggleEol}
-              onUndo={handleEditorUndo}
-              onRedo={handleEditorRedo}
-              onSave={() => void handleSaveActiveFile()}
-              onRevert={handleRevertActiveFile}
-              onStaticCheck={handleRunStaticCheck}
-            />
+            <>
+              <div className="flex items-center gap-0.5 px-2 py-1 border-b border-slate-200 dark:border-slate-800 bg-slate-100/80 dark:bg-slate-950 overflow-x-auto">
+                {(openTabs.length > 0 ? openTabs : [activeFile.path]).map((tabPath) => {
+                  const tf = files.find((f) => f.path === tabPath);
+                  if (!tf) return null;
+                  const isAct = tabPath === activeFile.path;
+                  const shortName = tabPath.split('/').pop() || tabPath;
+                  return (
+                    <div
+                      key={tabPath}
+                      className={`group flex items-center gap-1.5 pl-2.5 pr-1.5 py-1 rounded-t-md text-[11px] font-mono shrink-0 border-b-2 transition-colors ${
+                        isAct
+                          ? 'bg-white dark:bg-slate-900 border-teal-500 text-slate-900 dark:text-slate-100 font-medium'
+                          : 'border-transparent text-slate-500 hover:bg-white/60 dark:hover:bg-slate-900/50'
+                      }`}
+                    >
+                      <button
+                        type="button"
+                        onClick={() => setActivePath(tabPath)}
+                        className="cursor-pointer whitespace-nowrap"
+                        title={tabPath}
+                      >
+                        {tf.modified && <span className="text-amber-500 mr-1">●</span>}
+                        {shortName}
+                      </button>
+                      <button
+                        type="button"
+                        aria-label={`Close ${shortName}`}
+                        onClick={() => {
+                          setOpenTabs((prev) => {
+                            const next = prev.filter((p) => p !== tabPath);
+                            if (activePath === tabPath) {
+                              setActivePath(next[next.length - 1] || '');
+                            }
+                            return next;
+                          });
+                        }}
+                        className="p-0.5 text-slate-400 hover:text-rose-500 cursor-pointer"
+                      >
+                        <X className="w-3 h-3" />
+                      </button>
+                    </div>
+                  );
+                })}
+              </div>
+              <CodeEditorPane
+                filePath={activeFile.path}
+                content={activeFile.content}
+                modified={Boolean(activeFile.modified)}
+                hasBom={Boolean(activeFile.hasBom)}
+                eol={activeFile.eol || 'LF'}
+                sizeBytes={activeFile.sizeBytes}
+                truncated={Boolean(activeFile.truncated)}
+                canUndo={(historyByPath[activeFile.path]?.undo.length || 0) > 0}
+                canRedo={(historyByPath[activeFile.path]?.redo.length || 0) > 0}
+                busy={busy !== null}
+                onChange={handleEditorChange}
+                onSelectionChange={setSelectedSnippet}
+                onToggleEol={handleToggleEol}
+                onUndo={handleEditorUndo}
+                onRedo={handleEditorRedo}
+                onSave={() => void handleSaveActiveFile()}
+                onRevert={handleRevertActiveFile}
+                onStaticCheck={handleRunStaticCheck}
+                errorMarkers={staticFindings || []}
+              />
+            </>
           ) : (
             <div className="min-h-[460px] flex items-center justify-center p-6 text-center text-xs text-slate-400">
               Open a folder, import a file, or create a new file on the left to inspect and edit code with syntax highlighting, line numbers, search &amp; replace, undo/redo, and verified saving.
