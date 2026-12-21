@@ -69,8 +69,26 @@ export const RepairView: React.FC<RepairViewProps> = ({
   const [isAnalyzing, setIsAnalyzing] = useState(false);
   const [apiError, setApiError] = useState<string | null>(null);
   const [proposal, setProposal] = useState<RepairProposal | null>(null);
-  const [retryLimit, setRetryLimit] = useState<number>(3);
-  const [repairAttempts, setRepairAttempts] = useState<RepairAttemptRecord[]>([]);
+  const repairHistoryKey = `naf_repair_attempts_${project.id}`;
+  const retryLimitKey = `naf_repair_retry_limit_${project.id}`;
+
+  const [retryLimit, setRetryLimit] = useState<number>(() => {
+    try {
+      const saved = Number(localStorage.getItem(retryLimitKey));
+      return saved >= 1 && saved <= 5 ? saved : 3;
+    } catch {
+      return 3;
+    }
+  });
+  const [repairAttempts, setRepairAttempts] = useState<RepairAttemptRecord[]>(() => {
+    try {
+      const raw = localStorage.getItem(repairHistoryKey);
+      const parsed = raw ? JSON.parse(raw) : [];
+      return Array.isArray(parsed) ? parsed.slice(0, 30) : [];
+    } catch {
+      return [];
+    }
+  });
   const [tempSessionId, setTempSessionId] = useState<string>(() => createTempSessionId('repair'));
   const [tempAttachments, setTempAttachments] = useState<TempAttachmentItem[]>([]);
   const [tempError, setTempError] = useState<string | null>(null);
@@ -78,6 +96,38 @@ export const RepairView: React.FC<RepairViewProps> = ({
   const tempAttachmentsRef = useRef<TempAttachmentItem[]>([]);
   const tempFilesRef = useRef<Map<string, File>>(new Map());
   const tempSessionIdRef = useRef<string>(tempSessionId);
+
+  useEffect(() => {
+    try {
+      const raw = localStorage.getItem(repairHistoryKey);
+      const parsed = raw ? JSON.parse(raw) : [];
+      setRepairAttempts(Array.isArray(parsed) ? parsed.slice(0, 30) : []);
+    } catch {
+      setRepairAttempts([]);
+    }
+    try {
+      const savedLimit = Number(localStorage.getItem(retryLimitKey));
+      setRetryLimit(savedLimit >= 1 && savedLimit <= 5 ? savedLimit : 3);
+    } catch {
+      setRetryLimit(3);
+    }
+  }, [repairHistoryKey, retryLimitKey]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(repairHistoryKey, JSON.stringify(repairAttempts.slice(0, 30)));
+    } catch {
+      // Ignore storage quota failures
+    }
+  }, [repairHistoryKey, repairAttempts]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(retryLimitKey, String(retryLimit));
+    } catch {
+      // Ignore storage quota failures
+    }
+  }, [retryLimitKey, retryLimit]);
 
   useEffect(() => {
     tempAttachmentsRef.current = tempAttachments;
@@ -525,13 +575,26 @@ export const RepairView: React.FC<RepairViewProps> = ({
         <div className="lg:col-span-5 space-y-5">
           {repairAttempts.length > 0 && (
             <div className="rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 overflow-hidden">
-              <div className="px-4 py-3 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between">
+              <div className="px-4 py-3 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-2">
                 <span className="text-sm font-semibold text-slate-900 dark:text-slate-100">
                   Repair Attempt History
                 </span>
-                <span className="text-[11px] font-mono text-slate-500">
-                  {attemptsForCurrentFile}/{retryLimit} used
-                </span>
+                <div className="flex items-center gap-2">
+                  <span className="text-[11px] font-mono text-slate-500">
+                    {attemptsForCurrentFile}/{retryLimit} used
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setRepairAttempts([]);
+                      setApiError(null);
+                      onNotify('Cleared persisted repair attempt history for this project.');
+                    }}
+                    className="text-[10px] font-medium text-slate-500 hover:text-rose-500 underline cursor-pointer"
+                  >
+                    Clear
+                  </button>
+                </div>
               </div>
               <div className="divide-y divide-slate-200 dark:divide-slate-800 max-h-56 overflow-y-auto">
                 {repairAttempts.map((att) => (

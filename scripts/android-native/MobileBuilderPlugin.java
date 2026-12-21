@@ -155,8 +155,11 @@ public class MobileBuilderPlugin extends Plugin {
                 md.update(buf, 0, n);
             }
         }
-        byte[] digest = md.digest();
-        StringBuilder sb = new StringBuilder();
+        return bytesToHex(md.digest());
+    }
+
+    private static String bytesToHex(byte[] digest) {
+        StringBuilder sb = new StringBuilder(digest.length * 2);
         for (byte b : digest) {
             sb.append(String.format(Locale.US, "%02x", b));
         }
@@ -1167,22 +1170,37 @@ public class MobileBuilderPlugin extends Plugin {
                     }
                     out.flush();
                 }
+                java.security.MessageDigest expectedDigest = java.security.MessageDigest.getInstance("SHA-256");
+                if (includeBom) {
+                    expectedDigest.update(new byte[]{(byte) 0xEF, (byte) 0xBB, (byte) 0xBF});
+                }
+                expectedDigest.update(payload);
+                String expectedSha = bytesToHex(expectedDigest.digest());
+
                 long verifiedBytes = 0L;
+                java.security.MessageDigest readDigest = java.security.MessageDigest.getInstance("SHA-256");
                 try (InputStream verifyIn = cr.openInputStream(docUri)) {
-                    if (verifyIn != null) {
-                        byte[] buf = new byte[64 * 1024];
-                        int n;
-                        while ((n = verifyIn.read(buf)) > 0) verifiedBytes += n;
+                    if (verifyIn == null) {
+                        call.reject("Write verification failed: could not reopen saved file from SAF storage.");
+                        return;
+                    }
+                    byte[] buf = new byte[64 * 1024];
+                    int n;
+                    while ((n = verifyIn.read(buf)) > 0) {
+                        verifiedBytes += n;
+                        readDigest.update(buf, 0, n);
                     }
                 }
-                if (verifiedBytes != expectedBytes) {
-                    call.reject("Write verification failed: expected " + expectedBytes + " bytes but read back " + verifiedBytes + " bytes.");
+                String verifiedSha = bytesToHex(readDigest.digest());
+                if (verifiedBytes != expectedBytes || !expectedSha.equals(verifiedSha)) {
+                    call.reject("Write verification failed: expected " + expectedBytes + " bytes (sha=" + expectedSha.substring(0, 8) + ") but read back " + verifiedBytes + " bytes (sha=" + verifiedSha.substring(0, 8) + ").");
                     return;
                 }
                 JSObject ret = new JSObject();
                 ret.put("ok", true);
                 ret.put("path", relPath);
                 ret.put("writtenBytes", verifiedBytes);
+                ret.put("sha256", verifiedSha);
                 ret.put("verified", true);
                 call.resolve(ret);
             } catch (Exception e) {

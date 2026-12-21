@@ -2431,6 +2431,11 @@ ${sampleRecords}
                 if (isFinishing || isDestroyed) return@runOnUiThread
                 result.onSuccess { trimmed ->
                     val outInfo = SafStorageManager.readFileInfo(this, targetUri)
+                    if (outInfo.sizeBytes <= 0L) {
+                        Snackbar.make(binding.root, "Cut verification failed: exported file is empty.", Snackbar.LENGTH_LONG).show()
+                        return@onSuccess
+                    }
+                    lastSelectedFileUri = targetUri
                     LocalHistoryStore.record(
                         this,
                         outInfo.displayName,
@@ -2444,9 +2449,9 @@ ${sampleRecords}
                     }
                     Snackbar.make(
                         binding.root,
-                        "Cut saved: \${outInfo.displayName} (\${SafStorageManager.formatFileSize(trimmed.bytesWritten)})",
+                        "Verified cut: \${outInfo.displayName} (\${SafStorageManager.formatFileSize(trimmed.bytesWritten)})",
                         Snackbar.LENGTH_LONG
-                    ).show()
+                    )${usesAudioControl ? '.setAction("Play") { audioHelper?.playUri(targetUri) }' : ''}.show()
                 }.onFailure { err ->
                     Snackbar.make(binding.root, "Cut failed: \${err.message}", Snackbar.LENGTH_LONG).show()
                 }
@@ -2472,6 +2477,11 @@ ${sampleRecords}
                 if (isFinishing || isDestroyed) return@runOnUiThread
                 result.onSuccess { merged ->
                     val outInfo = SafStorageManager.readFileInfo(this, targetUri)
+                    if (outInfo.sizeBytes <= 0L) {
+                        Snackbar.make(binding.root, "Join verification failed: exported file is empty.", Snackbar.LENGTH_LONG).show()
+                        return@onSuccess
+                    }
+                    lastSelectedFileUri = targetUri
                     LocalHistoryStore.record(
                         this,
                         outInfo.displayName,
@@ -2485,9 +2495,9 @@ ${sampleRecords}
                     }
                     Snackbar.make(
                         binding.root,
-                        "Joined \${merged.filesMerged} files (\${SafStorageManager.formatFileSize(merged.bytesWritten)})",
+                        "Verified join: \${merged.filesMerged} files (\${SafStorageManager.formatFileSize(merged.bytesWritten)})",
                         Snackbar.LENGTH_LONG
-                    ).show()
+                    )${usesAudioControl ? '.setAction("Play") { audioHelper?.playUri(targetUri) }' : ''}.show()
                 }.onFailure { err ->
                     Snackbar.make(binding.root, "Join failed: \${err.message}", Snackbar.LENGTH_LONG).show()
                 }
@@ -3202,6 +3212,36 @@ class AppInstrumentationTest {
         val cleared = TempAttachmentManager.clearSessionAndVerify(ctx, sessionId)
         assertEquals(true, cleared.verified)
         assertEquals(0, cleared.remainingCount)
+    }
+
+    @Test
+    fun safPickerIntentResolvesOnDevice() {
+        val ctx = ApplicationProvider.getApplicationContext<android.content.Context>()
+        val openIntent = android.content.Intent(android.content.Intent.ACTION_OPEN_DOCUMENT).apply {
+            addCategory(android.content.Intent.CATEGORY_OPENABLE)
+            type = "*/*"
+        }
+        assertNotNull(openIntent.resolveActivity(ctx.packageManager))
+    }
+
+    @Test
+    fun safCreateDocumentIntentResolvesOnDevice() {
+        val ctx = ApplicationProvider.getApplicationContext<android.content.Context>()
+        val createIntent = android.content.Intent(android.content.Intent.ACTION_CREATE_DOCUMENT).apply {
+            addCategory(android.content.Intent.CATEGORY_OPENABLE)
+            type = "${project.plugins.includes('media3') ? 'audio/mpeg' : 'application/octet-stream'}"
+        }
+        assertNotNull(createIntent.resolveActivity(ctx.packageManager))
+    }${
+      project.plugins.includes('media3')
+        ? `
+
+    @Test
+    fun audioRangeValidationWorksOnRuntime() {
+        assertTrue(${project.packageName}.media.AudioPlaybackHelper.isValidRange(1000L, 5000L))
+        assertEquals(false, ${project.packageName}.media.AudioPlaybackHelper.isValidRange(5000L, 1000L))
+    }`
+        : ''
     }
 }
 `,

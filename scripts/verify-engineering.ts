@@ -530,4 +530,29 @@ test('formatCodeSafe pretty-prints JSON and cleans whitespace, and searchAcrossF
   assert.equal(hits[1].line, 2);
 });
 
-console.log(`\nALL_ENGINEERING_TESTS_PASSED (${passed}/15)`);
+// 12. MP3 Editor Reference Test + SAF SHA-256 Read-Back Verification
+test('MP3 Editor reference project wires picker, playback/seek, cut/join, export verify + Play reopen, history, and SHA-256 SAF write verify', () => {
+  const mp3Proj = buildOfflineProject(
+    'Build a complete MP3 Editor with local picker, playback, seek, start/end cut, join, export to SD card, and export history',
+    'kotlin'
+  );
+  const files = generateProjectFiles(mp3Proj);
+  const allKt = files.filter((f) => f.path.endsWith('.kt')).map((f) => f.content).join('\n');
+
+  assert.ok(allKt.includes('ActivityResultContracts.CreateDocument("audio/mpeg")'), 'Missing MP3 CreateDocument export');
+  assert.ok(allKt.includes('Mp3FrameProcessor.trimMp3Uri'), 'Missing real MP3 cut call');
+  assert.ok(allKt.includes('Mp3FrameProcessor.joinMp3Uris'), 'Missing real MP3 join call');
+  assert.ok(allKt.includes('AudioPlaybackHelper.isValidRange'), 'Missing start/end range check');
+  assert.ok(allKt.includes('audioHelper?.previewRange'), 'Missing range playback preview');
+  assert.ok(allKt.includes('outInfo.sizeBytes <= 0L'), 'Missing non-empty export verification');
+  assert.ok(allKt.includes('.setAction("Play")'), 'Missing Play reopen action after export');
+  assert.ok(allKt.includes('LocalHistoryStore.record'), 'Missing export history recording');
+  assert.ok(allKt.includes('safPickerIntentResolvesOnDevice'), 'Missing SAF picker instrumentation check');
+  assert.ok(allKt.includes('audioRangeValidationWorksOnRuntime'), 'Missing MP3 instrumentation check');
+
+  const mb = fs.readFileSync(path.join('scripts', 'android-native', 'MobileBuilderPlugin.java'), 'utf8');
+  assert.ok(mb.includes('expectedDigest.update(payload)'), 'Missing SHA-256 expected digest in writeWorkspaceFile');
+  assert.ok(mb.includes('readDigest.update(buf, 0, n)'), 'Missing SHA-256 read-back digest in writeWorkspaceFile');
+});
+
+console.log(`\nALL_ENGINEERING_TESTS_PASSED (${passed}/16)`);
