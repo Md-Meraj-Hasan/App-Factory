@@ -14,8 +14,6 @@ import android.os.Environment;
 import android.os.StatFs;
 import android.provider.DocumentsContract;
 import android.provider.Settings;
-import android.provider.DocumentsContract;
-import android.database.Cursor;
 
 import androidx.activity.result.ActivityResult;
 import androidx.core.content.FileProvider;
@@ -638,194 +636,6 @@ public class MobileBuilderPlugin extends Plugin {
         call.resolve(ret);
     }
 
-
-    private Uri findOrCreateSafChild(Uri treeUri, Uri parentUri, String displayName, String mimeType) throws Exception {
-        Uri childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri,
-                DocumentsContract.getDocumentId(parentUri));
-        try (Cursor cursor = getContext().getContentResolver().query(
-                childrenUri,
-                new String[]{DocumentsContract.Document.COLUMN_DOCUMENT_ID,
-                        DocumentsContract.Document.COLUMN_DISPLAY_NAME,
-                        DocumentsContract.Document.COLUMN_MIME_TYPE},
-                null, null, null)) {
-            if (cursor != null) {
-                while (cursor.moveToNext()) {
-                    String name = cursor.getString(1);
-                    String existingMime = cursor.getString(2);
-                    if (displayName.equals(name) && mimeType.equals(existingMime)) {
-                        return DocumentsContract.buildDocumentUriUsingTree(treeUri, cursor.getString(0));
-                    }
-                }
-            }
-        }
-        Uri created = DocumentsContract.createDocument(
-                getContext().getContentResolver(), parentUri, mimeType, displayName);
-        if (created == null) throw new Exception("Could not create " + displayName);
-        return created;
-    }
-
-
-    private static final int MAX_WORKSPACE_FILES = 200;
-    private static final int MAX_WORKSPACE_FILE_BYTES = 1024 * 1024;
-    private static final long MAX_WORKSPACE_TOTAL_BYTES = 8L * 1024L * 1024L;
-    private static final String[] WORKSPACE_EXTENSIONS = {
-            ".java", ".kt", ".kts", ".py", ".ipynb", ".js", ".jsx", ".ts", ".tsx",
-            ".html", ".htm", ".css", ".scss", ".json", ".xml", ".yaml", ".yml",
-            ".md", ".txt", ".sql", ".sh", ".gradle", ".properties", ".c", ".h",
-            ".cpp", ".hpp", ".cs", ".go", ".rs", ".rb", ".php", ".swift", ".dart",
-            ".toml", ".ini", ".vue", ".svelte"
-    };
-
-    private boolean isWorkspaceTextFile(String name, String mime) {
-        String lower = name == null ? "" : name.toLowerCase(Locale.US);
-        if (mime != null && (mime.startsWith("image/") || mime.startsWith("audio/")
-                || mime.startsWith("video/") || mime.equals("application/pdf")
-                || mime.equals("application/zip") || mime.equals("application/octet-stream"))) return false;
-        for (String ext : WORKSPACE_EXTENSIONS) if (lower.endsWith(ext)) return true;
-        return mime != null && (mime.startsWith("text/") || mime.equals("application/json")
-                || mime.equals("application/xml"));
-    }
-
-    private void readSafDirectory(Uri treeUri, Uri directoryUri, String prefix,
-                                  JSArray output, long[] totalBytes) throws Exception {
-        if (output.length() >= MAX_WORKSPACE_FILES) return;
-        Uri childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(
-                treeUri, DocumentsContract.getDocumentId(directoryUri));
-        try (Cursor cursor = getContext().getContentResolver().query(childrenUri,
-                new String[]{DocumentsContract.Document.COLUMN_DOCUMENT_ID,
-                        DocumentsContract.Document.COLUMN_DISPLAY_NAME,
-                        DocumentsContract.Document.COLUMN_MIME_TYPE,
-                        DocumentsContract.Document.COLUMN_SIZE}, null, null, null)) {
-            if (cursor == null) return;
-            while (cursor.moveToNext() && output.length() < MAX_WORKSPACE_FILES
-                    && totalBytes[0] < MAX_WORKSPACE_TOTAL_BYTES) {
-                String documentId = cursor.getString(0);
-                String name = cursor.getString(1);
-                String mime = cursor.getString(2);
-                if (name == null || name.isEmpty() || name.equals(".") || name.equals("..")
-                        || name.contains("/") || name.contains("\\\\")) continue;
-                Uri child = DocumentsContract.buildDocumentUriUsingTree(treeUri, documentId);
-                if (DocumentsContract.Document.MIME_TYPE_DIR.equals(mime)) {
-                    readSafDirectory(treeUri, child, prefix + name + "/", output, totalBytes);
-                    continue;
-                }
-                if (!isWorkspaceTextFile(name, mime)) continue;
-                long declaredSize = cursor.isNull(3) ? -1L : cursor.getLong(3);
-                if (declaredSize > MAX_WORKSPACE_FILE_BYTES) continue;
-                try (InputStream in = getContext().getContentResolver().openInputStream(child)) {
-                    if (in == null) continue;
-                    java.io.ByteArrayOutputStream buffer = new java.io.ByteArrayOutputStream();
-                    byte[] chunk = new byte[8192];
-                    int count;
-                    boolean tooLarge = false;
-                    while ((count = in.read(chunk)) != -1) {
-                        if (buffer.size() + count > MAX_WORKSPACE_FILE_BYTES
-                                || totalBytes[0] + buffer.size() + count > MAX_WORKSPACE_TOTAL_BYTES) {
-                            tooLarge = true;
-                            break;
-                        }
-                        buffer.write(chunk, 0, count);
-                    }
-                    if (tooLarge) continue;
-                    byte[] bytes = buffer.toByteArray();
-                    String content = new String(bytes, StandardCharsets.UTF_8);
-                    // Skip likely binary content rather than displaying corrupted text.
-                    if (content.indexOf('\u0000') >= 0) continue;
-                    JSObject item = new JSObject();
-                    item.put("path", prefix + name);
-                    item.put("content", content);
-                    output.put(item);
-                    totalBytes[0] += bytes.length;
-                }
-            }
-        }
-    }
-
-    @PluginMethod
-    public void readWorkspaceFilesFromSaf(PluginCall call) {
-        String treeValue = call.getString("treeUri", "");
-        if (treeValue == null || treeValue.trim().isEmpty()) {
-            call.reject("Choose a project folder first.");
-            return;
-        }
-        try {
-            Uri treeUri = Uri.parse(treeValue);
-            Uri root = DocumentsContract.buildDocumentUriUsingTree(
-                    treeUri, DocumentsContract.getTreeDocumentId(treeUri));
-            JSArray files = new JSArray();
-            long[] totalBytes = new long[]{0L};
-            readSafDirectory(treeUri, root, "", files, totalBytes);
-            JSObject response = new JSObject();
-            response.put("ok", true);
-            response.put("files", files);
-            response.put("count", files.length());
-            response.put("totalBytes", totalBytes[0]);
-            response.put("maxFiles", MAX_WORKSPACE_FILES);
-            response.put("maxTotalBytes", MAX_WORKSPACE_TOTAL_BYTES);
-            call.resolve(response);
-        } catch (Exception e) {
-            call.reject("Could not read project folder: " + e.getMessage());
-        }
-    }
-
-    @PluginMethod
-    public void saveWorkspaceFilesToSaf(PluginCall call) {
-        String treeValue = call.getString("treeUri", "");
-        String projectName = call.getString("projectName", "Coding Project");
-        JSArray files = call.getArray("files");
-        if (treeValue == null || treeValue.trim().isEmpty() || files == null || files.length() == 0) {
-            call.reject("Choose a destination folder and provide project files.");
-            return;
-        }
-        if (projectName == null) projectName = "Coding Project";
-        projectName = projectName.replaceAll("[^A-Za-z0-9._ -]", "_").trim();
-        if (projectName.isEmpty()) projectName = "Coding Project";
-        if (projectName.length() > 64) projectName = projectName.substring(0, 64);
-        try {
-            Uri treeUri = Uri.parse(treeValue);
-            Uri root = DocumentsContract.buildDocumentUriUsingTree(
-                    treeUri, DocumentsContract.getTreeDocumentId(treeUri));
-            Uri projectDir = findOrCreateSafChild(treeUri, root, projectName,
-                    DocumentsContract.Document.MIME_TYPE_DIR);
-            int written = 0;
-            for (int i = 0; i < files.length(); i++) {
-                JSObject item = JSObject.fromJSONObject(files.getJSONObject(i));
-                String rel = item.getString("path", "");
-                String content = item.getString("content", "");
-                if (rel == null || rel.trim().isEmpty() || rel.startsWith("/")
-                        || rel.contains("..") || rel.contains("\\") || rel.length() > 500) {
-                    continue;
-                }
-                String[] parts = rel.split("/");
-                Uri parent = projectDir;
-                boolean valid = true;
-                for (int p = 0; p < parts.length - 1; p++) {
-                    String folder = parts[p].trim();
-                    if (folder.isEmpty() || folder.equals(".") || folder.length() > 100) { valid = false; break; }
-                    parent = findOrCreateSafChild(treeUri, parent, folder,
-                            DocumentsContract.Document.MIME_TYPE_DIR);
-                }
-                String fileName = parts[parts.length - 1].trim();
-                if (!valid || fileName.isEmpty() || fileName.equals(".") || fileName.length() > 180) continue;
-                Uri target = findOrCreateSafChild(treeUri, parent, fileName, "text/plain");
-                try (java.io.OutputStream out = getContext().getContentResolver().openOutputStream(target, "wt")) {
-                    if (out == null) throw new Exception("Could not write " + rel);
-                    out.write(content.getBytes(StandardCharsets.UTF_8));
-                    out.flush();
-                }
-                written++;
-            }
-            JSObject response = new JSObject();
-            response.put("ok", true);
-            response.put("written", written);
-            response.put("projectName", projectName);
-            response.put("treeUri", treeValue);
-            call.resolve(response);
-        } catch (Exception e) {
-            call.reject("Could not save workspace files to selected folder: " + e.getMessage());
-        }
-    }
-
     @PluginMethod
     public void installApk(PluginCall call) {
         String apkPath = call.getString("apkPath", "");
@@ -843,12 +653,22 @@ public class MobileBuilderPlugin extends Plugin {
 
         try {
             Uri apkUri;
-            if (contentUriStr != null && !contentUriStr.isEmpty() && contentUriStr.startsWith("content://")) {
-                apkUri = Uri.parse(contentUriStr);
+            if (contentUriStr != null && !contentUriStr.isEmpty()) {
+                Uri parsed = Uri.parse(contentUriStr);
+                if (!"content".equalsIgnoreCase(parsed.getScheme())) {
+                    call.reject("Only content:// URIs are allowed for APK install.");
+                    return;
+                }
+                apkUri = parsed;
             } else if (apkPath != null && !apkPath.isEmpty()) {
-                File apkFile = new File(apkPath);
-                if (!apkFile.exists()) {
-                    call.reject("APK file not found: " + apkPath);
+                File apkFile = new File(apkPath).getCanonicalFile();
+                boolean inAllowedDir = isSafeChild(ctx.getFilesDir(), apkFile) || isSafeChild(ctx.getCacheDir(), apkFile);
+                if (!inAllowedDir) {
+                    call.reject("Rejected APK path outside app-private storage.");
+                    return;
+                }
+                if (!apkFile.isFile() || !apkFile.getName().toLowerCase(Locale.US).endsWith(".apk")) {
+                    call.reject("APK file not found or invalid extension: " + apkFile.getName());
                     return;
                 }
                 apkUri = FileProvider.getUriForFile(ctx, ctx.getPackageName() + ".fileprovider", apkFile);

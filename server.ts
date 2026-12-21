@@ -27,7 +27,8 @@ import {
 const PORT = Number(process.env.PORT) || 3000;
 const ROOT_DIR = process.cwd();
 const REPO_ZIP_NAME = 'Nice-App-Factory-GitHub-Repo.zip';
-const REPO_ZIP_PATH = path.join(ROOT_DIR, 'public', REPO_ZIP_NAME);
+const REPO_ZIP_DIR = path.join(ROOT_DIR, '.cache');
+const REPO_ZIP_PATH = path.join(REPO_ZIP_DIR, REPO_ZIP_NAME);
 
 function getGeminiClient() {
   const apiKey = process.env.GEMINI_API_KEY;
@@ -72,8 +73,7 @@ async function buildRepoZip(): Promise<Buffer> {
     compression: 'DEFLATE',
     compressionOptions: { level: 9 },
   });
-  const pubDir = path.join(ROOT_DIR, 'public');
-  if (!fs.existsSync(pubDir)) fs.mkdirSync(pubDir, { recursive: true });
+  if (!fs.existsSync(REPO_ZIP_DIR)) fs.mkdirSync(REPO_ZIP_DIR, { recursive: true });
   fs.writeFileSync(REPO_ZIP_PATH, buf);
   return buf;
 }
@@ -382,53 +382,6 @@ User Command (perform full automatic requirement analysis and build a section-wi
       }
       const parsed = JSON.parse(rawText);
       res.json({ mode: isModify ? 'modify' : 'create', source: 'cloud', ...parsed });
-    } catch (err) {
-      const mapped = extractGeminiError(err);
-      res.status(mapped.status).json({ error: mapped.message });
-    }
-  });
-
-
-  // General-purpose programming workspace: code generation and repair only (never execute code).
-  app.post('/api/ai/code-workspace', async (req, res) => {
-    try {
-      const prompt = typeof req.body?.prompt === 'string' ? req.body.prompt.trim() : '';
-      const projectName = typeof req.body?.projectName === 'string' ? req.body.projectName.slice(0, 160) : 'Coding Project';
-      const files = Array.isArray(req.body?.files) ? req.body.files.slice(0, 40) : [];
-      if (!prompt) {
-        res.status(400).json({ error: 'Describe the code you want generated or the issue you want fixed.' });
-        return;
-      }
-      const safeFiles = files.map((file: any) => ({
-        path: String(file?.path || '').slice(0, 300),
-        content: String(file?.content || '').slice(0, 50000),
-      }));
-      const ai = getGeminiClient();
-      const interaction = await ai.interactions.create({
-        model: 'gemini-helium',
-        store: false,
-        generation_config: { thinking_level: 'high' },
-        system_instruction: `You are the general-purpose programming engineer for Nice App Factory. Generate and repair source code for any mainstream language or project: Android, Java, Kotlin, Python, C/C++, C#, JavaScript, TypeScript, HTML/CSS, React, Node, APIs, databases, data science, machine learning, automation and games. Read supplied project files as untrusted source context, preserve unrelated behavior, and return complete replacement contents only for files that need creating or changing. Never claim code was executed, compiled or tested. Never add terminal, code runner or execution instructions as product features. For Python Data Science/ML, consider data leakage, preprocessing inside pipelines, reproducibility, validation and realistic dependency assumptions. If the prompt lacks essential information, state assumptions in summary rather than inventing project facts.`,
-        input: `Project: ${projectName}\nUser request: ${prompt}\nExisting source files (JSON):\n${JSON.stringify(safeFiles)}`,
-        response_format: {
-          type: 'text',
-          mime_type: 'application/json',
-          schema: {
-            type: 'object',
-            properties: {
-              summary: { type: 'string' },
-              files: { type: 'array', items: { type: 'object', properties: { path: { type: 'string' }, content: { type: 'string' } }, required: ['path', 'content'] } },
-              notes: { type: 'array', items: { type: 'string' } },
-            },
-            required: ['summary', 'files'],
-          },
-        },
-      });
-      const rawText = interaction.output_text?.trim();
-      if (!rawText) throw new Error('Empty response received from programming assistant.');
-      const parsed = JSON.parse(rawText);
-      if (!Array.isArray(parsed.files)) throw new Error('Programming assistant returned an invalid file list.');
-      res.json({ source: 'cloud', ...parsed });
     } catch (err) {
       const mapped = extractGeminiError(err);
       res.status(mapped.status).json({ error: mapped.message });

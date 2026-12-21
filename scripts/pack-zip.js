@@ -2,7 +2,8 @@ import fs from 'fs';
 import path from 'path';
 import JSZip from 'jszip';
 
-const OUTPUT_ZIP = path.join('public', 'Nice-App-Factory-GitHub-Repo.zip');
+const OUTPUT_DIR = '.cache';
+const OUTPUT_ZIP = path.join(OUTPUT_DIR, 'Nice-App-Factory-GitHub-Repo.zip');
 const IGNORED_ENTRIES = new Set([
   'node_modules',
   'dist',
@@ -42,7 +43,7 @@ async function run() {
     compression: 'DEFLATE',
     compressionOptions: { level: 9 },
   });
-  if (!fs.existsSync('public')) fs.mkdirSync('public', { recursive: true });
+  if (!fs.existsSync(OUTPUT_DIR)) fs.mkdirSync(OUTPUT_DIR, { recursive: true });
   fs.writeFileSync(OUTPUT_ZIP, buf);
   console.log(`Created ${OUTPUT_ZIP} (${Math.round(buf.length / 1024)} KB)`);
 }

@@ -38,7 +38,7 @@ This repository includes an automated packer:
 npm run pack:zip
 ```
 
-It generates `public/Nice-App-Factory-GitHub-Repo.zip`, excluding `node_modules`, `dist`, `.git`, and temporary archives.
+It generates `.cache/Nice-App-Factory-GitHub-Repo.zip`, excluding `node_modules`, `dist`, `.git`, and temporary archives.
 
 You can also export **any individual generated Native Android project** directly from the workspace UI — complete with:
 - `settings.gradle.kts`, `build.gradle.kts`, `app/build.gradle.kts`

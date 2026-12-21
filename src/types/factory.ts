@@ -5,7 +5,6 @@ export type ModuleId =
   | 'changes'
   | 'designer'
   | 'code'
-  | 'workspace'
   | 'database'
   | 'logic'
   | 'build'
