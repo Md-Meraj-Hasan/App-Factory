@@ -579,6 +579,10 @@ export const DesignerView: React.FC<DesignerViewProps> = ({
             ))}
           </div>
 
+          <p className="text-[11px] text-center text-slate-500 dark:text-slate-400">
+            Simulated browser preview ({previewWidth}dp) — not an actual Android device rendering.
+          </p>
+
           <div
             style={{ maxWidth: previewWidth === 768 ? '100%' : `${previewWidth}px` }}
             className={`w-full rounded-[28px] border-[6px] p-4 transition-all ${

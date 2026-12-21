@@ -12,6 +12,7 @@ import {
 import {
   findSearchMatches,
   formatBytes,
+  formatCodeSafe,
   replaceAllMatches,
   TokenKind,
   tokenizeLine,
@@ -189,6 +190,11 @@ export const CodeEditorPane: React.FC<CodeEditorPaneProps> = ({
     if (res.count > 0) onChange(res.updated);
   };
 
+  const handleFormatCode = () => {
+    const res = formatCodeSafe(content, lang);
+    if (res.changed) onChange(res.formatted);
+  };
+
   const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
     const mod = e.metaKey || e.ctrlKey;
     if (mod && e.key.toLowerCase() === 's') {
@@ -267,6 +273,14 @@ export const CodeEditorPane: React.FC<CodeEditorPaneProps> = ({
             title="Find & Replace (Ctrl+F)"
           >
             <Search className="w-3.5 h-3.5" />
+          </button>
+          <button
+            type="button"
+            onClick={handleFormatCode}
+            className="px-2 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+            title="Format JSON / clean trailing whitespace and blank lines"
+          >
+            Format
           </button>
           <button
             type="button"

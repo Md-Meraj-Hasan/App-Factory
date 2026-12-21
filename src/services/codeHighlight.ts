@@ -256,3 +256,84 @@ export function replaceAllMatches(
   out += text.slice(cursor);
   return { updated: out, count: matches.length };
 }
+
+/**
+ * Deterministic, safe code formatter:
+ * - Pretty-prints valid JSON with 2-space indent
+ * - Normalizes trailing whitespace and collapses excessive blank lines (>2) for source files
+ * - Preserves file semantics without risking broken AST rewrites on Kotlin/Python/XML
+ */
+export function formatCodeSafe(
+  content: string,
+  lang: string
+): { formatted: string; changed: boolean; mode: 'json-pretty' | 'whitespace-clean' | 'unchanged' } {
+  const normalized = content.replace(/\r\n/g, '\n');
+  if (lang === 'json' && normalized.trim().length > 0) {
+    try {
+      const parsed = JSON.parse(normalized);
+      const pretty = `${JSON.stringify(parsed, null, 2)}\n`;
+      return {
+        formatted: pretty,
+        changed: pretty !== normalized,
+        mode: pretty !== normalized ? 'json-pretty' : 'unchanged',
+      };
+    } catch {
+      return { formatted: normalized, changed: false, mode: 'unchanged' };
+    }
+  }
+
+  const lines = normalized.split('\n').map((l) => l.replace(/[ \t]+$/, ''));
+  const collapsed: string[] = [];
+  let blankStreak = 0;
+  for (const line of lines) {
+    if (line.length === 0) {
+      blankStreak++;
+      if (blankStreak <= 2) collapsed.push(line);
+    } else {
+      blankStreak = 0;
+      collapsed.push(line);
+    }
+  }
+  const formatted = collapsed.join('\n');
+  return {
+    formatted,
+    changed: formatted !== normalized,
+    mode: formatted !== normalized ? 'whitespace-clean' : 'unchanged',
+  };
+}
+
+export interface ProjectSearchHit {
+  filePath: string;
+  line: number;
+  snippet: string;
+}
+
+export function searchAcrossFiles(
+  files: Array<{ path: string; content: string }>,
+  query: string,
+  caseSensitive = false,
+  maxHits = 80
+): ProjectSearchHit[] {
+  const q = query.trim();
+  if (!q) return [];
+  const needle = caseSensitive ? q : q.toLowerCase();
+  const hits: ProjectSearchHit[] = [];
+
+  for (const file of files) {
+    if (hits.length >= maxHits) break;
+    const lines = file.content.replace(/\r\n/g, '\n').split('\n');
+    for (let i = 0; i < lines.length; i++) {
+      const hay = caseSensitive ? lines[i] : lines[i].toLowerCase();
+      if (hay.includes(needle)) {
+        hits.push({
+          filePath: file.path,
+          line: i + 1,
+          snippet: lines[i].trim().slice(0, 140),
+        });
+        if (hits.length >= maxHits) break;
+      }
+    }
+  }
+
+  return hits;
+}

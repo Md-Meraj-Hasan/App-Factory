@@ -3682,8 +3682,11 @@ export async function exportAndroidProjectZip(project: AndroidProject): Promise<
 export interface SecurityFinding {
   id: string;
   severity: 'info' | 'warning' | 'critical';
+  category?: string;
   title: string;
   detail: string;
+  evidence?: string;
+  remediation?: string;
   file?: string;
 }
 
@@ -3692,33 +3695,186 @@ export function analyzeProjectSecurity(
   files: GeneratedFile[]
 ): SecurityFinding[] {
   const findings: SecurityFinding[] = [];
+  const addFinding = (f: SecurityFinding) => {
+    if (!findings.some((existing) => existing.id === f.id)) findings.push(f);
+  };
+
   const secretPatterns = [
-    { regex: /AIza[0-9A-Za-z\-_]{30,}/, label: 'Possible Google API key detected' },
-    { regex: /sk-[0-9A-Za-z]{20,}/, label: 'Possible secret API token detected' },
-    { regex: /storePassword\s*=\s*"[^"]+"/, label: 'Hardcoded keystore password detected' },
-    { regex: /keyPassword\s*=\s*"[^"]+"/, label: 'Hardcoded signing key password detected' },
+    { regex: /AIza[0-9A-Za-z\-_]{30,}/, label: 'Possible Google API key detected', cat: 'secrets' },
+    { regex: /sk-[0-9A-Za-z]{20,}/, label: 'Possible secret API token detected', cat: 'secrets' },
+    { regex: /ghp_[0-9A-Za-z]{20,}/, label: 'Possible GitHub personal token detected', cat: 'secrets' },
+    { regex: /storePassword\s*=\s*"[^"]+"/, label: 'Hardcoded keystore password detected', cat: 'secrets' },
+    { regex: /keyPassword\s*=\s*"[^"]+"/, label: 'Hardcoded signing key password detected', cat: 'secrets' },
+  ];
+
+  const codePatterns: Array<{
+    regex: RegExp;
+    severity: 'info' | 'warning' | 'critical';
+    category: string;
+    title: string;
+    detail: string;
+    remediation: string;
+    fileTest?: (p: string) => boolean;
+  }> = [
+    {
+      regex: /android:usesCleartextTraffic\s*=\s*"true"/,
+      severity: 'warning',
+      category: 'network',
+      title: 'Cleartext HTTP traffic enabled in Manifest',
+      detail: 'Unencrypted HTTP allows traffic interception or tampering on public networks.',
+      remediation: 'Use HTTPS endpoints and restrict cleartext only to localhost debug configs.',
+      fileTest: (p) => p.endsWith('AndroidManifest.xml'),
+    },
+    {
+      regex: /MANAGE_EXTERNAL_STORAGE/,
+      severity: 'warning',
+      category: 'permissions',
+      title: 'Excessive MANAGE_EXTERNAL_STORAGE permission requested',
+      detail: 'All-files access is restricted on Google Play and increases user privacy exposure.',
+      remediation: 'Use Android Storage Access Framework (SAF) and MediaStore instead.',
+      fileTest: (p) => p.endsWith('AndroidManifest.xml'),
+    },
+    {
+      regex: /REQUEST_INSTALL_PACKAGES|SYSTEM_ALERT_WINDOW/,
+      severity: 'warning',
+      category: 'permissions',
+      title: 'High-risk Android system permission requested',
+      detail: 'Special permissions require explicit user rationale and strict Play policy justification.',
+      remediation: 'Keep only if required by core user functionality; document justification in App Spec.',
+      fileTest: (p) => p.endsWith('AndroidManifest.xml'),
+    },
+    {
+      regex: /Uri\.parse\s*\(\s*"file:\/\//,
+      severity: 'warning',
+      category: 'file-sharing',
+      title: 'Direct file:// URI exposure detected',
+      detail: 'Exposing file:// URIs throws FileUriExposedException on Android 7+ and weakens sandboxing.',
+      remediation: 'Use FileProvider or SAF content:// URIs with scoped temporary grants.',
+      fileTest: (p) => p.endsWith('.kt') || p.endsWith('.java'),
+    },
+    {
+      regex: /\.\.\//,
+      severity: 'warning',
+      category: 'path-traversal',
+      title: 'Potential relative parent path traversal sequence',
+      detail: 'Unvalidated "../" path segments can escape intended app directories.',
+      remediation: 'Canonicalize paths and assert the resolved target stays inside the base session root.',
+      fileTest: (p) => p.endsWith('.kt') || p.endsWith('.java'),
+    },
+    {
+      regex: /File\.createTempFile\s*\(/,
+      severity: 'info',
+      category: 'temp-files',
+      title: 'Direct File.createTempFile() usage detected',
+      detail: 'Unmanaged temporary files can linger on disk after crashes or chat termination.',
+      remediation: 'Route temporary attachments through TempAttachmentManager with verified cleanup.',
+      fileTest: (p) => (p.endsWith('.kt') || p.endsWith('.java')) && !p.includes('TempAttachmentManager'),
+    },
+    {
+      regex: /Log\.(d|i|v|w|e)\s*\([^)]*(password|secret|token|apiKey|authorization)/i,
+      severity: 'critical',
+      category: 'logging',
+      title: 'Possible sensitive credential written to Logcat',
+      detail: 'Debug logs can leak secrets, tokens, or personal credentials via ADB/crash dumps.',
+      remediation: 'Never log passwords, tokens, API keys, or raw user attachment contents.',
+      fileTest: (p) => p.endsWith('.kt') || p.endsWith('.java'),
+    },
+    {
+      regex: /addJavascriptInterface\s*\(/,
+      severity: 'critical',
+      category: 'webview',
+      title: 'WebView JavaScript bridge interface exposed',
+      detail: 'Improperly restricted JS bridges can allow untrusted web content to invoke native code.',
+      remediation: 'Validate origins strictly, load only trusted assets, and annotate only minimal @JavascriptInterface methods.',
+      fileTest: (p) => p.endsWith('.kt') || p.endsWith('.java'),
+    },
+    {
+      regex: /setAllowFileAccessFromFileURLs\s*\(\s*true\s*\)|setAllowUniversalAccessFromFileURLs\s*\(\s*true\s*\)/,
+      severity: 'critical',
+      category: 'webview',
+      title: 'Unsafe WebView file-URL cross-origin access enabled',
+      detail: 'Allows loaded local HTML to read arbitrary app-accessible files.',
+      remediation: 'Disable file-URL universal access and serve bundled assets via WebViewAssetLoader.',
+      fileTest: (p) => p.endsWith('.kt') || p.endsWith('.java'),
+    },
+    {
+      regex: /implementation\s*\(\s*"[^"]+:\d+\.\+"/,
+      severity: 'warning',
+      category: 'dependencies',
+      title: 'Dynamic Gradle dependency version (+) detected',
+      detail: 'Floating dependency versions reduce build reproducibility and increase supply-chain risk.',
+      remediation: 'Pin explicit tested library versions in app/build.gradle.kts.',
+      fileTest: (p) => p.endsWith('.gradle.kts') || p.endsWith('.gradle'),
+    },
   ];
 
   for (const file of files) {
     for (const pat of secretPatterns) {
-      if (pat.regex.test(file.content)) {
-        findings.push({
+      const m = file.content.match(pat.regex);
+      if (m) {
+        addFinding({
           id: `${file.path}-${pat.label}`,
           severity: 'critical',
+          category: pat.cat,
           title: pat.label,
           detail: 'Move credentials to local keystore.properties or CI environment variables.',
+          evidence: m[0].slice(0, 60),
+          remediation: 'Remove the hardcoded secret from source files and rotate it immediately.',
           file: file.path,
         });
+      }
+    }
+
+    for (const rule of codePatterns) {
+      if (rule.fileTest && !rule.fileTest(file.path)) continue;
+      const m = file.content.match(rule.regex);
+      if (m) {
+        addFinding({
+          id: `${file.path}-${rule.category}-${rule.title}`,
+          severity: rule.severity,
+          category: rule.category,
+          title: rule.title,
+          detail: rule.detail,
+          evidence: m[0].trim().slice(0, 90),
+          remediation: rule.remediation,
+          file: file.path,
+        });
+      }
+    }
+
+    // Exported Android component without intent-filter or explicit android:permission
+    if (file.path.endsWith('AndroidManifest.xml')) {
+      const compMatches = file.content.match(/<(activity|service|receiver|provider)\b[\s\S]*?(?:\/>|<\/\1>)/g) || [];
+      for (const block of compMatches) {
+        const isExported = /android:exported\s*=\s*"true"/.test(block);
+        const hasFilter = /<intent-filter>/.test(block);
+        const hasPerm = /android:permission\s*=/.test(block);
+        if (isExported && !hasFilter && !hasPerm) {
+          const nameMatch = block.match(/android:name\s*=\s*"([^"]+)"/);
+          const compName = nameMatch ? nameMatch[1] : 'component';
+          addFinding({
+            id: `exported-${compName}`,
+            severity: 'warning',
+            category: 'components',
+            title: `Exported Android component without permission guard: ${compName}`,
+            detail: 'External apps could launch or bind to this component directly.',
+            evidence: `android:exported="true" on ${compName}`,
+            remediation: 'Set android:exported="false" unless external apps intentionally need access, or guard with android:permission.',
+            file: file.path,
+          });
+        }
       }
     }
   }
 
   if (project.buildConfig.variant === 'release' && !project.buildConfig.minifyEnabled) {
-    findings.push({
+    addFinding({
       id: 'release-minify',
       severity: 'warning',
+      category: 'release',
       title: 'R8 code shrinking is disabled for Release',
       detail: 'Enable minifyEnabled in Build Engine settings to shrink APK size and obfuscate bytecode.',
+      remediation: 'Turn on minifyEnabled in Build Engine release settings and keep Room/ViewBinding rules.',
       file: 'app/build.gradle.kts',
     });
   }
@@ -3727,8 +3883,10 @@ export function analyzeProjectSecurity(
     findings.push({
       id: 'clean-scan',
       severity: 'info',
-      title: 'No hardcoded secrets or suspicious patterns found',
-      detail: `Scanned ${files.length} generated files across ${project.packageName}. Signing keys remain outside source control.`,
+      category: 'summary',
+      title: 'No hardcoded secrets or critical static security issues found',
+      detail: `Scanned ${files.length} generated files across ${project.packageName} (secrets, network, exported components, permissions, file sharing, path traversal, temp cleanup, logs, WebView bridges, Gradle dependencies).`,
+      remediation: 'Keep signing keys outside Git and run device/DAST testing before public Play release.',
     });
   }
 

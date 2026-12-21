@@ -4,6 +4,7 @@ import { AndroidProject, RepairProposal } from '../../types/factory';
 import { generateProjectFiles } from '../../services/androidGenerator';
 import { postAiJson } from '../../services/aiClient';
 import { buildLocalRepairResponse } from '../../services/localAgentEngine';
+import { computeLineDiff } from '../../services/workspaceDiff';
 import {
   attachFileToTempSession,
   clearTempSessionAndVerify,
@@ -36,6 +37,25 @@ const SAMPLE_ERRORS = [
   },
 ];
 
+interface RepairAttemptRecord {
+  id: string;
+  timestamp: string;
+  filePath: string;
+  errorCategory: string;
+  patchHash: string;
+  screenshotAttached: boolean;
+  status: 'proposed' | 'applied' | 'duplicate-blocked' | 'limit-reached';
+  summary: string;
+}
+
+function hashPatchText(text: string): string {
+  let h = 5381;
+  for (let i = 0; i < text.length; i++) {
+    h = ((h << 5) + h) ^ text.charCodeAt(i);
+  }
+  return (h >>> 0).toString(16).padStart(8, '0');
+}
+
 export const RepairView: React.FC<RepairViewProps> = ({
   project,
   onUpdateProject,
@@ -49,6 +69,8 @@ export const RepairView: React.FC<RepairViewProps> = ({
   const [isAnalyzing, setIsAnalyzing] = useState(false);
   const [apiError, setApiError] = useState<string | null>(null);
   const [proposal, setProposal] = useState<RepairProposal | null>(null);
+  const [retryLimit, setRetryLimit] = useState<number>(3);
+  const [repairAttempts, setRepairAttempts] = useState<RepairAttemptRecord[]>([]);
   const [tempSessionId, setTempSessionId] = useState<string>(() => createTempSessionId('repair'));
   const [tempAttachments, setTempAttachments] = useState<TempAttachmentItem[]>([]);
   const [tempError, setTempError] = useState<string | null>(null);
@@ -150,9 +172,35 @@ export const RepairView: React.FC<RepairViewProps> = ({
 
   const targetFile = files.find((f) => f.path === selectedFilePath);
 
+  const proposalDiff = useMemo(() => {
+    if (!proposal?.patchedContent) return null;
+    return computeLineDiff(targetFile?.content || '', proposal.patchedContent);
+  }, [proposal, targetFile]);
+
+  const attemptsForCurrentFile = repairAttempts.filter((a) => a.filePath === selectedFilePath).length;
+
   const handleAnalyzeError = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!errorLog.trim()) return;
+    if (attemptsForCurrentFile >= retryLimit) {
+      const msg = `Retry limit reached (${retryLimit}) for ${selectedFilePath}. Review the preserved error logs and attempt history before continuing.`;
+      setApiError(msg);
+      setRepairAttempts((prev) => [
+        {
+          id: `att-${Date.now()}`,
+          timestamp: new Date().toISOString(),
+          filePath: selectedFilePath,
+          errorCategory: 'Retry Limit',
+          patchHash: '-',
+          screenshotAttached: false,
+          status: 'limit-reached',
+          summary: msg,
+        },
+        ...prev,
+      ]);
+      return;
+    }
+
     setIsAnalyzing(true);
     setApiError(null);
     setProposal(null);
@@ -196,7 +244,50 @@ export const RepairView: React.FC<RepairViewProps> = ({
       } else {
         throw new Error(result.error);
       }
+
+      const patchHash = data.patchedContent ? hashPatchText(data.patchedContent) : 'none';
+      const isDuplicatePatch =
+        patchHash !== 'none' &&
+        repairAttempts.some(
+          (a) =>
+            a.filePath === selectedFilePath &&
+            a.patchHash === patchHash &&
+            (a.status === 'proposed' || a.status === 'applied')
+        );
+
+      if (isDuplicatePatch) {
+        const dupMsg = `Blocked repeating identical patch (${patchHash}) for ${selectedFilePath}. Provide more build context or adjust the error log.`;
+        setApiError(dupMsg);
+        setRepairAttempts((prev) => [
+          {
+            id: `att-${Date.now()}`,
+            timestamp: new Date().toISOString(),
+            filePath: selectedFilePath,
+            errorCategory: data.errorCategory,
+            patchHash,
+            screenshotAttached: Boolean(screenshotBase64),
+            status: 'duplicate-blocked',
+            summary: dupMsg,
+          },
+          ...prev,
+        ]);
+        return;
+      }
+
       setProposal(data);
+      setRepairAttempts((prev) => [
+        {
+          id: `att-${Date.now()}`,
+          timestamp: new Date().toISOString(),
+          filePath: selectedFilePath,
+          errorCategory: data.errorCategory,
+          patchHash,
+          screenshotAttached: Boolean(screenshotBase64),
+          status: 'proposed',
+          summary: data.patchSummary,
+        },
+        ...prev,
+      ]);
     } catch (err) {
       setApiError(err instanceof Error ? err.message : 'Failed to analyze build error.');
     } finally {
@@ -207,11 +298,12 @@ export const RepairView: React.FC<RepairViewProps> = ({
   const handleApplyPatch = () => {
     if (!proposal || !proposal.patchedContent || !selectedFilePath) return;
     const prevContent = targetFile?.content || '';
+    const patchHash = hashPatchText(proposal.patchedContent);
     const snapshot = {
       id: `snap-${Date.now()}`,
       timestamp: new Date().toISOString(),
       filePath: selectedFilePath,
-      reason: `AI Repair: ${proposal.errorCategory}`,
+      reason: `AI Repair: ${proposal.errorCategory} (#${patchHash})`,
       previousContent: prevContent,
       newContent: proposal.patchedContent,
     };
@@ -224,8 +316,11 @@ export const RepairView: React.FC<RepairViewProps> = ({
       snapshots: [snapshot, ...project.snapshots].slice(0, 20),
       updatedAt: new Date().toISOString(),
     });
+    setRepairAttempts((prev) =>
+      prev.map((a, idx) => (idx === 0 && a.patchHash === patchHash ? { ...a, status: 'applied' } : a))
+    );
     setProposal(null);
-    onNotify(`Applied targeted patch to ${selectedFilePath}. Previous version saved for rollback.`);
+    onNotify(`Applied targeted patch to ${selectedFilePath}. Rebuild & verify APK before marking fixed.`);
   };
 
   const handleRollback = (snapshotId: string) => {
@@ -264,17 +359,31 @@ export const RepairView: React.FC<RepairViewProps> = ({
               <label className="text-xs font-medium text-slate-700 dark:text-slate-300">
                 Target Source File
               </label>
-              <select
-                value={selectedFilePath}
-                onChange={(e) => setSelectedFilePath(e.target.value)}
-                className="px-3 py-1.5 text-xs font-mono rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-slate-900 dark:text-slate-100 max-w-full"
-              >
-                {files.map((f) => (
-                  <option key={f.path} value={f.path}>
-                    {f.path}
-                  </option>
-                ))}
-              </select>
+              <div className="flex flex-wrap items-center gap-2">
+                <label className="flex items-center gap-1.5 text-[11px] text-slate-500">
+                  <span>Retry limit</span>
+                  <select
+                    value={retryLimit}
+                    onChange={(e) => setRetryLimit(Number(e.target.value) || 3)}
+                    className="px-2 py-1 text-[11px] rounded bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800"
+                  >
+                    {[1, 2, 3, 4, 5].map((n) => (
+                      <option key={n} value={n}>{n}</option>
+                    ))}
+                  </select>
+                </label>
+                <select
+                  value={selectedFilePath}
+                  onChange={(e) => setSelectedFilePath(e.target.value)}
+                  className="px-3 py-1.5 text-xs font-mono rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-slate-900 dark:text-slate-100 max-w-full"
+                >
+                  {files.map((f) => (
+                    <option key={f.path} value={f.path}>
+                      {f.path}
+                    </option>
+                  ))}
+                </select>
+              </div>
             </div>
 
             <div>
@@ -374,16 +483,84 @@ export const RepairView: React.FC<RepairViewProps> = ({
               </ul>
 
               {proposal.patchedContent && (
-                <pre className="p-3 rounded-lg font-mono text-[11px] leading-relaxed overflow-auto max-h-64 bg-slate-50 dark:bg-[#080D1A] text-slate-800 dark:text-slate-200 border border-slate-200 dark:border-slate-800">
-                  <code>{proposal.patchedContent}</code>
-                </pre>
+                <div className="space-y-2">
+                  <div className="flex items-center justify-between text-[11px] font-mono text-slate-500">
+                    <span>Before / After Diff Preview</span>
+                    {proposalDiff && (
+                      <span>
+                        <span className="text-emerald-600 dark:text-emerald-400">+{proposalDiff.added}</span>{' '}
+                        <span className="text-rose-600 dark:text-rose-400">-{proposalDiff.removed}</span>
+                      </span>
+                    )}
+                  </div>
+                  <div className="p-2.5 rounded-lg font-mono text-[11px] leading-relaxed overflow-auto max-h-64 bg-slate-50 dark:bg-[#080D1A] border border-slate-200 dark:border-slate-800">
+                    {proposalDiff
+                      ? proposalDiff.lines.slice(0, 220).map((dl, li) => (
+                          <div
+                            key={li}
+                            className={`whitespace-pre px-1.5 ${
+                              dl.type === 'add'
+                                ? 'bg-emerald-500/15 text-emerald-800 dark:text-emerald-200'
+                                : dl.type === 'remove'
+                                  ? 'bg-rose-500/15 text-rose-800 dark:text-rose-200'
+                                  : 'text-slate-600 dark:text-slate-400'
+                            }`}
+                          >
+                            {dl.type === 'add' ? '+ ' : dl.type === 'remove' ? '- ' : '  '}
+                            {dl.text}
+                          </div>
+                        ))
+                      : proposal.patchedContent}
+                  </div>
+                  <p className="text-[11px] text-amber-700 dark:text-amber-300">
+                    Screenshot analysis or patch generation alone does not prove the APK is repaired. Rebuild and verify in GitHub Actions or on a physical Android device.
+                  </p>
+                </div>
               )}
             </div>
           )}
         </div>
 
-        {/* Version History & Rollback */}
-        <div className="lg:col-span-5">
+        {/* Version History, Repair Attempts & Rollback */}
+        <div className="lg:col-span-5 space-y-5">
+          {repairAttempts.length > 0 && (
+            <div className="rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 overflow-hidden">
+              <div className="px-4 py-3 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between">
+                <span className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+                  Repair Attempt History
+                </span>
+                <span className="text-[11px] font-mono text-slate-500">
+                  {attemptsForCurrentFile}/{retryLimit} used
+                </span>
+              </div>
+              <div className="divide-y divide-slate-200 dark:divide-slate-800 max-h-56 overflow-y-auto">
+                {repairAttempts.map((att) => (
+                  <div key={att.id} className="p-3 text-[11px] space-y-0.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-semibold text-slate-800 dark:text-slate-200 truncate">
+                        {att.errorCategory}
+                      </span>
+                      <span
+                        className={`font-mono text-[10px] uppercase shrink-0 ${
+                          att.status === 'applied'
+                            ? 'text-emerald-600 dark:text-emerald-400'
+                            : att.status === 'duplicate-blocked' || att.status === 'limit-reached'
+                              ? 'text-rose-600 dark:text-rose-400'
+                              : 'text-amber-600 dark:text-amber-400'
+                        }`}
+                      >
+                        {att.status}
+                      </span>
+                    </div>
+                    <div className="text-slate-500 truncate">{att.summary}</div>
+                    <div className="font-mono text-[10px] text-slate-400">
+                      #{att.patchHash} · {att.screenshotAttached ? 'screenshot attached' : 'log only'}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
           <div className="rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 overflow-hidden">
             <div className="px-4 py-3 border-b border-slate-200 dark:border-slate-800 flex items-center gap-2">
               <History className="w-4 h-4 text-slate-400" />

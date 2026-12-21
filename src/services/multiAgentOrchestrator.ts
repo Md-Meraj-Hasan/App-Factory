@@ -684,4 +684,127 @@ export function coordinateAgentPatches(
   return { applied, conflicts, mergedFiles };
 }
 
+export interface AgentPatchReview {
+  approved: boolean;
+  reviewer: 'code_review_agent';
+  issues: string[];
+}
 
+export interface AgentChangeRecord {
+  timestamp: string;
+  agentRole: string;
+  filePath: string;
+  reason: string;
+  outcome: 'applied' | 'conflict-blocked' | 'review-rejected';
+  detail: string;
+}
+
+export interface ReviewedOrchestratorMergeResult extends OrchestratorMergeResult {
+  rejected: Array<{ proposal: AgentPatchProposal; review: AgentPatchReview }>;
+  changeLog: AgentChangeRecord[];
+}
+
+/**
+ * Deterministic Code Review Agent gate executed before any agent patch is accepted.
+ * Blocks regressions such as empty click listeners, hardcoded storage paths, secrets,
+ * sensitive Logcat leaks, or unresolved TODO stubs.
+ */
+export function reviewAgentPatch(proposal: AgentPatchProposal): AgentPatchReview {
+  const issues: string[] = [];
+  const src = proposal.content;
+  const isAndroidSource = /\.(kt|java)$/i.test(proposal.filePath);
+
+  if (isAndroidSource) {
+    if (/setOnClickListener\s*\{\s*\}/.test(src) || /setOnClickListener\s*\([^)]*->\s*\{\s*\}\s*\)/.test(src)) {
+      issues.push('Contains an empty click listener stub.');
+    }
+    if (/\/storage\/emulated\/0\//.test(src)) {
+      issues.push('Contains hardcoded /storage/emulated/0/ path instead of SAF/MediaStore.');
+    }
+    if (/\/\/\s*(TODO|FIXME)\b/i.test(src)) {
+      issues.push('Contains unresolved TODO/FIXME placeholder comment.');
+    }
+    if (/Log\.(d|i|v|w|e)\s*\([^)]*(password|secret|token|apiKey)/i.test(src)) {
+      issues.push('Logs sensitive credential or token data.');
+    }
+  }
+  if (/AIza[0-9A-Za-z\-_]{30,}|sk-[0-9A-Za-z]{20,}|ghp_[0-9A-Za-z]{20,}/.test(src)) {
+    issues.push('Contains a possible hardcoded API key or token.');
+  }
+  if (proposal.filePath.endsWith('AndroidManifest.xml') && /MANAGE_EXTERNAL_STORAGE/.test(src)) {
+    issues.push('Introduces MANAGE_EXTERNAL_STORAGE broad storage permission.');
+  }
+
+  return {
+    approved: issues.length === 0,
+    reviewer: 'code_review_agent',
+    issues,
+  };
+}
+
+/**
+ * Coordinates multi-agent patches with ownership conflict checks, mandatory Code Review Agent gate,
+ * and a traceable change log of every accepted, conflicted, or rejected edit.
+ */
+export function coordinateAgentPatchesWithReview(
+  baseFiles: Record<string, string>,
+  proposals: AgentPatchProposal[]
+): ReviewedOrchestratorMergeResult {
+  const mergedFiles: Record<string, string> = { ...baseFiles };
+  const ownerByPath = new Map<string, string>();
+  const applied: AgentPatchProposal[] = [];
+  const conflicts: OrchestratorMergeResult['conflicts'] = [];
+  const rejected: ReviewedOrchestratorMergeResult['rejected'] = [];
+  const changeLog: AgentChangeRecord[] = [];
+
+  for (const prop of proposals) {
+    const ts = new Date().toISOString();
+    const existingOwner = ownerByPath.get(prop.filePath);
+    if (existingOwner && existingOwner !== prop.agentRole) {
+      const reason = `Blocked overwrite: ${prop.filePath} is already owned by ${existingOwner} in this orchestration pass.`;
+      conflicts.push({
+        filePath: prop.filePath,
+        ownerAgent: existingOwner,
+        competingAgent: prop.agentRole,
+        reason,
+      });
+      changeLog.push({
+        timestamp: ts,
+        agentRole: prop.agentRole,
+        filePath: prop.filePath,
+        reason: prop.reason,
+        outcome: 'conflict-blocked',
+        detail: reason,
+      });
+      continue;
+    }
+
+    const review = reviewAgentPatch(prop);
+    if (!review.approved) {
+      rejected.push({ proposal: prop, review });
+      changeLog.push({
+        timestamp: ts,
+        agentRole: prop.agentRole,
+        filePath: prop.filePath,
+        reason: prop.reason,
+        outcome: 'review-rejected',
+        detail: `Code Review Agent rejected patch: ${review.issues.join(' ')}`,
+      });
+      continue;
+    }
+
+    ownerByPath.set(prop.filePath, prop.agentRole);
+    mergedFiles[prop.filePath] = prop.content;
+    applied.push(prop);
+    changeLog.push({
+      timestamp: ts,
+      agentRole: prop.agentRole,
+      filePath: prop.filePath,
+      reason: prop.reason,
+      outcome: 'applied',
+      detail: 'Approved by Code Review Agent and merged without conflicts.',
+    });
+  }
+
+  return { applied, conflicts, rejected, changeLog, mergedFiles };
+}

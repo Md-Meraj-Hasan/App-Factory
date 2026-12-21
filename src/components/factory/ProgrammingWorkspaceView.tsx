@@ -29,6 +29,7 @@ import {
 import {
   applyLineEnding,
   detectEncodingAndEol,
+  searchAcrossFiles,
 } from '../../services/codeHighlight';
 import {
   computeLineDiff,
@@ -106,6 +107,7 @@ export const ProgrammingWorkspaceView: React.FC<ProgrammingWorkspaceViewProps> =
   const [activePath, setActivePath] = useState<string>('');
   const [openTabs, setOpenTabs] = useState<string[]>([]);
   const [fileFilter, setFileFilter] = useState('');
+  const [projectSearchQuery, setProjectSearchQuery] = useState('');
   const [showNewFile, setShowNewFile] = useState(false);
   const [newFilePath, setNewFilePath] = useState('');
   const [showNewFolder, setShowNewFolder] = useState(false);
@@ -162,6 +164,11 @@ export const ProgrammingWorkspaceView: React.FC<ProgrammingWorkspaceViewProps> =
     const q = fileFilter.trim().toLowerCase();
     return q ? files.filter((f) => f.path.toLowerCase().includes(q)) : files;
   }, [files, fileFilter]);
+
+  const projectSearchHits = useMemo(() => {
+    if (!projectSearchQuery.trim()) return [];
+    return searchAcrossFiles(files, projectSearchQuery, false, 60);
+  }, [files, projectSearchQuery]);
 
   const pendingOnly = useMemo(
     () => pendingChanges.filter((c) => c.status === 'pending'),
@@ -1235,6 +1242,46 @@ export const ProgrammingWorkspaceView: React.FC<ProgrammingWorkspaceViewProps> =
                 </button>
               </form>
             )}
+            <div className="pt-1 border-t border-slate-100 dark:border-slate-800 space-y-1.5">
+              <div className="relative">
+                <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-2" />
+                <input
+                  type="text"
+                  value={projectSearchQuery}
+                  onChange={(e) => setProjectSearchQuery(e.target.value)}
+                  placeholder="Search inside all files..."
+                  className="w-full pl-8 pr-2.5 py-1.5 text-[11px] font-mono rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800"
+                />
+              </div>
+              {projectSearchQuery.trim() && (
+                <div className="max-h-36 overflow-y-auto rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950 divide-y divide-slate-200/70 dark:divide-slate-800/70">
+                  {projectSearchHits.length === 0 ? (
+                    <div className="px-2.5 py-2 text-[11px] text-slate-400">No matches across workspace files.</div>
+                  ) : (
+                    projectSearchHits.map((hit, idx) => (
+                      <button
+                        key={`${hit.filePath}:${hit.line}:${idx}`}
+                        type="button"
+                        onClick={() => {
+                          setActivePath(hit.filePath);
+                          setMobileTab('editor');
+                          onNotify(`Opened ${hit.filePath} (line ${hit.line}).`);
+                        }}
+                        className="w-full text-left px-2.5 py-1.5 hover:bg-teal-500/10 cursor-pointer"
+                      >
+                        <div className="flex items-center justify-between gap-2 text-[10px] font-mono text-teal-600 dark:text-teal-400">
+                          <span className="truncate">{hit.filePath.split('/').pop()}</span>
+                          <span className="shrink-0">L{hit.line}</span>
+                        </div>
+                        <div className="text-[10px] font-mono text-slate-600 dark:text-slate-400 truncate">
+                          {hit.snippet}
+                        </div>
+                      </button>
+                    ))
+                  )}
+                </div>
+              )}
+            </div>
           </div>
 
           <div className="max-h-[540px] overflow-y-auto divide-y divide-slate-100 dark:divide-slate-800/70">

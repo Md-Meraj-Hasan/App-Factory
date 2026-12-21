@@ -15,22 +15,46 @@ export const SecurityView: React.FC<SecurityViewProps> = ({ project }) => {
   const enabledPlugins = PLUGIN_CATALOG.filter((p) => project.plugins.includes(p.id));
   const permissions = Array.from(new Set(enabledPlugins.flatMap((p) => p.permissions)));
 
+  const handleExportSecurityReport = () => {
+    const report = {
+      appName: project.name,
+      packageName: project.packageName,
+      scannedFiles: files.length,
+      generatedAt: new Date().toISOString(),
+      permissions,
+      findings,
+      note: 'Static source audit only. Does not replace runtime penetration or physical Android device testing.',
+    };
+    const blob = new Blob([JSON.stringify(report, null, 2)], { type: 'application/json;charset=utf-8' });
+    saveAs(blob, `${project.packageName.replace(/[^a-z0-9._-]+/gi, '-')}-security-report.json`);
+  };
+
   return (
     <div className="space-y-8">
-      <div className="pb-4 border-b border-slate-200 dark:border-slate-800">
-        <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100">
-          Security, Permissions & Dependency Licenses
-        </h2>
-        <p className="text-xs text-slate-500 dark:text-slate-400">
-          Static audit of your generated Native Android project before pushing to GitHub or signing a Release APK.
-        </p>
+      <div className="pb-4 border-b border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100">
+            Security, Permissions & Dependency Licenses
+          </h2>
+          <p className="text-xs text-slate-500 dark:text-slate-400">
+            Static audit of secrets, network config, exported components, permissions, file sharing, path traversal, temp files, logging, WebView bridges, and Gradle dependencies.
+          </p>
+        </div>
+        <button
+          type="button"
+          onClick={handleExportSecurityReport}
+          className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 whitespace-nowrap shrink-0 cursor-pointer"
+        >
+          <Download className="w-3.5 h-3.5" />
+          Export Report (JSON)
+        </button>
       </div>
 
       {/* Secret & Code Scanner */}
       <section className="space-y-3">
         <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100 flex items-center gap-2">
           <ShieldCheck className="w-4 h-4 text-teal-600 dark:text-teal-400" />
-          Secret & Suspicious-Code Scanner
+          Automated Static Security Scanner ({findings.length})
         </h3>
         <div className="space-y-2.5">
           {findings.map((f) => (
@@ -44,11 +68,24 @@ export const SecurityView: React.FC<SecurityViewProps> = ({ project }) => {
                     : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-300'
               }`}
             >
-              <div className="font-semibold">
-                {f.severity === 'critical' ? 'Critical · ' : f.severity === 'warning' ? 'Warning · ' : ''}
-                {f.title}
+              <div className="font-semibold flex flex-wrap items-center gap-1.5">
+                <span>
+                  {f.severity === 'critical' ? 'Critical · ' : f.severity === 'warning' ? 'Warning · ' : ''}
+                  {f.title}
+                </span>
+                {f.category && (
+                  <span className="text-[10px] font-mono opacity-70 uppercase">[{f.category}]</span>
+                )}
               </div>
               <p className="mt-1 opacity-85">{f.detail}</p>
+              {f.evidence && (
+                <p className="mt-1 font-mono text-[11px] opacity-75 break-all">Evidence: {f.evidence}</p>
+              )}
+              {f.remediation && (
+                <p className="mt-1 opacity-90">
+                  <strong>Remediation:</strong> {f.remediation}
+                </p>
+              )}
               {f.file && <p className="mt-1 font-mono opacity-65">{f.file}</p>}
             </div>
           ))}

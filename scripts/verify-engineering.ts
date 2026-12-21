@@ -10,7 +10,9 @@ import {
   applyLineEnding,
   detectEncodingAndEol,
   findSearchMatches,
+  formatCodeSafe,
   replaceAllMatches,
+  searchAcrossFiles,
   tokenizeLine,
 } from '../src/services/codeHighlight.ts';
 import {
@@ -19,11 +21,12 @@ import {
   runStaticCodeInspection,
 } from '../src/services/workspaceDiff.ts';
 import { buildLocalAgentResponse } from '../src/services/localAgentEngine.ts';
-import { generateProjectFiles } from '../src/services/androidGenerator.ts';
+import { analyzeProjectSecurity, generateProjectFiles } from '../src/services/androidGenerator.ts';
 import { evaluateQualityGates, runAntiFakeAudit } from '../src/services/qualityGate.ts';
 import {
   buildRequirementImplementationPlan,
   coordinateAgentPatches,
+  coordinateAgentPatchesWithReview,
 } from '../src/services/multiAgentOrchestrator.ts';
 import type { AndroidProject, CodeLanguage, GeneratedFile, PluginId } from '../src/types/factory.ts';
 
@@ -452,4 +455,79 @@ test('Requirement traceability plan maps screens/storage/temp-delete and orchest
   assert.equal(mergeResult.mergedFiles['TempAttachmentManager.kt'], 'secure');
 });
 
-console.log(`\nALL_ENGINEERING_TESTS_PASSED (${passed}/13)`);
+// 10. Comprehensive Security Audit & Code Review Agent Gate
+test('Security audit catches cleartext, exported component, WebView bridge, sensitive logs, dynamic deps, and Code Review blocks unsafe patches', () => {
+  const proj = buildOfflineProject('Build a Notes Vault app', 'kotlin');
+  const unsafeFiles: GeneratedFile[] = [
+    {
+      path: 'app/src/main/AndroidManifest.xml',
+      language: 'xml',
+      content: `<manifest><application android:usesCleartextTraffic="true"><activity android:name=".SecretActivity" android:exported="true" /></application></manifest>`,
+    },
+    {
+      path: 'app/src/main/java/com/example/Web.kt',
+      language: 'kotlin',
+      content: `webView.addJavascriptInterface(bridge, "App")\nLog.d("Auth", "token=" + apiKey)`,
+    },
+    {
+      path: 'app/build.gradle.kts',
+      language: 'gradle',
+      content: `dependencies { implementation("com.squareup.okhttp3:okhttp:4.+") }`,
+    },
+  ];
+  const findings = analyzeProjectSecurity(proj, unsafeFiles);
+  const categories = new Set(findings.map((f) => f.category));
+  assert.ok(categories.has('network'));
+  assert.ok(categories.has('components'));
+  assert.ok(categories.has('webview'));
+  assert.ok(categories.has('logging'));
+  assert.ok(categories.has('dependencies'));
+  assert.ok(findings.every((f) => Boolean(f.remediation)));
+
+  const reviewed = coordinateAgentPatchesWithReview({}, [
+    {
+      agentRole: 'android_dev',
+      filePath: 'app/src/main/java/MainActivity.kt',
+      content: 'btn.setOnClickListener { }',
+      reason: 'Stub button',
+    },
+    {
+      agentRole: 'security_dev',
+      filePath: 'app/src/main/java/SafeHelper.kt',
+      content: 'class SafeHelper { fun check(x: String) = x.isNotBlank() }',
+      reason: 'Add validation',
+    },
+  ]);
+  assert.equal(reviewed.rejected.length, 1);
+  assert.equal(reviewed.applied.length, 1);
+  assert.equal(reviewed.changeLog.length, 2);
+  assert.equal(reviewed.changeLog[0].outcome, 'review-rejected');
+  assert.equal(reviewed.changeLog[1].outcome, 'applied');
+});
+
+// 11. Code Formatter & Project-Wide Search
+test('formatCodeSafe pretty-prints JSON and cleans whitespace, and searchAcrossFiles locates hits accurately', () => {
+  const jsonFmt = formatCodeSafe('{"a":1,"b":[2,3]}', 'json');
+  assert.equal(jsonFmt.changed, true);
+  assert.equal(jsonFmt.mode, 'json-pretty');
+  assert.ok(jsonFmt.formatted.includes('\n  "a": 1'));
+
+  const ktFmt = formatCodeSafe('fun x() {   \n\n\n\n  return\n}\n', 'kotlin');
+  assert.equal(ktFmt.changed, true);
+  assert.equal(ktFmt.formatted, 'fun x() {\n\n\n  return\n}\n');
+
+  const hits = searchAcrossFiles(
+    [
+      { path: 'src/a.py', content: 'import os\ndef load_data():\n    pass' },
+      { path: 'src/b.py', content: 'def train():\n    load_data()' },
+    ],
+    'load_data'
+  );
+  assert.equal(hits.length, 2);
+  assert.equal(hits[0].filePath, 'src/a.py');
+  assert.equal(hits[0].line, 2);
+  assert.equal(hits[1].filePath, 'src/b.py');
+  assert.equal(hits[1].line, 2);
+});
+
+console.log(`\nALL_ENGINEERING_TESTS_PASSED (${passed}/15)`);
