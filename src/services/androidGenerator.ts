@@ -480,6 +480,361 @@ function buildScreenClassMap(project: AndroidProject): {
   return { byIndex, lookup };
 }
 
+function generateTempAttachmentManagerKt(pkg: string): string {
+  return `package ${pkg}.storage
+
+import android.content.Context
+import java.io.File
+import java.nio.charset.StandardCharsets
+import java.util.Collections
+import java.util.UUID
+
+data class TempClearOutcome(
+    val cleared: Boolean,
+    val verified: Boolean,
+    val remainingCount: Int,
+    val attempts: Int,
+    val message: String,
+    val error: String? = null
+)
+
+/**
+ * Mandatory Temporary Attachment Auto-Deletion Policy Manager.
+ * - Stores bug-report screenshots, images, logs, documents, and thumbnails
+ *   exclusively inside a session-specific directory under app cacheDir.
+ * - Never writes temporary attachments to Downloads, Gallery, or project storage.
+ * - Protects active sessions during launch crash-recovery sweeps.
+ * - Verifies complete removal with retry on session end and returns honest status.
+ */
+object TempAttachmentManager {
+
+    const val CONFIRMATION_MESSAGE = "Temporary screenshots and attachments have been cleared."
+    const val DEFAULT_FALLBACK_TTL_MS: Long = 6L * 60L * 60L * 1000L // 6 hours
+    private const val ROOT_DIR_NAME = "ai-temp-sessions"
+    private const val CLEANUP_MARKER = ".cleanup-pending"
+    private const val META_FILE = "session.meta"
+    private val SAFE_ID = Regex("^[a-zA-Z0-9_-]{8,64}$")
+    private val activeSessions: MutableSet<String> = Collections.synchronizedSet(mutableSetOf())
+
+    fun createSessionId(prefix: String = "bug"): String {
+        val clean = prefix.replace(Regex("[^a-zA-Z0-9_-]"), "").take(12).ifEmpty { "bug" }
+        return "\${clean}_\${UUID.randomUUID().toString().replace("-", "").take(16)}"
+    }
+
+    fun rootDir(context: Context): File = File(context.cacheDir, ROOT_DIR_NAME)
+
+    fun startSession(baseRoot: File, sessionId: String, ttlMs: Long = DEFAULT_FALLBACK_TTL_MS): File {
+        require(SAFE_ID.matches(sessionId)) { "Invalid temporary session ID." }
+        val sessionDir = safeChild(baseRoot, sessionId)
+        File(sessionDir, "files").mkdirs()
+        File(sessionDir, "thumbs").mkdirs()
+        val safeTtl = ttlMs.coerceIn(60_000L, 86_400_000L)
+        val now = System.currentTimeMillis()
+        File(sessionDir, META_FILE).writeText(
+            "state=active\\ncreatedAt=$now\\nlastActivityAt=$now\\nttlMs=$safeTtl\\n",
+            StandardCharsets.UTF_8
+        )
+        activeSessions.add(sessionId)
+        return sessionDir
+    }
+
+    fun startSession(context: Context, sessionId: String, ttlMs: Long = DEFAULT_FALLBACK_TTL_MS): File =
+        startSession(rootDir(context), sessionId, ttlMs)
+
+    fun writeAttachment(
+        baseRoot: File,
+        sessionId: String,
+        fileName: String,
+        bytes: ByteArray,
+        isThumbnail: Boolean = false
+    ): File {
+        require(SAFE_ID.matches(sessionId)) { "Invalid temporary session ID." }
+        val sessionDir = safeChild(baseRoot, sessionId)
+        if (!sessionDir.exists()) startSession(baseRoot, sessionId)
+        val subDir = File(sessionDir, if (isThumbnail) "thumbs" else "files")
+        subDir.mkdirs()
+        val safeName = File(fileName).name.replace(Regex("[^a-zA-Z0-9._-]"), "_").take(80).ifEmpty { "attachment.bin" }
+        val target = safeChild(subDir, "\${System.currentTimeMillis()}-\$safeName")
+        target.writeBytes(bytes)
+        touchMeta(sessionDir, "active")
+        activeSessions.add(sessionId)
+        return target
+    }
+
+    fun markSessionForCleanup(baseRoot: File, sessionId: String) {
+        if (!SAFE_ID.matches(sessionId)) return
+        activeSessions.remove(sessionId)
+        val sessionDir = safeChildOrNull(baseRoot, sessionId) ?: return
+        if (!sessionDir.exists()) return
+        touchMeta(sessionDir, "marked_for_cleanup")
+        runCatching { File(sessionDir, CLEANUP_MARKER).createNewFile() }
+    }
+
+    fun markSessionForCleanup(context: Context, sessionId: String) =
+        markSessionForCleanup(rootDir(context), sessionId)
+
+    fun clearSessionAndVerify(baseRoot: File, sessionId: String, maxAttempts: Int = 3): TempClearOutcome {
+        if (!SAFE_ID.matches(sessionId)) {
+            return TempClearOutcome(false, false, 0, 0, "Invalid temporary session ID.", "Invalid session ID")
+        }
+        activeSessions.remove(sessionId)
+        val sessionDir = safeChildOrNull(baseRoot, sessionId)
+            ?: return TempClearOutcome(false, false, 0, 0, "Unsafe temporary session path.", "Path rejected")
+        if (!sessionDir.exists()) {
+            return TempClearOutcome(true, true, 0, 1, CONFIRMATION_MESSAGE)
+        }
+        var lastError: String? = null
+        var attempts = 0
+        for (i in 1..maxAttempts.coerceAtLeast(1)) {
+            attempts = i
+            deleteRecursive(sessionDir)
+            if (!sessionDir.exists()) {
+                return TempClearOutcome(true, true, 0, attempts, CONFIRMATION_MESSAGE)
+            }
+            lastError = "Temporary files remained after cleanup attempt \$i."
+        }
+        val remaining = countRecursive(sessionDir).coerceAtLeast(1)
+        return TempClearOutcome(
+            cleared = false,
+            verified = false,
+            remainingCount = remaining,
+            attempts = attempts,
+            message = "Failed to clear all temporary attachments (\$remaining remaining).",
+            error = lastError
+        )
+    }
+
+    fun clearSessionAndVerify(context: Context, sessionId: String): TempClearOutcome =
+        clearSessionAndVerify(rootDir(context), sessionId)
+
+    fun sweepExpiredSessions(
+        baseRoot: File,
+        nowMs: Long = System.currentTimeMillis(),
+        defaultTtlMs: Long = DEFAULT_FALLBACK_TTL_MS
+    ): Int {
+        if (!baseRoot.exists()) return 0
+        val children = baseRoot.listFiles() ?: return 0
+        var removed = 0
+        for (dir in children) {
+            if (!dir.isDirectory) continue
+            val sid = dir.name
+            if (activeSessions.contains(sid)) continue
+            val meta = readMeta(dir)
+            val state = meta["state"] ?: "marked_for_cleanup"
+            val lastActivity = meta["lastActivityAt"]?.toLongOrNull() ?: dir.lastModified()
+            val ttl = (meta["ttlMs"]?.toLongOrNull() ?: defaultTtlMs).coerceIn(60_000L, 86_400_000L)
+            val marked = state == "marked_for_cleanup" || File(dir, CLEANUP_MARKER).exists()
+            val expired = (nowMs - lastActivity) >= ttl
+            if (!marked && !expired && state == "active") continue
+            deleteRecursive(dir)
+            if (!dir.exists()) removed++
+        }
+        return removed
+    }
+
+    fun sweepExpiredSessions(context: Context, defaultTtlMs: Long = DEFAULT_FALLBACK_TTL_MS): Int =
+        sweepExpiredSessions(rootDir(context), System.currentTimeMillis(), defaultTtlMs)
+
+    private fun safeChild(base: File, name: String): File {
+        val candidate = File(base, name)
+        val basePath = base.canonicalPath
+        val candPath = candidate.canonicalPath
+        require(candPath.startsWith(basePath + File.separator)) { "Unsafe path rejected." }
+        return candidate
+    }
+
+    private fun safeChildOrNull(base: File, name: String): File? =
+        runCatching { safeChild(base, name) }.getOrNull()
+
+    private fun touchMeta(sessionDir: File, newState: String) {
+        val existing = readMeta(sessionDir)
+        val created = existing["createdAt"]?.toLongOrNull() ?: System.currentTimeMillis()
+        val ttl = existing["ttlMs"]?.toLongOrNull() ?: DEFAULT_FALLBACK_TTL_MS
+        val now = System.currentTimeMillis()
+        runCatching {
+            File(sessionDir, META_FILE).writeText(
+                "state=\$newState\\ncreatedAt=\$created\\nlastActivityAt=\$now\\nttlMs=\$ttl\\n",
+                StandardCharsets.UTF_8
+            )
+        }
+    }
+
+    private fun readMeta(sessionDir: File): Map<String, String> {
+        val f = File(sessionDir, META_FILE)
+        if (!f.exists()) return emptyMap()
+        return runCatching {
+            f.readLines(StandardCharsets.UTF_8)
+                .mapNotNull { line ->
+                    val idx = line.indexOf('=')
+                    if (idx > 0) line.substring(0, idx) to line.substring(idx + 1) else null
+                }
+                .toMap()
+        }.getOrDefault(emptyMap())
+    }
+
+    private fun deleteRecursive(target: File): Boolean {
+        if (!target.exists()) return true
+        if (target.isDirectory) {
+            target.listFiles()?.forEach { deleteRecursive(it) }
+        }
+        return target.delete() || !target.exists()
+    }
+
+    private fun countRecursive(target: File): Int {
+        if (!target.exists()) return 0
+        if (!target.isDirectory) return 1
+        return target.listFiles()?.sumOf { if (it.isDirectory) 1 + countRecursive(it) else 1 } ?: 0
+    }
+}
+`;
+}
+
+function generateTempAttachmentManagerJava(pkg: string): string {
+  return `package ${pkg}.storage;
+
+import android.content.Context;
+import java.io.BufferedReader;
+import java.io.File;
+import java.io.FileOutputStream;
+import java.io.FileReader;
+import java.nio.charset.StandardCharsets;
+import java.util.Collections;
+import java.util.HashSet;
+import java.util.Set;
+import java.util.UUID;
+import java.util.regex.Pattern;
+
+/**
+ * Mandatory Temporary Attachment Auto-Deletion Policy Manager.
+ * Stores session-scoped attachments strictly inside cacheDir/ai-temp-sessions/<sessionId>/,
+ * protects active sessions, retries & verifies deletion, and sweeps abandoned sessions on launch.
+ */
+public final class TempAttachmentManager {
+
+    public static final String CONFIRMATION_MESSAGE = "Temporary screenshots and attachments have been cleared.";
+    public static final long DEFAULT_FALLBACK_TTL_MS = 6L * 60L * 60L * 1000L;
+    private static final String ROOT_DIR_NAME = "ai-temp-sessions";
+    private static final String CLEANUP_MARKER = ".cleanup-pending";
+    private static final String META_FILE = "session.meta";
+    private static final Pattern SAFE_ID = Pattern.compile("^[a-zA-Z0-9_-]{8,64}$");
+    private static final Set<String> ACTIVE_SESSIONS = Collections.synchronizedSet(new HashSet<>());
+
+    private TempAttachmentManager() {}
+
+    public static String createSessionId(String prefix) {
+        String clean = (prefix == null ? "bug" : prefix).replaceAll("[^a-zA-Z0-9_-]", "");
+        if (clean.length() > 12) clean = clean.substring(0, 12);
+        if (clean.isEmpty()) clean = "bug";
+        return clean + "_" + UUID.randomUUID().toString().replace("-", "").substring(0, 16);
+    }
+
+    public static File rootDir(Context context) {
+        return new File(context.getCacheDir(), ROOT_DIR_NAME);
+    }
+
+    public static File startSession(Context context, String sessionId) {
+        if (!SAFE_ID.matcher(sessionId).matches()) {
+            throw new IllegalArgumentException("Invalid temporary session ID.");
+        }
+        File dir = new File(rootDir(context), sessionId);
+        new File(dir, "files").mkdirs();
+        new File(dir, "thumbs").mkdirs();
+        writeMeta(dir, "active", System.currentTimeMillis(), DEFAULT_FALLBACK_TTL_MS);
+        ACTIVE_SESSIONS.add(sessionId);
+        return dir;
+    }
+
+    public static void markSessionForCleanup(Context context, String sessionId) {
+        if (sessionId == null || !SAFE_ID.matcher(sessionId).matches()) return;
+        ACTIVE_SESSIONS.remove(sessionId);
+        File dir = new File(rootDir(context), sessionId);
+        if (!dir.exists()) return;
+        writeMeta(dir, "marked_for_cleanup", System.currentTimeMillis(), DEFAULT_FALLBACK_TTL_MS);
+        try {
+            new File(dir, CLEANUP_MARKER).createNewFile();
+        } catch (Exception ignored) {
+            // Next launch TTL sweep catches abandoned sessions
+        }
+    }
+
+    public static boolean clearSessionAndVerify(Context context, String sessionId) {
+        if (sessionId == null || !SAFE_ID.matcher(sessionId).matches()) return false;
+        ACTIVE_SESSIONS.remove(sessionId);
+        File dir = new File(rootDir(context), sessionId);
+        if (!dir.exists()) return true;
+        for (int attempt = 0; attempt < 3; attempt++) {
+            deleteRecursive(dir);
+            if (!dir.exists()) return true;
+        }
+        return !dir.exists();
+    }
+
+    public static int sweepExpiredSessions(Context context) {
+        File root = rootDir(context);
+        if (!root.exists()) return 0;
+        File[] children = root.listFiles();
+        if (children == null) return 0;
+        long now = System.currentTimeMillis();
+        int removed = 0;
+        for (File dir : children) {
+            if (!dir.isDirectory() || ACTIVE_SESSIONS.contains(dir.getName())) continue;
+            String state = readMetaValue(dir, "state", "marked_for_cleanup");
+            long lastActivity = parseLongSafe(readMetaValue(dir, "lastActivityAt", String.valueOf(dir.lastModified())), dir.lastModified());
+            long ttl = parseLongSafe(readMetaValue(dir, "ttlMs", String.valueOf(DEFAULT_FALLBACK_TTL_MS)), DEFAULT_FALLBACK_TTL_MS);
+            boolean marked = "marked_for_cleanup".equals(state) || new File(dir, CLEANUP_MARKER).exists();
+            boolean expired = (now - lastActivity) >= ttl;
+            if (!marked && !expired && "active".equals(state)) continue;
+            deleteRecursive(dir);
+            if (!dir.exists()) removed++;
+        }
+        return removed;
+    }
+
+    private static void writeMeta(File dir, String state, long ts, long ttl) {
+        String content = "state=" + state + "\\ncreatedAt=" + ts + "\\nlastActivityAt=" + ts + "\\nttlMs=" + ttl + "\\n";
+        try (FileOutputStream fos = new FileOutputStream(new File(dir, META_FILE))) {
+            fos.write(content.getBytes(StandardCharsets.UTF_8));
+        } catch (Exception ignored) {
+            // Non-fatal
+        }
+    }
+
+    private static String readMetaValue(File dir, String key, String fallback) {
+        File meta = new File(dir, META_FILE);
+        if (!meta.exists()) return fallback;
+        try (BufferedReader br = new BufferedReader(new FileReader(meta))) {
+            String line;
+            while ((line = br.readLine()) != null) {
+                if (line.startsWith(key + "=")) return line.substring(key.length() + 1);
+            }
+        } catch (Exception ignored) {
+            // Fallback
+        }
+        return fallback;
+    }
+
+    private static long parseLongSafe(String raw, long fallback) {
+        try {
+            return Long.parseLong(raw.trim());
+        } catch (Exception e) {
+            return fallback;
+        }
+    }
+
+    private static void deleteRecursive(File target) {
+        if (target == null || !target.exists()) return;
+        if (target.isDirectory()) {
+            File[] children = target.listFiles();
+            if (children != null) {
+                for (File child : children) deleteRecursive(child);
+            }
+        }
+        target.delete();
+    }
+}
+`;
+}
+
 function generateSafStorageManagerKt(pkg: string): string {
   return `package ${pkg}.storage
 
@@ -1348,7 +1703,9 @@ function generateJUnitVerificationTestKt(project: AndroidProject): string {
   const domainTests = getDomainEngineJUnitTests(project);
   return `package ${pkg}
 
-${hasMedia3 ? `import ${pkg}.media.AudioPlaybackHelper\nimport ${pkg}.media.Mp3FrameProcessor\nimport java.io.ByteArrayInputStream\nimport java.io.ByteArrayOutputStream\n` : ''}${hasSaf ? `import ${pkg}.storage.SafStorageManager\n` : ''}${domainImports.length > 0 ? `${domainImports.join('\n')}\n` : ''}import org.junit.Assert.assertEquals
+${hasMedia3 ? `import ${pkg}.media.AudioPlaybackHelper\nimport ${pkg}.media.Mp3FrameProcessor\nimport java.io.ByteArrayInputStream\nimport java.io.ByteArrayOutputStream\n` : ''}${hasSaf ? `import ${pkg}.storage.SafStorageManager\n` : ''}import ${pkg}.storage.TempAttachmentManager
+import java.nio.file.Files
+${domainImports.length > 0 ? `${domainImports.join('\n')}\n` : ''}import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
@@ -1455,7 +1812,33 @@ ${
     }
 `
     : ''
-}${domainTests ? `${domainTests}\n` : ''}}
+}    @Test
+    fun tempAttachmentsAutoDeleteAndVerifyEmpty() {
+        val tempRoot = Files.createTempDirectory("naf_temp_test_").toFile()
+        try {
+            val activeId = TempAttachmentManager.createSessionId("active")
+            val staleId = TempAttachmentManager.createSessionId("stale")
+            TempAttachmentManager.writeAttachment(tempRoot, activeId, "shot.png", byteArrayOf(1, 2, 3))
+            TempAttachmentManager.writeAttachment(tempRoot, activeId, "thumb.png", byteArrayOf(4, 5), isThumbnail = true)
+            TempAttachmentManager.writeAttachment(tempRoot, staleId, "old.log", "boom".toByteArray())
+            TempAttachmentManager.markSessionForCleanup(tempRoot, staleId)
+
+            val removed = TempAttachmentManager.sweepExpiredSessions(tempRoot)
+            assertEquals(1, removed)
+            assertFalse(java.io.File(tempRoot, staleId).exists())
+            assertTrue("Active session must survive recovery sweep", java.io.File(tempRoot, activeId).exists())
+
+            val outcome = TempAttachmentManager.clearSessionAndVerify(tempRoot, activeId)
+            assertTrue(outcome.cleared)
+            assertTrue(outcome.verified)
+            assertEquals(0, outcome.remainingCount)
+            assertEquals(TempAttachmentManager.CONFIRMATION_MESSAGE, outcome.message)
+            assertFalse(java.io.File(tempRoot, activeId).exists())
+        } finally {
+            tempRoot.deleteRecursively()
+        }
+    }
+${domainTests ? `${domainTests}\n` : ''}}
 `;
 }
 
@@ -1921,6 +2304,7 @@ ${sampleRecords}
   if (hasPermHelperCalls) imports.add(`import ${pkg}.permissions.PermissionHelper`);
   if (needsAnySafLauncher || usesAudioControl || usesRealAudioList || hasMedia3) imports.add('import android.net.Uri');
   if (needsAnySafLauncher || usesMediaStoreScan || isHistoryScreen) imports.add(`import ${pkg}.storage.SafStorageManager`);
+  if (isMain) imports.add(`import ${pkg}.storage.TempAttachmentManager`);
   if (usesAudioControl || usesMediaStoreScan) imports.add(`import ${pkg}.media.AudioPlaybackHelper`);
   if (usesMediaStoreScan) imports.add(`import ${pkg}.media.MediaStoreAudioScanner`);
   if (usesMp3Cut || usesMp3Join) imports.add(`import ${pkg}.media.Mp3FrameProcessor`);
@@ -1930,6 +2314,7 @@ ${sampleRecords}
   const properties: string[] = [`    private lateinit var binding: ${bindingClass}`];
   if (lists.length > 0) properties.push('    private var adapter: RecordAdapter? = null');
   if (usesAudioControl) properties.push('    private var audioHelper: AudioPlaybackHelper? = null');
+  if (isMain) properties.push('    private var activeTempSessionId: String? = null');
   if (usesBackgroundExecutor) properties.push('    private val workerExecutor = Executors.newSingleThreadExecutor()');
 
   if (hasPermHelperCalls) {
@@ -2240,6 +2625,9 @@ ${sampleRecords}
   if (usesAudioControl) {
     destroyParts.push('        audioHelper?.release()\n        audioHelper = null');
   }
+  if (isMain) {
+    destroyParts.push('        activeTempSessionId?.let { TempAttachmentManager.markSessionForCleanup(this, it) }');
+  }
   if (usesBackgroundExecutor) {
     destroyParts.push('        workerExecutor.shutdownNow()');
   }
@@ -2270,7 +2658,7 @@ ${propCode}
         super.onCreate(savedInstanceState)
         binding = ${bindingClass}.inflate(layoutInflater)
         setContentView(binding.root)
-
+${isMain ? '        TempAttachmentManager.sweepExpiredSessions(this)\n        activeTempSessionId = TempAttachmentManager.createSessionId("app")\n' : ''}
 ${bodyCode || '        // Views synced from Nice App Factory'}
     }${helpersCode}${resumeBlock}${destroyBlock}${companionBlock}}
 `;
@@ -2309,18 +2697,30 @@ import android.os.Bundle;
 import androidx.appcompat.app.AppCompatActivity;
 import com.google.android.material.dialog.MaterialAlertDialogBuilder;
 import ${project.packageName}.databinding.${bindingClass};
+import ${project.packageName}.storage.TempAttachmentManager;
 
 public class MainActivity extends AppCompatActivity {
 
     private ${bindingClass} binding;
+    private String activeTempSessionId;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         binding = ${bindingClass}.inflate(getLayoutInflater());
         setContentView(binding.getRoot());
+        TempAttachmentManager.sweepExpiredSessions(this);
+        activeTempSessionId = TempAttachmentManager.createSessionId("app");
 
 ${buttonListeners || '        // Views synced from Nice App Factory'}
+    }
+
+    @Override
+    protected void onDestroy() {
+        if (activeTempSessionId != null) {
+            TempAttachmentManager.markSessionForCleanup(this, activeTempSessionId);
+        }
+        super.onDestroy();
     }
 }
 `;
@@ -2657,6 +3057,11 @@ ${depLines}
       language: 'java',
       content: generateMainActivityJava(project),
     });
+    files.push({
+      path: `app/src/main/java/${pkgPath}/storage/TempAttachmentManager.java`,
+      language: 'java',
+      content: generateTempAttachmentManagerJava(project.packageName),
+    });
   } else {
     project.screens.forEach((screen, idx) => {
       const className = screenClasses[idx];
@@ -2665,6 +3070,12 @@ ${depLines}
         language: 'kotlin',
         content: generateActivityClassKt(project, screen, className, idx === 0, navLookup),
       });
+    });
+
+    files.push({
+      path: `app/src/main/java/${pkgPath}/storage/TempAttachmentManager.kt`,
+      language: 'kotlin',
+      content: generateTempAttachmentManagerKt(project.packageName),
     });
 
     files.push({

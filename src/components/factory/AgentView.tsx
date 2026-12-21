@@ -31,6 +31,16 @@ import {
   setSavedEngineMode,
 } from '../../services/hybridRouter';
 import { createMemoryEntry } from '../../services/multiAgentOrchestrator';
+import {
+  attachFileToTempSession,
+  clearTempSessionAndVerify,
+  createTempSessionId,
+  markTempSessionForCleanupBeacon,
+  revokeSessionObjectUrls,
+  TempAttachmentItem,
+  TempSessionClearReport,
+} from '../../services/tempAttachmentService';
+import { TempAttachmentsBar } from './TempAttachmentsBar';
 
 interface AgentViewProps {
   activeProject: AndroidProject | null;
@@ -116,6 +126,93 @@ export const AgentView: React.FC<AgentViewProps> = ({
   const [reportTab, setReportTab] = useState<'overview' | 'checks' | 'permissions' | 'limitations'>('overview');
   const popupRef = useRef<Window | null>(null);
   const pollTimerRef = useRef<number | null>(null);
+  const [tempSessionId, setTempSessionId] = useState<string>(() => createTempSessionId('agent'));
+  const [tempAttachments, setTempAttachments] = useState<TempAttachmentItem[]>([]);
+  const [tempError, setTempError] = useState<string | null>(null);
+  const [tempClearReport, setTempClearReport] = useState<TempSessionClearReport | null>(null);
+  const tempAttachmentsRef = useRef<TempAttachmentItem[]>([]);
+  const tempSessionIdRef = useRef<string>(tempSessionId);
+
+  useEffect(() => {
+    tempAttachmentsRef.current = tempAttachments;
+  }, [tempAttachments]);
+
+  useEffect(() => {
+    tempSessionIdRef.current = tempSessionId;
+  }, [tempSessionId]);
+
+  useEffect(() => {
+    const handleUnload = () => {
+      if (tempAttachmentsRef.current.length > 0) {
+        markTempSessionForCleanupBeacon(tempSessionIdRef.current);
+      }
+    };
+    window.addEventListener('pagehide', handleUnload);
+    window.addEventListener('beforeunload', handleUnload);
+    return () => {
+      window.removeEventListener('pagehide', handleUnload);
+      window.removeEventListener('beforeunload', handleUnload);
+      if (tempAttachmentsRef.current.length > 0) {
+        const sid = tempSessionIdRef.current;
+        const hadServer = tempAttachmentsRef.current.some((a) => a.storedServer);
+        const hadNative = tempAttachmentsRef.current.some((a) => a.storedNative);
+        void clearTempSessionAndVerify(sid, { hadServerFiles: hadServer, hadNativeFiles: hadNative });
+      } else {
+        revokeSessionObjectUrls(tempSessionIdRef.current);
+      }
+    };
+  }, []);
+
+  const handleAttachTempFiles = async (fileList: FileList | null) => {
+    if (!fileList || fileList.length === 0) return;
+    setTempError(null);
+    setTempClearReport(null);
+    const added: TempAttachmentItem[] = [];
+    for (const file of Array.from(fileList)) {
+      const res = await attachFileToTempSession(tempSessionId, file);
+      if (res.ok) {
+        added.push(res.item);
+      } else {
+        setTempError(res.error);
+      }
+    }
+    if (added.length > 0) {
+      setTempAttachments((prev) => [...prev, ...added]);
+    }
+  };
+
+  const handleRemoveTempAttachment = (id: string) => {
+    setTempAttachments((prev) => {
+      const target = prev.find((a) => a.id === id);
+      if (target?.previewUrl) {
+        try {
+          URL.revokeObjectURL(target.previewUrl);
+        } catch {
+          // Ignore
+        }
+      }
+      return prev.filter((a) => a.id !== id);
+    });
+  };
+
+  const handleEndTempChatSession = async () => {
+    const sid = tempSessionId;
+    const hadServer = tempAttachments.some((a) => a.storedServer);
+    const hadNative = tempAttachments.some((a) => a.storedNative);
+    setTempError(null);
+    const report = await clearTempSessionAndVerify(sid, {
+      hadServerFiles: hadServer,
+      hadNativeFiles: hadNative,
+    });
+    setTempClearReport(report);
+    if (report.verified) {
+      setTempAttachments([]);
+      setTempSessionId(createTempSessionId('agent'));
+      onNotify(report.message);
+    } else {
+      onNotify(report.message);
+    }
+  };
 
   const generatedBundle = useMemo(
     () => (activeProject ? generateProjectFiles(activeProject) : []),
@@ -317,8 +414,15 @@ export const AgentView: React.FC<AgentViewProps> = ({
     setErrorMsg(null);
 
     try {
+      // Include active temporary text/log excerpts in-flight ONLY (never persisted in logs/history/memory)
+      const tempContext = tempAttachments
+        .filter((a) => a.textExcerpt)
+        .map((a) => `\n[Temp Attachment: ${a.name}]\n${a.textExcerpt!.slice(0, 4000)}`)
+        .join('\n');
+      const commandWithTempContext = tempContext ? `${text}\n${tempContext}` : text;
+
       const hybrid = await runHybridAgentCommand({
-        command: text,
+        command: commandWithTempContext,
         mode: effectiveMode,
         language,
         activeProject: effectiveMode === 'modify' ? activeProject : null,
@@ -763,6 +867,17 @@ export const AgentView: React.FC<AgentViewProps> = ({
               : 'Describe your Android app and list every feature you want...'
           }
           className="w-full min-h-[340px] sm:min-h-[380px] lg:min-h-[420px] px-4 py-4 text-[15px] leading-relaxed rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:outline-none focus:ring-2 focus:ring-teal-500/40 focus:border-teal-500 resize-y"
+        />
+
+        <TempAttachmentsBar
+          attachments={tempAttachments}
+          onAttachFiles={handleAttachTempFiles}
+          onRemoveAttachment={handleRemoveTempAttachment}
+          onEndSession={handleEndTempChatSession}
+          clearReport={tempClearReport}
+          isBusy={isRunning}
+          errorMsg={tempError}
+          endButtonLabel="End Chat & Clear Files"
         />
 
         {errorMsg && (

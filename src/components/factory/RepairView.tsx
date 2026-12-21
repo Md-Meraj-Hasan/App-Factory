@@ -1,9 +1,19 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { AlertCircle, Check, History, Loader2, RotateCcw } from 'lucide-react';
 import { AndroidProject, RepairProposal } from '../../types/factory';
 import { generateProjectFiles } from '../../services/androidGenerator';
 import { postAiJson } from '../../services/aiClient';
 import { buildLocalRepairResponse } from '../../services/localAgentEngine';
+import {
+  attachFileToTempSession,
+  clearTempSessionAndVerify,
+  createTempSessionId,
+  markTempSessionForCleanupBeacon,
+  revokeSessionObjectUrls,
+  TempAttachmentItem,
+  TempSessionClearReport,
+} from '../../services/tempAttachmentService';
+import { TempAttachmentsBar } from './TempAttachmentsBar';
 
 interface RepairViewProps {
   project: AndroidProject;
@@ -39,6 +49,83 @@ export const RepairView: React.FC<RepairViewProps> = ({
   const [isAnalyzing, setIsAnalyzing] = useState(false);
   const [apiError, setApiError] = useState<string | null>(null);
   const [proposal, setProposal] = useState<RepairProposal | null>(null);
+  const [tempSessionId, setTempSessionId] = useState<string>(() => createTempSessionId('repair'));
+  const [tempAttachments, setTempAttachments] = useState<TempAttachmentItem[]>([]);
+  const [tempError, setTempError] = useState<string | null>(null);
+  const [tempClearReport, setTempClearReport] = useState<TempSessionClearReport | null>(null);
+  const tempAttachmentsRef = useRef<TempAttachmentItem[]>([]);
+  const tempSessionIdRef = useRef<string>(tempSessionId);
+
+  useEffect(() => {
+    tempAttachmentsRef.current = tempAttachments;
+  }, [tempAttachments]);
+
+  useEffect(() => {
+    tempSessionIdRef.current = tempSessionId;
+  }, [tempSessionId]);
+
+  useEffect(() => {
+    const onUnload = () => {
+      if (tempAttachmentsRef.current.length > 0) {
+        markTempSessionForCleanupBeacon(tempSessionIdRef.current);
+      }
+    };
+    window.addEventListener('pagehide', onUnload);
+    window.addEventListener('beforeunload', onUnload);
+    return () => {
+      window.removeEventListener('pagehide', onUnload);
+      window.removeEventListener('beforeunload', onUnload);
+      if (tempAttachmentsRef.current.length > 0) {
+        void clearTempSessionAndVerify(tempSessionIdRef.current, {
+          hadServerFiles: tempAttachmentsRef.current.some((a) => a.storedServer),
+          hadNativeFiles: tempAttachmentsRef.current.some((a) => a.storedNative),
+        });
+      } else {
+        revokeSessionObjectUrls(tempSessionIdRef.current);
+      }
+    };
+  }, []);
+
+  const handleAttachTempFiles = async (fileList: FileList | null) => {
+    if (!fileList || fileList.length === 0) return;
+    setTempError(null);
+    setTempClearReport(null);
+    const added: TempAttachmentItem[] = [];
+    for (const file of Array.from(fileList)) {
+      const res = await attachFileToTempSession(tempSessionId, file);
+      if (res.ok) added.push(res.item);
+      else setTempError(res.error);
+    }
+    if (added.length > 0) setTempAttachments((prev) => [...prev, ...added]);
+  };
+
+  const handleRemoveTempAttachment = (id: string) => {
+    setTempAttachments((prev) => {
+      const target = prev.find((a) => a.id === id);
+      if (target?.previewUrl) {
+        try {
+          URL.revokeObjectURL(target.previewUrl);
+        } catch {
+          // Ignore
+        }
+      }
+      return prev.filter((a) => a.id !== id);
+    });
+  };
+
+  const handleEndRepairSession = async () => {
+    const report = await clearTempSessionAndVerify(tempSessionId, {
+      hadServerFiles: tempAttachments.some((a) => a.storedServer),
+      hadNativeFiles: tempAttachments.some((a) => a.storedNative),
+    });
+    setTempClearReport(report);
+    if (report.verified) {
+      setTempAttachments([]);
+      setProposal(null);
+      setTempSessionId(createTempSessionId('repair'));
+    }
+    onNotify(report.message);
+  };
 
   const targetFile = files.find((f) => f.path === selectedFilePath);
 
@@ -49,8 +136,12 @@ export const RepairView: React.FC<RepairViewProps> = ({
     setApiError(null);
     setProposal(null);
     try {
+      const tempLogContext = tempAttachments
+        .filter((a) => a.textExcerpt)
+        .map((a) => `\n[Temp Log: ${a.name}]\n${a.textExcerpt!.slice(0, 6000)}`)
+        .join('\n');
       const result = await postAiJson<RepairProposal>('/api/ai/repair', {
-        errorLog: errorLog.trim(),
+        errorLog: tempLogContext ? `${errorLog.trim()}\n${tempLogContext}` : errorLog.trim(),
         filePath: selectedFilePath,
         fileContent: targetFile?.content || '',
       });
@@ -156,6 +247,17 @@ export const RepairView: React.FC<RepairViewProps> = ({
                 className="w-full px-3.5 py-2.5 font-mono text-xs rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-slate-900 dark:text-slate-100 focus:outline-none focus:border-teal-500"
               />
             </div>
+
+            <TempAttachmentsBar
+              attachments={tempAttachments}
+              onAttachFiles={handleAttachTempFiles}
+              onRemoveAttachment={handleRemoveTempAttachment}
+              onEndSession={handleEndRepairSession}
+              clearReport={tempClearReport}
+              isBusy={isAnalyzing}
+              errorMsg={tempError}
+              endButtonLabel="End Repair Chat & Clear"
+            />
 
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div className="flex flex-wrap items-center gap-3 text-xs">

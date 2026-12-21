@@ -30,6 +30,7 @@ import {
 import { AndroidProject, ModuleId } from './types/factory';
 import { exportAndroidProjectZip } from './services/androidGenerator';
 import { getApiJson, getApiUrl, isNativeApk } from './services/aiClient';
+import { runLaunchTempCleanup } from './services/tempAttachmentService';
 import { AgentView } from './components/factory/AgentView';
 import { ProgrammingWorkspaceView } from './components/factory/ProgrammingWorkspaceView';
 import { ArchitectView } from './components/factory/ArchitectView';
@@ -135,6 +136,7 @@ export default function App() {
 
   useEffect(() => {
     void checkGithubStatus();
+    void runLaunchTempCleanup();
   }, [checkGithubStatus]);
 
   useEffect(() => {

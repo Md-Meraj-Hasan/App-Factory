@@ -258,6 +258,38 @@ interface MobileBuilderNative {
   deleteLocalModel(params: { modelId: string }): Promise<{ ok: boolean }>;
   inferLocalModel(params: { modelId: string; prompt: string }): Promise<{ ok: boolean; output: string }>;
   installApk(params: { apkPath?: string; contentUri?: string }): Promise<{ launched: boolean; uri: string }>;
+  createTempSession(params: { sessionId: string; ttlMs?: number }): Promise<{
+    ok: boolean;
+    sessionId: string;
+    ttlMs: number;
+  }>;
+  saveTempAttachment(params: {
+    sessionId: string;
+    fileName: string;
+    mimeType?: string;
+    base64: string;
+    isThumbnail?: boolean;
+  }): Promise<{ ok: boolean; fileName: string; sizeBytes: number }>;
+  listTempAttachments(params: { sessionId: string }): Promise<{
+    ok: boolean;
+    exists: boolean;
+    fileCount: number;
+  }>;
+  markTempSessionForCleanup(params: { sessionId: string }): Promise<{ ok: boolean }>;
+  clearTempSession(params: { sessionId: string }): Promise<{
+    cleared: boolean;
+    verified: boolean;
+    remainingCount: number;
+    attempts: number;
+    message: string;
+    error?: string;
+  }>;
+  sweepExpiredTempSessions(params: { defaultTtlMs?: number }): Promise<{
+    ok: boolean;
+    removedSessions: number;
+    skippedActive: number;
+    failedSessions: number;
+  }>;
   openTermux(): Promise<{ launched: boolean }>;
   addListener(
     eventName: 'buildProgress',
@@ -960,6 +992,45 @@ export async function subscribeLocalModelProgress(
   } catch {
     return async () => {};
   }
+}
+
+export async function createNativeTempSession(sessionId: string, ttlMs?: number) {
+  if (!isNativeApk()) return { ok: false, sessionId, ttlMs: ttlMs || 21600000 };
+  return MobileBuilder.createTempSession({ sessionId, ttlMs });
+}
+
+export async function saveNativeTempAttachment(params: {
+  sessionId: string;
+  fileName: string;
+  mimeType?: string;
+  base64: string;
+  isThumbnail?: boolean;
+}) {
+  if (!isNativeApk()) return { ok: false, fileName: params.fileName, sizeBytes: 0 };
+  return MobileBuilder.saveTempAttachment(params);
+}
+
+export async function markNativeTempSessionForCleanup(sessionId: string) {
+  if (!isNativeApk()) return { ok: false };
+  return MobileBuilder.markTempSessionForCleanup({ sessionId });
+}
+
+export async function clearNativeTempSession(sessionId: string) {
+  if (!isNativeApk()) {
+    return {
+      cleared: true,
+      verified: true,
+      remainingCount: 0,
+      attempts: 0,
+      message: 'Temporary screenshots and attachments have been cleared.',
+    };
+  }
+  return MobileBuilder.clearTempSession({ sessionId });
+}
+
+export async function sweepNativeExpiredTempSessions(defaultTtlMs?: number) {
+  if (!isNativeApk()) return { ok: true, removedSessions: 0, skippedActive: 0, failedSessions: 0 };
+  return MobileBuilder.sweepExpiredTempSessions({ defaultTtlMs });
 }
 
 /**

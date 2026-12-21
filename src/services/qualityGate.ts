@@ -130,6 +130,9 @@ export function evaluateQualityGates(
   const hasLayouts = files.some((f) => f.path.startsWith('app/src/main/res/layout/') && f.path.endsWith('.xml'));
   const hasActivities = files.some((f) => f.path.endsWith('Activity.kt') || f.path.endsWith('Activity.java'));
   const hasSafHelper = filePaths.has(`app/src/main/java/${pkgPath}/storage/SafStorageManager.kt`);
+  const hasTempCleanupManager =
+    filePaths.has(`app/src/main/java/${pkgPath}/storage/TempAttachmentManager.kt`) ||
+    filePaths.has(`app/src/main/java/${pkgPath}/storage/TempAttachmentManager.java`);
   const hasRoomDb = project.tables.length === 0 || filePaths.has(`app/src/main/java/${pkgPath}/data/AppDatabase.kt`);
   const hasJUnit = files.some((f) => f.path.includes('/test/') && f.content.includes('@Test'));
   const hasGradle = filePaths.has('build.gradle.kts') && filePaths.has('app/build.gradle.kts');
@@ -146,17 +149,18 @@ export function evaluateQualityGates(
       id: 'business_logic_implemented',
       label: 'BUSINESS LOGIC IMPLEMENTED',
       status:
-        errorViolations.length === 0 && missingEngines.length === 0 && hasRoomDb
+        errorViolations.length === 0 && missingEngines.length === 0 && hasRoomDb && hasTempCleanupManager
           ? 'IMPLEMENTED'
           : 'FAILED',
       evidence:
         errorViolations.length === 0
-          ? `Zero anti-fake violations; ${requiredEngines.length - missingEngines.length}/${requiredEngines.length} domain engine(s) present; Room DB ready=${hasRoomDb}.`
+          ? `Zero anti-fake violations; ${requiredEngines.length - missingEngines.length}/${requiredEngines.length} domain engine(s) present; Room DB ready=${hasRoomDb}; Temp auto-delete=${hasTempCleanupManager}.`
           : `${errorViolations.length} anti-fake error(s) detected in generated source.`,
       blockers: [
         ...errorViolations.slice(0, 5).map((v) => `${v.filePath.split('/').pop()}: ${v.message}`),
         ...missingEngines.map((m) => `Missing native engine: ${m.relativePath}`),
         ...(hasRoomDb ? [] : ['Missing Room AppDatabase.kt']),
+        ...(hasTempCleanupManager ? [] : ['Missing TempAttachmentManager auto-deletion policy']),
       ],
     },
     {

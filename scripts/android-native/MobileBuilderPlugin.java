@@ -42,7 +42,10 @@ import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.text.SimpleDateFormat;
+import org.json.JSONObject;
+
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.Date;
 import java.util.HashSet;
 import java.util.List;
@@ -66,6 +69,27 @@ public class MobileBuilderPlugin extends Plugin {
     private static final String SHIZUKU_PKG = "moe.shizuku.privileged.api";
     private static final Pattern SAFE_SLUG = Pattern.compile("^[a-z0-9][a-z0-9-]{0,48}$");
     private static final Pattern SAFE_SLOT = Pattern.compile("^(jdk|sdk|compilers|gradle-cache|signer|aapt2)$");
+    private static final Pattern SAFE_TEMP_SESSION = Pattern.compile("^[a-zA-Z0-9_-]{8,64}$");
+    private static final Pattern SAFE_TEMP_FILE = Pattern.compile("^[a-zA-Z0-9._-]{1,80}$");
+    private static final long DEFAULT_TEMP_TTL_MS = 6L * 60L * 60L * 1000L; // 6 hours fallback retention
+    private static final int MAX_TEMP_FILE_BYTES = 4 * 1024 * 1024;
+    private static final String TEMP_CLEAR_MSG = "Temporary screenshots and attachments have been cleared.";
+    private static final Set<String> ACTIVE_TEMP_SESSIONS = Collections.synchronizedSet(new HashSet<>());
+
+    private File tempSessionsRoot(Context ctx) {
+        return new File(ctx.getCacheDir(), "ai-temp-sessions");
+    }
+
+    @Override
+    public void load() {
+        super.load();
+        // Automatic launch crash-recovery cleanup for abandoned or expired temporary sessions
+        try {
+            sweepExpiredTempSessionsInternal(getContext(), DEFAULT_TEMP_TTL_MS);
+        } catch (Exception ignored) {
+            // Non-fatal on startup; retried on next launch or explicit sweep
+        }
+    }
 
     private File engineRoot(Context ctx) {
         return new File(ctx.getFilesDir(), "build-engine");
@@ -1533,6 +1557,320 @@ public class MobileBuilderPlugin extends Plugin {
         getContext().startActivity(launch);
         JSObject ret = new JSObject();
         ret.put("launched", true);
+        call.resolve(ret);
+    }
+
+    // -------------------------------------------------------------------------
+    // Strict Temporary File Auto-Deletion Policy (Android cacheDir only)
+    // Never stores attachments in public Downloads, Gallery, or project filesDir.
+    // -------------------------------------------------------------------------
+
+    private boolean deleteRecursive(File target) {
+        if (target == null || !target.exists()) return true;
+        if (target.isDirectory()) {
+            File[] children = target.listFiles();
+            if (children != null) {
+                for (File child : children) {
+                    deleteRecursive(child);
+                }
+            }
+        }
+        return target.delete() || !target.exists();
+    }
+
+    private int countEntriesRecursive(File target) {
+        if (target == null || !target.exists()) return 0;
+        if (!target.isDirectory()) return 1;
+        int total = 0;
+        File[] children = target.listFiles();
+        if (children != null) {
+            for (File child : children) {
+                total += child.isDirectory() ? (1 + countEntriesRecursive(child)) : 1;
+            }
+        }
+        return total;
+    }
+
+    private String sanitizeTempFileName(String raw) {
+        String name = raw == null ? "attachment.bin" : new File(raw).getName();
+        name = name.replaceAll("[^a-zA-Z0-9._-]", "_");
+        if (name.length() > 80) name = name.substring(name.length() - 80);
+        if (name.isEmpty() || ".".equals(name) || "..".equals(name) || !SAFE_TEMP_FILE.matcher(name).matches()) {
+            return "attachment-" + System.currentTimeMillis() + ".bin";
+        }
+        return name;
+    }
+
+    private long clampTempTtl(long ttlMs) {
+        long min = 60L * 1000L;
+        long max = 24L * 60L * 60L * 1000L;
+        if (ttlMs <= 0L) return DEFAULT_TEMP_TTL_MS;
+        return Math.max(min, Math.min(max, ttlMs));
+    }
+
+    private JSONObject readTempMeta(File sessionDir) {
+        File metaFile = new File(sessionDir, "session.json");
+        if (!metaFile.exists()) return null;
+        try (BufferedReader br = new BufferedReader(new FileReader(metaFile))) {
+            StringBuilder sb = new StringBuilder();
+            String line;
+            while ((line = br.readLine()) != null) sb.append(line);
+            return new JSONObject(sb.toString());
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    private void writeTempMeta(File sessionDir, JSONObject meta) throws Exception {
+        File metaFile = new File(sessionDir, "session.json");
+        try (FileOutputStream fos = new FileOutputStream(metaFile)) {
+            fos.write(meta.toString().getBytes(StandardCharsets.UTF_8));
+        }
+    }
+
+    private int[] sweepExpiredTempSessionsInternal(Context ctx, long defaultTtlMs) {
+        int removed = 0;
+        int skipped = 0;
+        int failed = 0;
+        File root = tempSessionsRoot(ctx);
+        if (!root.exists()) return new int[]{0, 0, 0};
+        File[] dirs = root.listFiles();
+        if (dirs == null) return new int[]{0, 0, 0};
+        long now = System.currentTimeMillis();
+        for (File dir : dirs) {
+            if (!dir.isDirectory() || !isSafeChild(root, dir)) continue;
+            String sid = dir.getName();
+            if (ACTIVE_TEMP_SESSIONS.contains(sid)) {
+                skipped++;
+                continue;
+            }
+            JSONObject meta = readTempMeta(dir);
+            String state = meta != null ? meta.optString("state", "marked_for_cleanup") : "marked_for_cleanup";
+            long lastActivity = meta != null ? meta.optLong("lastActivityAt", dir.lastModified()) : dir.lastModified();
+            long ttl = meta != null ? clampTempTtl(meta.optLong("ttlMs", defaultTtlMs)) : clampTempTtl(defaultTtlMs);
+            boolean expired = (now - lastActivity) >= ttl;
+            boolean marked = "marked_for_cleanup".equals(state) || new File(dir, ".cleanup-pending").exists();
+            if (!marked && !expired && "active".equals(state)) {
+                skipped++;
+                continue;
+            }
+            boolean cleared = false;
+            for (int attempt = 0; attempt < 3; attempt++) {
+                deleteRecursive(dir);
+                if (!dir.exists()) {
+                    cleared = true;
+                    break;
+                }
+            }
+            if (cleared) removed++;
+            else failed++;
+        }
+        return new int[]{removed, skipped, failed};
+    }
+
+    @PluginMethod
+    public void createTempSession(PluginCall call) {
+        String sessionId = call.getString("sessionId", "").trim();
+        if (!SAFE_TEMP_SESSION.matcher(sessionId).matches()) {
+            call.reject("Invalid temporary session ID.");
+            return;
+        }
+        long ttlMs = clampTempTtl(call.getLong("ttlMs", DEFAULT_TEMP_TTL_MS));
+        try {
+            File root = tempSessionsRoot(getContext());
+            File sessionDir = new File(root, sessionId);
+            if (!isSafeChild(root, sessionDir)) {
+                call.reject("Unsafe temporary session path.");
+                return;
+            }
+            new File(sessionDir, "files").mkdirs();
+            new File(sessionDir, "thumbs").mkdirs();
+            long now = System.currentTimeMillis();
+            JSONObject meta = new JSONObject();
+            meta.put("sessionId", sessionId);
+            meta.put("state", "active");
+            meta.put("createdAt", now);
+            meta.put("lastActivityAt", now);
+            meta.put("ttlMs", ttlMs);
+            writeTempMeta(sessionDir, meta);
+            ACTIVE_TEMP_SESSIONS.add(sessionId);
+
+            JSObject ret = new JSObject();
+            ret.put("ok", true);
+            ret.put("sessionId", sessionId);
+            ret.put("ttlMs", ttlMs);
+            call.resolve(ret);
+        } catch (Exception e) {
+            call.reject("Failed creating temporary session: " + e.getMessage());
+        }
+    }
+
+    @PluginMethod
+    public void saveTempAttachment(PluginCall call) {
+        String sessionId = call.getString("sessionId", "").trim();
+        String fileName = sanitizeTempFileName(call.getString("fileName", "attachment.bin"));
+        String base64 = call.getString("base64", "");
+        boolean isThumb = Boolean.TRUE.equals(call.getBoolean("isThumbnail", false));
+        if (!SAFE_TEMP_SESSION.matcher(sessionId).matches()) {
+            call.reject("Invalid temporary session ID.");
+            return;
+        }
+        if (base64 == null || base64.isEmpty()) {
+            call.reject("Empty temporary attachment payload.");
+            return;
+        }
+        try {
+            byte[] bytes = Base64.decode(base64, Base64.DEFAULT);
+            if (bytes.length == 0 || bytes.length > MAX_TEMP_FILE_BYTES) {
+                call.reject("Temporary attachment exceeds 4 MB limit.");
+                return;
+            }
+            File root = tempSessionsRoot(getContext());
+            File sessionDir = new File(root, sessionId);
+            if (!isSafeChild(root, sessionDir)) {
+                call.reject("Unsafe temporary session path.");
+                return;
+            }
+            File targetDir = new File(sessionDir, isThumb ? "thumbs" : "files");
+            if (!targetDir.exists()) targetDir.mkdirs();
+            File dest = new File(targetDir, System.currentTimeMillis() + "-" + fileName);
+            if (!isSafeChild(targetDir, dest)) {
+                call.reject("Unsafe attachment filename.");
+                return;
+            }
+            try (FileOutputStream fos = new FileOutputStream(dest)) {
+                fos.write(bytes);
+                fos.flush();
+            }
+            JSONObject meta = readTempMeta(sessionDir);
+            if (meta == null) {
+                meta = new JSONObject();
+                meta.put("sessionId", sessionId);
+                meta.put("createdAt", System.currentTimeMillis());
+                meta.put("ttlMs", DEFAULT_TEMP_TTL_MS);
+            }
+            meta.put("state", "active");
+            meta.put("lastActivityAt", System.currentTimeMillis());
+            writeTempMeta(sessionDir, meta);
+            ACTIVE_TEMP_SESSIONS.add(sessionId);
+
+            JSObject ret = new JSObject();
+            ret.put("ok", true);
+            ret.put("fileName", dest.getName());
+            ret.put("sizeBytes", bytes.length);
+            call.resolve(ret);
+        } catch (Exception e) {
+            call.reject("Failed saving temporary attachment: " + e.getMessage());
+        }
+    }
+
+    @PluginMethod
+    public void listTempAttachments(PluginCall call) {
+        String sessionId = call.getString("sessionId", "").trim();
+        if (!SAFE_TEMP_SESSION.matcher(sessionId).matches()) {
+            call.reject("Invalid temporary session ID.");
+            return;
+        }
+        File root = tempSessionsRoot(getContext());
+        File sessionDir = new File(root, sessionId);
+        if (!isSafeChild(root, sessionDir) || !sessionDir.exists()) {
+            JSObject ret = new JSObject();
+            ret.put("ok", true);
+            ret.put("exists", false);
+            ret.put("fileCount", 0);
+            call.resolve(ret);
+            return;
+        }
+        int remaining = countEntriesRecursive(sessionDir);
+        JSObject ret = new JSObject();
+        ret.put("ok", true);
+        ret.put("exists", true);
+        ret.put("fileCount", remaining);
+        call.resolve(ret);
+    }
+
+    @PluginMethod
+    public void markTempSessionForCleanup(PluginCall call) {
+        String sessionId = call.getString("sessionId", "").trim();
+        if (!SAFE_TEMP_SESSION.matcher(sessionId).matches()) {
+            call.reject("Invalid temporary session ID.");
+            return;
+        }
+        ACTIVE_TEMP_SESSIONS.remove(sessionId);
+        File root = tempSessionsRoot(getContext());
+        File sessionDir = new File(root, sessionId);
+        if (isSafeChild(root, sessionDir) && sessionDir.exists()) {
+            try {
+                JSONObject meta = readTempMeta(sessionDir);
+                if (meta != null) {
+                    meta.put("state", "marked_for_cleanup");
+                    meta.put("lastActivityAt", System.currentTimeMillis());
+                    writeTempMeta(sessionDir, meta);
+                } else {
+                    new File(sessionDir, ".cleanup-pending").createNewFile();
+                }
+            } catch (Exception ignored) {
+                // Next launch TTL sweep will still catch abandoned sessions
+            }
+        }
+        JSObject ret = new JSObject();
+        ret.put("ok", true);
+        call.resolve(ret);
+    }
+
+    @PluginMethod
+    public void clearTempSession(PluginCall call) {
+        String sessionId = call.getString("sessionId", "").trim();
+        if (!SAFE_TEMP_SESSION.matcher(sessionId).matches()) {
+            call.reject("Invalid temporary session ID.");
+            return;
+        }
+        ACTIVE_TEMP_SESSIONS.remove(sessionId);
+        File root = tempSessionsRoot(getContext());
+        File sessionDir = new File(root, sessionId);
+        if (!isSafeChild(root, sessionDir)) {
+            call.reject("Unsafe temporary session path.");
+            return;
+        }
+        boolean cleared = false;
+        int attempts = 0;
+        String lastError = null;
+        for (int i = 1; i <= 3; i++) {
+            attempts = i;
+            try {
+                deleteRecursive(sessionDir);
+                if (!sessionDir.exists()) {
+                    cleared = true;
+                    break;
+                }
+                lastError = "Files remained after cleanup attempt " + i + ".";
+            } catch (Exception e) {
+                lastError = e.getMessage();
+            }
+        }
+        int remaining = sessionDir.exists() ? Math.max(1, countEntriesRecursive(sessionDir)) : 0;
+        boolean verified = cleared && remaining == 0 && !sessionDir.exists();
+        JSObject ret = new JSObject();
+        ret.put("cleared", verified);
+        ret.put("verified", verified);
+        ret.put("remainingCount", remaining);
+        ret.put("attempts", attempts);
+        ret.put("message", verified ? TEMP_CLEAR_MSG : "Failed to clear all temporary attachments.");
+        if (!verified && lastError != null) {
+            ret.put("error", lastError);
+        }
+        call.resolve(ret);
+    }
+
+    @PluginMethod
+    public void sweepExpiredTempSessions(PluginCall call) {
+        long ttlMs = clampTempTtl(call.getLong("defaultTtlMs", DEFAULT_TEMP_TTL_MS));
+        int[] stats = sweepExpiredTempSessionsInternal(getContext(), ttlMs);
+        JSObject ret = new JSObject();
+        ret.put("ok", stats[2] == 0);
+        ret.put("removedSessions", stats[0]);
+        ret.put("skippedActive", stats[1]);
+        ret.put("failedSessions", stats[2]);
         call.resolve(ret);
     }
 }

@@ -1,9 +1,10 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
   BookOpen,
   Bug,
   Check,
+  CheckCircle2,
   Copy,
   ExternalLink,
   FileCode,
@@ -25,6 +26,15 @@ import {
   parseCrashOrLogcat,
 } from '../../services/projectAnalyzer';
 import { postAiJson } from '../../services/aiClient';
+import {
+  attachFileToTempSession,
+  clearTempSessionAndVerify,
+  createTempSessionId,
+  markTempSessionForCleanupBeacon,
+  readAttachmentFileAsBase64,
+  revokeSessionObjectUrls,
+  TempSessionClearReport,
+} from '../../services/tempAttachmentService';
 
 interface ToolboxViewProps {
   project: AndroidProject;
@@ -72,13 +82,42 @@ export const ToolboxView: React.FC<ToolboxViewProps> = ({
   // Command copy state
   const [copiedCmd, setCopiedCmd] = useState<string | null>(null);
 
-  // Screenshot Inspector state
+  // Screenshot Inspector state (strictly temporary session-scoped)
+  const [shotSessionId, setShotSessionId] = useState<string>(() => createTempSessionId('shot'));
+  const [shotFileRef, setShotFileRef] = useState<File | null>(null);
   const [shotPreview, setShotPreview] = useState<string | null>(null);
   const [shotMeta, setShotMeta] = useState<{ name: string; width: number; height: number; sizeKb: number } | null>(null);
   const [shotMime, setShotMime] = useState('image/png');
   const [shotLoading, setShotLoading] = useState(false);
   const [shotReport, setShotReport] = useState<ScreenshotReport | null>(null);
   const [shotError, setShotError] = useState<string | null>(null);
+  const [shotClearReport, setShotClearReport] = useState<TempSessionClearReport | null>(null);
+  const shotSessionRef = useRef(shotSessionId);
+  const hasShotRef = useRef(false);
+
+  useEffect(() => {
+    shotSessionRef.current = shotSessionId;
+  }, [shotSessionId]);
+  useEffect(() => {
+    hasShotRef.current = Boolean(shotPreview || shotFileRef);
+  }, [shotPreview, shotFileRef]);
+
+  useEffect(() => {
+    const onUnload = () => {
+      if (hasShotRef.current) markTempSessionForCleanupBeacon(shotSessionRef.current);
+    };
+    window.addEventListener('pagehide', onUnload);
+    window.addEventListener('beforeunload', onUnload);
+    return () => {
+      window.removeEventListener('pagehide', onUnload);
+      window.removeEventListener('beforeunload', onUnload);
+      if (hasShotRef.current) {
+        void clearTempSessionAndVerify(shotSessionRef.current, { hadServerFiles: true });
+      } else {
+        revokeSessionObjectUrls(shotSessionRef.current);
+      }
+    };
+  }, []);
 
   const generatedBasePaths = useMemo(() => {
     const cleanProject: AndroidProject = { ...project, fileOverrides: {} };
@@ -173,7 +212,7 @@ export const ToolboxView: React.FC<ToolboxViewProps> = ({
     setDiagnosis(parseCrashOrLogcat(logInput, files));
   };
 
-  const handlePickScreenshot = (file: File | undefined) => {
+  const handlePickScreenshot = async (file: File | undefined) => {
     if (!file) return;
     if (!['image/png', 'image/jpeg', 'image/webp'].includes(file.type)) {
       setShotError('Please select a PNG, JPEG, or WebP screenshot.');
@@ -185,31 +224,44 @@ export const ToolboxView: React.FC<ToolboxViewProps> = ({
     }
     setShotError(null);
     setShotReport(null);
-    setShotMime(file.type);
-    const reader = new FileReader();
-    reader.onload = () => {
-      const dataUrl = String(reader.result || '');
-      const img = new Image();
-      img.onload = () => {
-        setShotPreview(dataUrl);
-        setShotMeta({
-          name: file.name,
-          width: img.naturalWidth,
-          height: img.naturalHeight,
-          sizeKb: Math.max(1, Math.round(file.size / 1024)),
-        });
-      };
-      img.src = dataUrl;
-    };
-    reader.readAsDataURL(file);
+    setShotClearReport(null);
+    revokeSessionObjectUrls(shotSessionId);
+    const attached = await attachFileToTempSession(shotSessionId, file);
+    if (!attached.ok) {
+      setShotError(attached.error);
+      return;
+    }
+    setShotFileRef(file);
+    setShotMime(attached.item.mimeType);
+    setShotPreview(attached.item.previewUrl || null);
+    setShotMeta({
+      name: attached.item.name,
+      width: attached.item.width || 0,
+      height: attached.item.height || 0,
+      sizeKb: Math.max(1, Math.round(attached.item.sizeBytes / 1024)),
+    });
+  };
+
+  const handleClearScreenshotSession = async () => {
+    const report = await clearTempSessionAndVerify(shotSessionId, { hadServerFiles: true });
+    setShotClearReport(report);
+    if (report.verified) {
+      setShotFileRef(null);
+      setShotPreview(null);
+      setShotMeta(null);
+      setShotReport(null);
+      setShotError(null);
+      setShotSessionId(createTempSessionId('shot'));
+    }
+    onNotify(report.message);
   };
 
   const handleInspectScreenshot = async () => {
-    if (!shotPreview) return;
-    const base64 = shotPreview.split(',')[1] || '';
+    if (!shotFileRef) return;
     setShotLoading(true);
     setShotError(null);
     try {
+      const base64 = await readAttachmentFileAsBase64(shotFileRef);
       const result = await postAiJson<ScreenshotReport>('/api/ai/inspect-screenshot', {
         imageBase64: base64,
         mimeType: shotMime,
@@ -618,10 +670,16 @@ export const ToolboxView: React.FC<ToolboxViewProps> = ({
             <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
               Screenshot UI Defect Inspector
             </h3>
+            <p className="text-[11px] text-slate-500 dark:text-slate-400">
+              Screenshots are stored strictly in a temporary session directory and auto-deleted when you clear or leave this session.
+            </p>
             <input
               type="file"
               accept="image/png,image/jpeg,image/webp"
-              onChange={(e) => handlePickScreenshot(e.target.files?.[0])}
+              onChange={(e) => {
+                void handlePickScreenshot(e.target.files?.[0]);
+                e.target.value = '';
+              }}
               className="block w-full text-xs text-slate-600 dark:text-slate-300 file:mr-3 file:py-1.5 file:px-3 file:rounded-lg file:border-0 file:bg-slate-100 dark:file:bg-slate-800 file:text-xs file:font-medium"
             />
             {shotMeta && (
@@ -636,15 +694,42 @@ export const ToolboxView: React.FC<ToolboxViewProps> = ({
                   alt="Uploaded app screenshot"
                   className="max-h-72 rounded-lg border border-slate-200 dark:border-slate-800 object-contain bg-slate-950"
                 />
-                <button
-                  type="button"
-                  onClick={() => void handleInspectScreenshot()}
-                  disabled={shotLoading}
-                  className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium text-white bg-teal-600 hover:bg-teal-500 rounded-lg disabled:opacity-50 cursor-pointer"
-                >
-                  {shotLoading && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
-                  {shotLoading ? 'Inspecting UI...' : 'Inspect UI Defects (AI)'}
-                </button>
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => void handleInspectScreenshot()}
+                    disabled={shotLoading}
+                    className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium text-white bg-teal-600 hover:bg-teal-500 rounded-lg disabled:opacity-50 cursor-pointer"
+                  >
+                    {shotLoading && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                    {shotLoading ? 'Inspecting UI...' : 'Inspect UI Defects (AI)'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void handleClearScreenshotSession()}
+                    disabled={shotLoading}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium rounded-lg border border-rose-500/40 bg-rose-500/10 text-rose-700 dark:text-rose-300 hover:bg-rose-500/20 disabled:opacity-50 cursor-pointer"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                    End Session &amp; Clear Screenshot
+                  </button>
+                </div>
+              </div>
+            )}
+            {shotClearReport && (
+              <div
+                className={`flex items-start gap-2 p-3 rounded-lg border text-xs ${
+                  shotClearReport.verified
+                    ? 'bg-teal-500/10 border-teal-500/30 text-teal-800 dark:text-teal-200'
+                    : 'bg-amber-500/10 border-amber-500/30 text-amber-800 dark:text-amber-200'
+                }`}
+              >
+                {shotClearReport.verified ? (
+                  <CheckCircle2 className="w-4 h-4 mt-0.5 shrink-0" />
+                ) : (
+                  <AlertCircle className="w-4 h-4 mt-0.5 shrink-0" />
+                )}
+                <span>{shotClearReport.message}</span>
               </div>
             )}
             {shotError && (

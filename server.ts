@@ -23,6 +23,12 @@ import {
   saveGithubSession,
   setGithubSessionRepo,
 } from './server/oauthHelpers.ts';
+import {
+  DEFAULT_TEMP_TTL_MS,
+  MAX_TEMP_ATTACHMENT_BYTES,
+  isValidSessionId,
+  tempSessionStore,
+} from './server/tempSessionStore.ts';
 
 const PORT = Number(process.env.PORT) || 3000;
 const ROOT_DIR = process.cwd();
@@ -945,11 +951,116 @@ Review the attached Android app screenshot honestly. Identify visual alignment, 
       if (!rawText) {
         throw new Error('Empty screenshot inspection response from Gemini.');
       }
-      res.json(JSON.parse(rawText));
+      res.json({ ...JSON.parse(rawText), tempRetention: 'none' });
     } catch (err) {
       const mapped = extractGeminiError(err);
       res.status(mapped.status).json({ error: mapped.message });
     }
+  });
+
+  // Strict Temporary File Auto-Deletion Policy endpoints (session-scoped under OS tmpdir only)
+  const ALLOWED_TEMP_MIMES = new Set([
+    'image/png',
+    'image/jpeg',
+    'image/webp',
+    'text/plain',
+    'text/markdown',
+    'application/json',
+    'application/xml',
+    'text/xml',
+    'application/pdf',
+    'text/x-log',
+    'application/octet-stream',
+  ]);
+
+  app.post('/api/temp-session/start', (req, res) => {
+    try {
+      const requestedId = typeof req.body?.sessionId === 'string' ? req.body.sessionId.trim() : undefined;
+      const ttlMs = typeof req.body?.ttlMs === 'number' ? req.body.ttlMs : DEFAULT_TEMP_TTL_MS;
+      const meta = tempSessionStore.startSession(requestedId, ttlMs);
+      res.json({
+        ok: true,
+        sessionId: meta.sessionId,
+        ttlMs: meta.ttlMs,
+        state: meta.state,
+      });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Failed to create temporary session.' });
+    }
+  });
+
+  app.post('/api/temp-session/upload', (req, res) => {
+    try {
+      const sessionId = typeof req.body?.sessionId === 'string' ? req.body.sessionId.trim() : '';
+      const fileName = typeof req.body?.fileName === 'string' ? req.body.fileName.trim() : 'attachment.bin';
+      const mimeType = typeof req.body?.mimeType === 'string' ? req.body.mimeType.trim().toLowerCase() : 'application/octet-stream';
+      const base64 = typeof req.body?.base64 === 'string' ? req.body.base64 : '';
+      const kind = req.body?.kind === 'thumbnail' ? 'thumbnail' : 'file';
+
+      if (!isValidSessionId(sessionId)) {
+        res.status(400).json({ error: 'Invalid temporary session ID.' });
+        return;
+      }
+      if (!ALLOWED_TEMP_MIMES.has(mimeType)) {
+        res.status(400).json({ error: `Unsupported attachment MIME type: ${mimeType}` });
+        return;
+      }
+      if (!base64 || base64.length > Math.ceil(MAX_TEMP_ATTACHMENT_BYTES * 1.45)) {
+        res.status(413).json({ error: 'Temporary attachment exceeds 4 MB limit or is empty.' });
+        return;
+      }
+
+      const saved = tempSessionStore.saveAttachment({ sessionId, fileName, mimeType, base64, kind });
+      res.json({ ok: true, file: saved });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Failed to store temporary attachment.' });
+    }
+  });
+
+  app.get('/api/temp-session/status', (req, res) => {
+    const sessionId = typeof req.query.sessionId === 'string' ? req.query.sessionId.trim() : '';
+    if (!isValidSessionId(sessionId)) {
+      res.status(400).json({ error: 'Invalid temporary session ID.' });
+      return;
+    }
+    const status = tempSessionStore.listSessionFiles(sessionId);
+    res.json({ ok: true, sessionId, ...status });
+  });
+
+  app.post('/api/temp-session/mark-cleanup', (req, res) => {
+    const sessionId = typeof req.body?.sessionId === 'string' ? req.body.sessionId.trim() : '';
+    if (!isValidSessionId(sessionId)) {
+      res.status(400).json({ error: 'Invalid temporary session ID.' });
+      return;
+    }
+    const marked = tempSessionStore.markForCleanup(sessionId);
+    res.json({ ok: marked, sessionId, state: 'marked_for_cleanup' });
+  });
+
+  app.post('/api/temp-session/end', (req, res) => {
+    const sessionId = typeof req.body?.sessionId === 'string' ? req.body.sessionId.trim() : '';
+    if (!isValidSessionId(sessionId)) {
+      res.status(400).json({ error: 'Invalid temporary session ID.' });
+      return;
+    }
+    const outcome = tempSessionStore.clearSession(sessionId);
+    if (!outcome.verified) {
+      res.status(500).json(outcome);
+      return;
+    }
+    res.json(outcome);
+  });
+
+  app.post('/api/temp-session/sweep', (req, res) => {
+    const activeIds = Array.isArray(req.body?.activeSessionIds)
+      ? new Set<string>(
+          req.body.activeSessionIds.filter(
+            (id: unknown): id is string => typeof id === 'string' && isValidSessionId(id)
+          )
+        )
+      : new Set<string>();
+    const result = tempSessionStore.sweepExpiredSessions(Date.now(), activeIds);
+    res.json({ ok: result.failedSessions === 0, ...result });
   });
 
   // Online Programming Workspace Assistant: Code generation, explanation, and targeted fixes ONLY.
@@ -1847,6 +1958,26 @@ ${prompt}`,
     });
     app.use(vite.middlewares);
   }
+
+  // Crash recovery: sweep abandoned or expired temporary attachment sessions on startup & periodically
+  try {
+    const startupSweep = tempSessionStore.sweepExpiredSessions();
+    if (startupSweep.removedSessions > 0 || startupSweep.failedSessions > 0) {
+      console.log(
+        `Temp attachment startup sweep: removed=${startupSweep.removedSessions}, skippedActive=${startupSweep.skippedActive}, failed=${startupSweep.failedSessions}`
+      );
+    }
+  } catch (err) {
+    console.warn('Temp attachment startup sweep warning:', err);
+  }
+  const tempSweepTimer = setInterval(() => {
+    try {
+      tempSessionStore.sweepExpiredSessions();
+    } catch {
+      // Ignore periodic cleanup error; retried on next tick
+    }
+  }, 15 * 60 * 1000);
+  tempSweepTimer.unref();
 
   app.listen(PORT, '0.0.0.0', () => {
     console.log(`Nice App Factory listening on http://localhost:${PORT}`);

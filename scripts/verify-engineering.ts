@@ -1,6 +1,11 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
+import {
+  TEMP_CLEAR_CONFIRMATION,
+  TempSessionStore,
+} from '../server/tempSessionStore.ts';
 import {
   applyLineEnding,
   detectEncodingAndEol,
@@ -305,4 +310,109 @@ test('All 4 Android native Java files pass balanced brace check', () => {
   }
 });
 
-console.log(`\nALL_ENGINEERING_TESTS_PASSED (${passed}/10)`);
+// 7. Strict Temporary File Auto-Deletion Policy (Server Store + Crash Recovery + Verification)
+test('TempSessionStore isolates sessions, protects active chats, sweeps expired/marked, and verifies full deletion', () => {
+  const testRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'naf_temp_verify_'));
+  try {
+    const store = new TempSessionStore(testRoot);
+    const active = store.startSession('active_sess_01', 60_000);
+    const marked = store.startSession('marked_sess_02', 60_000);
+    const expired = store.startSession('expired_sess_03', 60_000);
+
+    // Save screenshot, thumbnail, and crash log inside active session
+    const shot = store.saveAttachment({
+      sessionId: active.sessionId,
+      fileName: 'bug-screen.png',
+      mimeType: 'image/png',
+      base64: Buffer.from('fake-png-bytes').toString('base64'),
+      kind: 'file',
+    });
+    store.saveAttachment({
+      sessionId: active.sessionId,
+      fileName: 'bug-thumb.png',
+      mimeType: 'image/png',
+      base64: Buffer.from('fake-thumb').toString('base64'),
+      kind: 'thumbnail',
+    });
+    store.saveAttachment({
+      sessionId: marked.sessionId,
+      fileName: 'crash.log',
+      mimeType: 'text/plain',
+      base64: Buffer.from('NullPointerException').toString('base64'),
+    });
+    store.saveAttachment({
+      sessionId: expired.sessionId,
+      fileName: 'old.log',
+      mimeType: 'text/plain',
+      base64: Buffer.from('stale').toString('base64'),
+    });
+
+    assert.ok(store.readAttachment(active.sessionId, shot.id) !== null);
+    const traversal = store.clearSession('../escape');
+    assert.equal(traversal.cleared, false);
+    assert.equal(traversal.verified, false);
+
+    // Mark one session for cleanup (unexpected close) and advance clock past TTL for expired session
+    store.markForCleanup(marked.sessionId);
+    const sweepMarked = store.sweepExpiredSessions(Date.now(), new Set());
+    assert.equal(sweepMarked.removedSessions, 1);
+    assert.equal(store.listSessionFiles(marked.sessionId).exists, false);
+    assert.equal(store.listSessionFiles(active.sessionId).exists, true);
+
+    // Expired session removed, protected active session survives
+    const sweepExpired = store.sweepExpiredSessions(
+      Date.now() + 120_000,
+      new Set([active.sessionId])
+    );
+    assert.equal(sweepExpired.removedSessions, 1);
+    assert.equal(store.listSessionFiles(expired.sessionId).exists, false);
+    assert.equal(store.listSessionFiles(active.sessionId).exists, true);
+
+    // Explicit End Chat deletion wipes files, thumbs, metadata, and directory with verification
+    const clearResult = store.clearSession(active.sessionId);
+    assert.equal(clearResult.cleared, true);
+    assert.equal(clearResult.verified, true);
+    assert.equal(clearResult.remainingCount, 0);
+    assert.equal(clearResult.message, TEMP_CLEAR_CONFIRMATION);
+    assert.equal(fs.existsSync(path.join(testRoot, active.sessionId)), false);
+  } finally {
+    fs.rmSync(testRoot, { recursive: true, force: true });
+  }
+});
+
+// 8. Every generated APK (Kotlin AND Java) embeds TempAttachmentManager + launch cleanup + onDestroy mark
+test('Generated Kotlin & Java APKs enforce TempAttachmentManager auto-deletion policy', () => {
+  const ktProj = buildOfflineProject('Build an Expense Tracker app', 'kotlin');
+  const ktFiles = generateProjectFiles(ktProj);
+  const ktPkg = ktProj.packageName.replace(/\./g, '/');
+  assert.ok(ktFiles.some((f) => f.path === `app/src/main/java/${ktPkg}/storage/TempAttachmentManager.kt`));
+  const ktMain = ktFiles.find((f) => f.path === `app/src/main/java/${ktPkg}/MainActivity.kt`)?.content || '';
+  assert.ok(ktMain.includes('TempAttachmentManager.sweepExpiredSessions(this)'));
+  assert.ok(ktMain.includes('TempAttachmentManager.markSessionForCleanup(this, it)'));
+  const ktTest = ktFiles.find((f) => f.path.endsWith('AppVerificationTest.kt'))?.content || '';
+  assert.ok(ktTest.includes('tempAttachmentsAutoDeleteAndVerifyEmpty'));
+
+  const javaProj = buildOfflineProject('Build a Notes Vault app', 'java');
+  const javaFiles = generateProjectFiles(javaProj);
+  const javaPkg = javaProj.packageName.replace(/\./g, '/');
+  assert.ok(javaFiles.some((f) => f.path === `app/src/main/java/${javaPkg}/storage/TempAttachmentManager.java`));
+  const javaMain = javaFiles.find((f) => f.path === `app/src/main/java/${javaPkg}/MainActivity.java`)?.content || '';
+  assert.ok(javaMain.includes('TempAttachmentManager.sweepExpiredSessions(this);'));
+  assert.ok(javaMain.includes('TempAttachmentManager.markSessionForCleanup(this, activeTempSessionId);'));
+
+  const mb = fs.readFileSync(path.join('scripts', 'android-native', 'MobileBuilderPlugin.java'), 'utf8');
+  for (const method of [
+    'load',
+    'createTempSession',
+    'saveTempAttachment',
+    'listTempAttachments',
+    'markTempSessionForCleanup',
+    'clearTempSession',
+    'sweepExpiredTempSessions',
+  ]) {
+    assert.ok(mb.includes(`public void ${method}(`), `Missing native temp method: ${method}`);
+  }
+  assert.ok(mb.includes('ctx.getCacheDir(), "ai-temp-sessions"'));
+});
+
+console.log(`\nALL_ENGINEERING_TESTS_PASSED (${passed}/12)`);

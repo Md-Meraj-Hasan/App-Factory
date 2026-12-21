@@ -58,6 +58,12 @@ export const LocalAgentTab: React.FC<LocalAgentTabProps> = ({ project, files, on
   const [avds, setAvds] = useState<string[]>([]);
   const [approveUninstall, setApproveUninstall] = useState(false);
 
+  React.useEffect(() => {
+    return () => {
+      setScreenshotUrl(null);
+    };
+  }, []);
+
   const slug = toProjectSlug(project.name);
 
   const runAction = async (key: string, fn: () => Promise<void>) => {
@@ -566,11 +572,23 @@ export const LocalAgentTab: React.FC<LocalAgentTabProps> = ({ project, files, on
           )}
 
           {screenshotUrl && (
-            <img
-              src={screenshotUrl}
-              alt="Connected Android device screenshot"
-              className="max-h-72 rounded-lg border border-slate-200 dark:border-slate-800"
-            />
+            <div className="space-y-2">
+              <img
+                src={screenshotUrl}
+                alt="Connected Android device screenshot"
+                className="max-h-72 rounded-lg border border-slate-200 dark:border-slate-800"
+              />
+              <button
+                type="button"
+                onClick={() => {
+                  setScreenshotUrl(null);
+                  onNotify('Temporary screenshots and attachments have been cleared.');
+                }}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs rounded-lg border border-rose-500/40 bg-rose-500/10 text-rose-700 dark:text-rose-300 hover:bg-rose-500/20 cursor-pointer"
+              >
+                Clear Temporary Screenshot
+              </button>
+            </div>
           )}
         </div>
       )}
