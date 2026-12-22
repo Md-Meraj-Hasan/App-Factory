@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import {
@@ -28,6 +29,11 @@ import {
   coordinateAgentPatches,
   coordinateAgentPatchesWithReview,
 } from '../src/services/multiAgentOrchestrator.ts';
+import {
+  classifyLocalEndpoint,
+  probeLocalInferenceServer,
+  runLocalServerInference,
+} from '../src/services/programmingWorkspaceService.ts';
 import type { AndroidProject, CodeLanguage, GeneratedFile, PluginId } from '../src/types/factory.ts';
 
 function buildOfflineProject(command: string, language: CodeLanguage): AndroidProject {
@@ -555,4 +561,256 @@ test('MP3 Editor reference project wires picker, playback/seek, cut/join, export
   assert.ok(mb.includes('readDigest.update(buf, 0, n)'), 'Missing SHA-256 read-back digest in writeWorkspaceFile');
 });
 
-console.log(`\nALL_ENGINEERING_TESTS_PASSED (${passed}/16)`);
+async function withMockServer(
+  handler: http.RequestListener,
+  fn: (baseUrl: string) => Promise<void>
+): Promise<void> {
+  const server = http.createServer(handler);
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const addr = server.address();
+  if (!addr || typeof addr === 'string') {
+    server.close();
+    throw new Error('Could not determine ephemeral server address');
+  }
+  const baseUrl = `http://127.0.0.1:${addr.port}`;
+  try {
+    await fn(baseUrl);
+  } finally {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+}
+
+async function runAsyncTests() {
+  // 13. Endpoint classifier (allows loopback, emulator host, RFC1918 LAN, *.local; blocks public/invalid)
+  test('classifyLocalEndpoint permits loopback/emulator/LAN and blocks public hosts & invalid URLs', () => {
+    assert.equal(classifyLocalEndpoint('http://127.0.0.1:11434/').scope, 'device-loopback');
+    assert.equal(classifyLocalEndpoint('http://localhost:8080').scope, 'device-loopback');
+    assert.equal(classifyLocalEndpoint('http://10.0.2.2:11434').scope, 'emulator-host');
+    assert.equal(classifyLocalEndpoint('http://192.168.1.42:11434').scope, 'lan-server');
+    assert.equal(classifyLocalEndpoint('http://10.0.0.15:11434').scope, 'lan-server');
+    assert.equal(classifyLocalEndpoint('http://172.16.8.4:8080').scope, 'lan-server');
+    assert.equal(classifyLocalEndpoint('http://workstation.local:11434').scope, 'lan-server');
+
+    assert.equal(classifyLocalEndpoint('https://api.example.com').ok, false);
+    assert.equal(classifyLocalEndpoint('http://8.8.8.8:11434').ok, false);
+    assert.equal(classifyLocalEndpoint('ftp://127.0.0.1:11434').ok, false);
+    assert.equal(classifyLocalEndpoint('').ok, false);
+    assert.equal(classifyLocalEndpoint('not-a-url').ok, false);
+  });
+
+  // 14. probeLocalInferenceServer against real ephemeral HTTP servers
+  await withMockServer((req, res) => {
+    if (req.url === '/api/tags') {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ models: [{ name: 'qwen2.5-coder:1.5b' }, { name: 'qwen2.5-coder:0.5b' }] }));
+      return;
+    }
+    res.writeHead(404);
+    res.end();
+  }, async (url) => {
+    const health = await probeLocalInferenceServer(url);
+    assert.equal(health.reachable, true);
+    assert.equal(health.provider, 'ollama');
+    assert.equal(health.endpointScope, 'device-loopback');
+    assert.deepEqual(health.models, ['qwen2.5-coder:1.5b', 'qwen2.5-coder:0.5b']);
+    assert.equal(typeof health.latencyMs, 'number');
+    assert.ok(health.checks.every((c) => c.ok));
+  });
+
+  await withMockServer((req, res) => {
+    if (req.url === '/api/tags') {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ models: [] }));
+      return;
+    }
+    res.writeHead(404);
+    res.end();
+  }, async (url) => {
+    const health = await probeLocalInferenceServer(url);
+    assert.equal(health.reachable, true);
+    assert.equal(health.provider, 'ollama');
+    assert.equal(health.failureKind, 'no-models-installed');
+    assert.ok(health.remediation.some((r) => r.includes('ollama pull')));
+  });
+
+  await withMockServer((req, res) => {
+    if (req.url === '/v1/models') {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ data: [{ id: 'qwen2.5-coder-1.5b-instruct-q4_k_m.gguf' }] }));
+      return;
+    }
+    res.writeHead(404);
+    res.end();
+  }, async (url) => {
+    const health = await probeLocalInferenceServer(url);
+    assert.equal(health.reachable, true);
+    assert.equal(health.provider, 'llamacpp');
+    assert.deepEqual(health.models, ['qwen2.5-coder-1.5b-instruct-q4_k_m.gguf']);
+  });
+
+  await withMockServer((_req, res) => {
+    res.writeHead(500, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({ error: 'model loader crashed' }));
+  }, async (url) => {
+    const health = await probeLocalInferenceServer(url);
+    assert.equal(health.reachable, false);
+    assert.equal(health.failureKind, 'http-error');
+    assert.equal(health.httpStatus, 500);
+    assert.ok(health.error?.includes('model loader crashed'));
+  });
+
+  await withMockServer((_req, res) => {
+    res.writeHead(404, { 'Content-Type': 'text/plain' });
+    res.end('not found');
+  }, async (url) => {
+    const health = await probeLocalInferenceServer(url);
+    assert.equal(health.reachable, false);
+    assert.equal(health.failureKind, 'incompatible-api');
+  });
+
+  await withMockServer((req, res) => {
+    if (req.url === '/api/tags' || req.url === '/v1/models') {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end('<<<not-json>>>');
+      return;
+    }
+    res.writeHead(404);
+    res.end();
+  }, async (url) => {
+    const health = await probeLocalInferenceServer(url);
+    assert.equal(health.reachable, false);
+    assert.equal(health.failureKind, 'invalid-response');
+  });
+
+  const deadHealth = await probeLocalInferenceServer('http://127.0.0.1:1', { timeoutMs: 800 });
+  assert.equal(deadHealth.reachable, false);
+  assert.ok(deadHealth.failureKind === 'unreachable-or-cors' || deadHealth.failureKind === 'timeout');
+  assert.ok(deadHealth.remediation.length > 0);
+  passed++;
+  console.log('PASS: probeLocalInferenceServer handles Ollama, empty models, llama.cpp, HTTP 500, 404, invalid JSON, and offline port');
+
+  // 15. runLocalServerInference against real ephemeral Ollama and llama.cpp HTTP servers
+  await withMockServer((req, res) => {
+    let body = '';
+    req.on('data', (chunk) => { body += chunk; });
+    req.on('end', () => {
+      if (req.url === '/api/chat') {
+        const parsed = JSON.parse(body) as { model?: string };
+        if (parsed.model === 'fail-model') {
+          res.writeHead(404, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ error: 'model "fail-model" not found' }));
+          return;
+        }
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({
+          message: {
+            content: '### FILE: src/eda.py\n```python\nimport pandas as pd\ndf = pd.read_csv("data.csv")\nprint(df.describe())\n```\n',
+          },
+        }));
+        return;
+      }
+      if (req.url === '/v1/chat/completions') {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({
+          choices: [{ message: { content: '### FILE: src/train.py\n```python\nfrom sklearn.pipeline import Pipeline\n```\n' } }],
+        }));
+        return;
+      }
+      res.writeHead(404);
+      res.end();
+    });
+  }, async (url) => {
+    const emptyPrompt = await runLocalServerInference({
+      endpoint: url,
+      provider: 'ollama',
+      model: 'qwen2.5-coder:1.5b',
+      task: 'generate',
+      prompt: '   ',
+      activeFilePath: '',
+      selectedCode: '',
+      files: [],
+    });
+    assert.equal(emptyPrompt.ok, false);
+
+    const emptyModel = await runLocalServerInference({
+      endpoint: url,
+      provider: 'ollama',
+      model: '',
+      task: 'generate',
+      prompt: 'build eda',
+      activeFilePath: '',
+      selectedCode: '',
+      files: [],
+    });
+    assert.equal(emptyModel.ok, false);
+
+    const errRes = await runLocalServerInference({
+      endpoint: url,
+      provider: 'ollama',
+      model: 'fail-model',
+      task: 'generate',
+      prompt: 'build eda',
+      activeFilePath: '',
+      selectedCode: '',
+      files: [],
+    });
+    assert.equal(errRes.ok, false);
+    if (!errRes.ok) assert.ok(errRes.error.includes('not found'));
+
+    const ollamaRes = await runLocalServerInference({
+      endpoint: url,
+      provider: 'ollama',
+      model: 'qwen2.5-coder:1.5b',
+      task: 'generate',
+      prompt: 'create EDA script',
+      activeFilePath: '',
+      selectedCode: '',
+      files: [],
+    });
+    assert.equal(ollamaRes.ok, true);
+    if (ollamaRes.ok) {
+      assert.equal(ollamaRes.data.source, 'local-server');
+      assert.equal(ollamaRes.data.changes.length, 1);
+      assert.equal(ollamaRes.data.changes[0].path, 'src/eda.py');
+    }
+
+    const llamaRes = await runLocalServerInference({
+      endpoint: url,
+      provider: 'llamacpp',
+      model: 'qwen2.5-coder-1.5b-instruct-q4_k_m.gguf',
+      task: 'generate',
+      prompt: 'create sklearn pipeline',
+      activeFilePath: '',
+      selectedCode: '',
+      files: [],
+    });
+    assert.equal(llamaRes.ok, true);
+    if (llamaRes.ok) {
+      assert.equal(llamaRes.data.changes.length, 1);
+      assert.equal(llamaRes.data.changes[0].path, 'src/train.py');
+    }
+  });
+  passed++;
+  console.log('PASS: runLocalServerInference validates inputs, parses JSON errors, and extracts ### FILE: blocks from Ollama/llama.cpp');
+
+  // 16. LocalLlmEngine.java integrity checks (storage, truncation, GGUF magic, SHA-256 sidecar, cleanup, honest JNI gate)
+  test('LocalLlmEngine.java enforces storage check, truncation check, GGUF magic header, SHA-256 sidecar, and full cleanup', () => {
+    const javaSrc = fs.readFileSync(path.join('scripts', 'android-native', 'LocalLlmEngine.java'), 'utf8');
+    assert.ok(javaSrc.includes('hasValidGgufHeader'), 'Missing GGUF magic header check');
+    assert.ok(javaSrc.includes("magic[0] == 'G' && magic[1] == 'G' && magic[2] == 'U' && magic[3] == 'F'"));
+    assert.ok(javaSrc.includes('spec.approxMb + 256L'), 'Missing pre-download free-storage buffer check');
+    assert.ok(javaSrc.includes('total > 0L && received != total'), 'Missing truncated download verification');
+    assert.ok(javaSrc.includes('spec.fileName + ".sha256"'), 'Missing SHA-256 sidecar file handling');
+    assert.ok(javaSrc.includes('if (part.exists()) part.delete();'), 'Missing .part cleanup in deleteModel');
+    assert.ok(javaSrc.includes('if (shaFile.exists()) shaFile.delete();'), 'Missing .sha256 cleanup in deleteModel');
+    assert.ok(javaSrc.includes('if (!hasValidGgufHeader(modelFile))'), 'Missing GGUF check in runInference');
+    assert.ok(javaSrc.includes('if (!hasNativeLlamaRuntime(ctx))'), 'Missing honest missing-JNI gate');
+  });
+
+  console.log(`\nALL_ENGINEERING_TESTS_PASSED (${passed}/${passed})`);
+}
+
+void runAsyncTests().catch((err) => {
+  console.error('ENGINEERING_TESTS_FAILED:', err);
+  process.exit(1);
+});

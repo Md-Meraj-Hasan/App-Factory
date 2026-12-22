@@ -146,12 +146,26 @@ export const ProgrammingWorkspaceView: React.FC<ProgrammingWorkspaceViewProps> =
     models: DEFAULT_LOCAL_MODEL_CATALOG,
   });
   const [modelProgress, setModelProgress] = useState<{ modelId: string; percent: number; message: string } | null>(null);
-  const [localServerUrl, setLocalServerUrl] = useState('http://127.0.0.1:11434');
+  const [failedDownloads, setFailedDownloads] = useState<Record<string, string>>({});
+  const [localServerUrl, setLocalServerUrl] = useState(() => {
+    try {
+      return localStorage.getItem('naf_offline_server_url') || 'http://127.0.0.1:11434';
+    } catch {
+      return 'http://127.0.0.1:11434';
+    }
+  });
   const [localServerHealth, setLocalServerHealth] = useState<LocalServerHealth | null>(null);
-  const [selectedLocalModel, setSelectedLocalModel] = useState('');
+  const [selectedLocalModel, setSelectedLocalModel] = useState(() => {
+    try {
+      return localStorage.getItem('naf_offline_selected_model') || '';
+    } catch {
+      return '';
+    }
+  });
 
   const folderInputRef = useRef<HTMLInputElement | null>(null);
   const filesInputRef = useRef<HTMLInputElement | null>(null);
+  const inferenceAbortRef = useRef<AbortController | null>(null);
 
   const activeFile = useMemo(
     () => files.find((f) => f.path === activePath) || null,
@@ -238,13 +252,52 @@ export const ProgrammingWorkspaceView: React.FC<ProgrammingWorkspaceViewProps> =
     }
   };
 
+  useEffect(() => {
+    try {
+      localStorage.setItem('naf_offline_server_url', localServerUrl);
+    } catch {
+      // Ignore storage quota / privacy mode errors
+    }
+  }, [localServerUrl]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem('naf_offline_selected_model', selectedLocalModel);
+    } catch {
+      // Ignore storage quota / privacy mode errors
+    }
+  }, [selectedLocalModel]);
+
+  useEffect(() => {
+    return () => {
+      inferenceAbortRef.current?.abort();
+    };
+  }, []);
+
+  const handleCancelActiveRequest = () => {
+    inferenceAbortRef.current?.abort();
+    inferenceAbortRef.current = null;
+  };
+
+  const handleDisconnectLocalServer = () => {
+    handleCancelActiveRequest();
+    setLocalServerHealth(null);
+    onNotify('Disconnected local inference server status.');
+  };
+
   const handleDownloadModel = async (modelId: string) => {
     setBusy(`dl-${modelId}`);
     setErrorMsg(null);
+    setFailedDownloads((prev) => {
+      const next = { ...prev };
+      delete next[modelId];
+      return next;
+    });
     setModelProgress({ modelId, percent: 0, message: `Starting ${modelId} download…` });
     try {
       const res = await downloadLocalGgufModel(modelId);
       if (!res.ok) {
+        setFailedDownloads((prev) => ({ ...prev, [modelId]: res.error }));
         setErrorMsg(res.error);
         setModelProgress(null);
         return;
@@ -261,6 +314,11 @@ export const ProgrammingWorkspaceView: React.FC<ProgrammingWorkspaceViewProps> =
     try {
       const ok = await deleteLocalGgufModel(modelId);
       if (ok) {
+        setFailedDownloads((prev) => {
+          const next = { ...prev };
+          delete next[modelId];
+          return next;
+        });
         onNotify(`Deleted local model ${modelId}.`);
         await refreshLocalRuntime();
       } else {
@@ -271,21 +329,42 @@ export const ProgrammingWorkspaceView: React.FC<ProgrammingWorkspaceViewProps> =
     }
   };
 
-  const handleCheckLocalServer = async () => {
+  const handleCheckLocalServer = async (endpointOverride?: string) => {
+    const targetUrl = (endpointOverride ?? localServerUrl).trim();
+    if (endpointOverride !== undefined) {
+      setLocalServerUrl(endpointOverride);
+    }
+    inferenceAbortRef.current?.abort();
+    const controller = new AbortController();
+    inferenceAbortRef.current = controller;
+
     setBusy('probe-server');
     setErrorMsg(null);
     try {
-      const health = await probeLocalInferenceServer(localServerUrl);
+      const health = await probeLocalInferenceServer(targetUrl, { signal: controller.signal });
       setLocalServerHealth(health);
       if (health.reachable) {
-        if (health.models.length > 0 && !selectedLocalModel) {
-          setSelectedLocalModel(health.models[0]);
+        if (health.models.length > 0) {
+          setSelectedLocalModel((prev) =>
+            health.models.includes(prev) ? prev : health.models[0]
+          );
+          onNotify(
+            `Connected to local ${health.provider} server (${health.models.length} model(s), ${health.latencyMs ?? 0} ms).`
+          );
+        } else {
+          setSelectedLocalModel('');
+          setErrorMsg(
+            health.error || 'Server is online, but zero models are installed yet.'
+          );
         }
-        onNotify(`Connected to local ${health.provider} server (${health.models.length} model(s)).`);
       } else {
+        setSelectedLocalModel('');
         setErrorMsg(health.error || 'Local inference server not reachable.');
       }
     } finally {
+      if (inferenceAbortRef.current === controller) {
+        inferenceAbortRef.current = null;
+      }
       setBusy(null);
     }
   };
@@ -799,7 +878,16 @@ export const ProgrammingWorkspaceView: React.FC<ProgrammingWorkspaceViewProps> =
       } else {
         // Offline AI: STRICTLY requires a genuine local model server or native llama.cpp runtime.
         // Never pretends rule-based templates are AI output.
-        if (localServerHealth?.reachable && localServerHealth.provider !== 'unknown' && selectedLocalModel) {
+        if (
+          localServerHealth?.reachable &&
+          localServerHealth.provider !== 'unknown' &&
+          localServerHealth.models.length > 0 &&
+          selectedLocalModel &&
+          localServerHealth.models.includes(selectedLocalModel)
+        ) {
+          inferenceAbortRef.current?.abort();
+          const controller = new AbortController();
+          inferenceAbortRef.current = controller;
           const res = await runLocalServerInference({
             endpoint: localServerHealth.endpoint,
             provider: localServerHealth.provider,
@@ -809,7 +897,11 @@ export const ProgrammingWorkspaceView: React.FC<ProgrammingWorkspaceViewProps> =
             activeFilePath: activePath,
             selectedCode: task === 'modify_selection' ? selectedSnippet : '',
             files: contextFiles,
+            signal: controller.signal,
           });
+          if (inferenceAbortRef.current === controller) {
+            inferenceAbortRef.current = null;
+          }
           if (!res.ok) {
             setErrorMsg(res.error);
             return;
@@ -825,10 +917,17 @@ export const ProgrammingWorkspaceView: React.FC<ProgrammingWorkspaceViewProps> =
           return;
         }
 
+        if (localServerHealth?.reachable && localServerHealth.models.length === 0) {
+          setErrorMsg(
+            `Connected to ${localServerHealth.provider}, but no model is installed yet. Pull a model (e.g., ollama pull qwen2.5-coder:1.5b) and tap Connect again.`
+          );
+          return;
+        }
+
         setErrorMsg(
           localStatus.nativeRuntimePresent
-            ? 'Native runtime detected, but JNI binding verification is pending on a physical device. Connect a local 127.0.0.1 Ollama/llama.cpp server below, or switch to Online AI.'
-            : 'No genuine local AI model runtime is active right now. Connect a local 127.0.0.1 Ollama/llama.cpp server in the Offline Model panel (or use the deterministic Static Check for syntax/ML checks without AI, or switch to Online AI).'
+            ? 'Native runtime detected, but JNI binding verification is pending on a physical device. Connect a local Ollama/llama.cpp server below (Offline Mode never switches to cloud AI).'
+            : 'No verified local AI model server is connected. Connect Ollama or llama.cpp below (Offline Mode never silently calls cloud AI), or switch to Online AI explicitly.'
         );
       }
     } finally {
@@ -1540,22 +1639,33 @@ export const ProgrammingWorkspaceView: React.FC<ProgrammingWorkspaceViewProps> =
             <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 space-y-3 text-[11px]">
               <div className="flex items-center justify-between gap-2">
                 <span className="font-semibold text-slate-900 dark:text-slate-100">
-                  Local AI Model Runtime (No Termux / PC Mandatory)
+                  Local AI Model Runtime
                 </span>
-                {inApk && (
-                  <button
-                    type="button"
-                    onClick={() => void refreshLocalRuntime()}
-                    disabled={busy !== null}
-                    className="inline-flex items-center gap-1 px-2 py-1 rounded border border-slate-300 dark:border-slate-700 cursor-pointer"
-                  >
-                    <RefreshCw className="w-3 h-3" />
-                    Check
-                  </button>
-                )}
+                <div className="flex items-center gap-1.5">
+                  <span className="px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-700 dark:text-amber-300 font-mono text-[9px] uppercase tracking-wide">
+                    No Cloud Fallback
+                  </span>
+                  {inApk && (
+                    <button
+                      type="button"
+                      onClick={() => void refreshLocalRuntime()}
+                      disabled={busy !== null}
+                      className="inline-flex items-center gap-1 px-2 py-1 rounded border border-slate-300 dark:border-slate-700 cursor-pointer"
+                    >
+                      <RefreshCw className="w-3 h-3" />
+                      Check
+                    </button>
+                  )}
+                </div>
               </div>
 
               <p className="text-slate-600 dark:text-slate-400">{localStatus.runtimeDetail}</p>
+
+              {!localStatus.nativeRuntimePresent && (
+                <div className="p-2 rounded-lg bg-amber-500/10 border border-amber-500/30 text-amber-800 dark:text-amber-200 text-[10px]">
+                  Embedded <code>libllama_jni.so</code> is not packaged in this APK build yet. Downloaded GGUF files are stored and verified locally, and real offline inference runs via a connected Ollama or llama.cpp server below.
+                </div>
+              )}
 
               {localStatus.totalRamMb > 0 && (
                 <div className="font-mono text-[10px] text-slate-500">
@@ -1565,45 +1675,57 @@ export const ProgrammingWorkspaceView: React.FC<ProgrammingWorkspaceViewProps> =
 
               {/* Downloadable GGUF Model Catalog */}
               <div className="space-y-1.5">
-                {localStatus.models.map((m) => (
-                  <div
-                    key={m.id}
-                    className="p-2 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 flex items-center justify-between gap-2"
-                  >
-                    <div className="min-w-0">
-                      <div className="font-medium text-slate-900 dark:text-slate-100 truncate">{m.displayName}</div>
-                      <div className="text-[10px] text-slate-500">
-                        ~{m.approxMb} MB · Min {Math.round(m.minRamMb / 1024)} GB RAM
-                      </div>
-                    </div>
-                    {m.installed ? (
-                      <button
-                        type="button"
-                        onClick={() => void handleDeleteModel(m.id)}
-                        disabled={busy !== null}
-                        className="p-1.5 text-rose-500 hover:bg-rose-500/10 rounded cursor-pointer"
-                        title="Delete model"
-                      >
-                        <Trash2 className="w-3.5 h-3.5" />
-                      </button>
-                    ) : (
-                      <button
-                        type="button"
-                        onClick={() => void handleDownloadModel(m.id)}
-                        disabled={!inApk || busy !== null}
-                        className="inline-flex items-center gap-1 px-2 py-1 rounded border border-teal-500/40 text-teal-700 dark:text-teal-300 disabled:opacity-40 cursor-pointer shrink-0"
-                        title={inApk ? 'Download GGUF model when online' : 'Available inside the Android APK'}
-                      >
-                        {busy === `dl-${m.id}` ? (
-                          <Loader2 className="w-3 h-3 animate-spin" />
+                {localStatus.models.map((m) => {
+                  const dlError = failedDownloads[m.id];
+                  return (
+                    <div
+                      key={m.id}
+                      className="p-2 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 space-y-1.5"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="min-w-0">
+                          <div className="font-medium text-slate-900 dark:text-slate-100 truncate">{m.displayName}</div>
+                          <div className="text-[10px] text-slate-500">
+                            ~{m.approxMb} MB · Min {Math.round(m.minRamMb / 1024)} GB RAM
+                            {m.installed ? ' · Installed' : ''}
+                          </div>
+                        </div>
+                        {m.installed ? (
+                          <button
+                            type="button"
+                            onClick={() => void handleDeleteModel(m.id)}
+                            disabled={busy !== null}
+                            className="p-1.5 text-rose-500 hover:bg-rose-500/10 rounded cursor-pointer"
+                            title="Delete model and sidecars"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
                         ) : (
-                          <Download className="w-3 h-3" />
+                          <button
+                            type="button"
+                            onClick={() => void handleDownloadModel(m.id)}
+                            disabled={!inApk || busy !== null}
+                            className="inline-flex items-center gap-1 px-2 py-1 rounded border border-teal-500/40 text-teal-700 dark:text-teal-300 disabled:opacity-40 cursor-pointer shrink-0"
+                            title={inApk ? 'Download GGUF model when online' : 'Available inside the Android APK'}
+                          >
+                            {busy === `dl-${m.id}` ? (
+                              <Loader2 className="w-3 h-3 animate-spin" />
+                            ) : (
+                              <Download className="w-3 h-3" />
+                            )}
+                            {dlError ? 'Retry' : 'Get'}
+                          </button>
                         )}
-                        Get
-                      </button>
-                    )}
-                  </div>
-                ))}
+                      </div>
+                      {dlError && (
+                        <div className="text-[10px] text-rose-600 dark:text-rose-400 flex items-start gap-1">
+                          <AlertCircle className="w-3 h-3 shrink-0 mt-0.5" />
+                          <span>{dlError}</span>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
               </div>
 
               {modelProgress && busy?.startsWith('dl-') && (
@@ -1621,11 +1743,54 @@ export const ProgrammingWorkspaceView: React.FC<ProgrammingWorkspaceViewProps> =
                 </div>
               )}
 
-              {/* Optional Local Loopback Server (Ollama / llama.cpp) */}
+              {/* Local Inference Server (Ollama / llama.cpp) */}
               <div className="pt-2 border-t border-slate-200 dark:border-slate-800 space-y-2">
-                <div className="font-medium text-slate-800 dark:text-slate-200">
-                  Local Loopback Inference Server (Ollama / llama.cpp)
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-medium text-slate-800 dark:text-slate-200">
+                    Local Inference Server (Ollama / llama.cpp)
+                  </span>
+                  {localServerHealth?.reachable && (
+                    <button
+                      type="button"
+                      onClick={handleDisconnectLocalServer}
+                      className="text-[10px] text-slate-500 hover:text-rose-500 cursor-pointer"
+                    >
+                      Disconnect
+                    </button>
+                  )}
                 </div>
+
+                <p className="text-[10px] text-slate-500 dark:text-slate-400">
+                  On a phone, <code>127.0.0.1</code> points to the phone itself—not your PC. Use your PC Wi-Fi IP (e.g. <code>http://192.168.1.25:11434</code>) or <code>10.0.2.2</code> on Android Emulator.
+                </p>
+
+                <div className="flex flex-wrap gap-1">
+                  <button
+                    type="button"
+                    onClick={() => void handleCheckLocalServer('http://127.0.0.1:11434')}
+                    disabled={busy !== null}
+                    className="px-1.5 py-0.5 rounded border border-slate-200 dark:border-slate-700 font-mono text-[10px] hover:border-teal-500/50 cursor-pointer disabled:opacity-40"
+                  >
+                    127.0.0.1:11434
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void handleCheckLocalServer('http://10.0.2.2:11434')}
+                    disabled={busy !== null}
+                    className="px-1.5 py-0.5 rounded border border-slate-200 dark:border-slate-700 font-mono text-[10px] hover:border-teal-500/50 cursor-pointer disabled:opacity-40"
+                  >
+                    10.0.2.2:11434
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void handleCheckLocalServer('http://127.0.0.1:8080')}
+                    disabled={busy !== null}
+                    className="px-1.5 py-0.5 rounded border border-slate-200 dark:border-slate-700 font-mono text-[10px] hover:border-teal-500/50 cursor-pointer disabled:opacity-40"
+                  >
+                    127.0.0.1:8080
+                  </button>
+                </div>
+
                 <div className="flex gap-1.5">
                   <input
                     type="text"
@@ -1634,25 +1799,63 @@ export const ProgrammingWorkspaceView: React.FC<ProgrammingWorkspaceViewProps> =
                     placeholder="http://127.0.0.1:11434"
                     className="flex-1 min-w-0 px-2.5 py-1.5 font-mono rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700"
                   />
-                  <button
-                    type="button"
-                    onClick={() => void handleCheckLocalServer()}
-                    disabled={busy !== null}
-                    className="px-2.5 py-1.5 font-medium rounded-lg border border-slate-300 dark:border-slate-700 hover:bg-white dark:hover:bg-slate-800 cursor-pointer shrink-0"
-                  >
-                    {busy === 'probe-server' ? 'Checking…' : 'Connect'}
-                  </button>
+                  {busy === 'probe-server' ? (
+                    <button
+                      type="button"
+                      onClick={handleCancelActiveRequest}
+                      className="px-2.5 py-1.5 font-medium rounded-lg border border-rose-400 text-rose-600 dark:text-rose-400 cursor-pointer shrink-0"
+                    >
+                      Cancel
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => void handleCheckLocalServer()}
+                      disabled={busy !== null}
+                      className="px-2.5 py-1.5 font-medium rounded-lg border border-slate-300 dark:border-slate-700 hover:bg-white dark:hover:bg-slate-800 cursor-pointer shrink-0 disabled:opacity-40"
+                    >
+                      Connect
+                    </button>
+                  )}
                 </div>
-                {localServerHealth?.reachable && (
-                  <div className="space-y-1">
-                    <div className="font-mono text-[10px] text-teal-600 dark:text-teal-400">
-                      Connected ({localServerHealth.provider}) · {localServerHealth.models.length} model(s)
+
+                {localServerHealth && (
+                  <div className="p-2.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 space-y-2">
+                    <div className="flex items-center justify-between gap-2 font-mono text-[10px]">
+                      <span
+                        className={
+                          localServerHealth.reachable && localServerHealth.models.length > 0
+                            ? 'text-teal-600 dark:text-teal-400'
+                            : localServerHealth.reachable
+                              ? 'text-amber-600 dark:text-amber-400'
+                              : 'text-rose-600 dark:text-rose-400'
+                        }
+                      >
+                        {localServerHealth.reachable && localServerHealth.models.length > 0
+                          ? `Connected (${localServerHealth.provider}) · ${localServerHealth.models.length} model(s)`
+                          : localServerHealth.reachable
+                            ? `Online (${localServerHealth.provider}) · No models installed`
+                            : `Disconnected (${localServerHealth.failureKind || 'error'})`}
+                      </span>
+                      <span className="text-slate-400 shrink-0">
+                        {localServerHealth.endpointScope === 'device-loopback'
+                          ? 'Device Loopback'
+                          : localServerHealth.endpointScope === 'emulator-host'
+                            ? 'Emulator Host PC'
+                            : localServerHealth.endpointScope === 'lan-server'
+                              ? 'Local Wi-Fi LAN'
+                              : 'Invalid URL'}
+                        {typeof localServerHealth.latencyMs === 'number'
+                          ? ` · ${localServerHealth.latencyMs}ms`
+                          : ''}
+                      </span>
                     </div>
-                    {localServerHealth.models.length > 0 && (
+
+                    {localServerHealth.reachable && localServerHealth.models.length > 0 && (
                       <select
                         value={selectedLocalModel}
                         onChange={(e) => setSelectedLocalModel(e.target.value)}
-                        className="w-full px-2.5 py-1.5 font-mono rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700"
+                        className="w-full px-2.5 py-1.5 font-mono rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-700"
                       >
                         {localServerHealth.models.map((mn) => (
                           <option key={mn} value={mn}>
@@ -1660,6 +1863,35 @@ export const ProgrammingWorkspaceView: React.FC<ProgrammingWorkspaceViewProps> =
                           </option>
                         ))}
                       </select>
+                    )}
+
+                    {/* Connection Diagnostic Checks */}
+                    {localServerHealth.checks.length > 0 && (
+                      <div className="space-y-1 pt-1 border-t border-slate-100 dark:border-slate-800">
+                        {localServerHealth.checks.map((chk) => (
+                          <div key={chk.id} className="flex items-start gap-1.5 text-[10px]">
+                            <span className={chk.ok ? 'text-teal-500' : 'text-rose-500'}>
+                              {chk.ok ? '✓' : '✗'}
+                            </span>
+                            <span className="text-slate-600 dark:text-slate-300">
+                              <strong className="font-medium text-slate-800 dark:text-slate-200">{chk.label}:</strong>{' '}
+                              {chk.detail}
+                            </span>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+
+                    {/* Actionable Remediation */}
+                    {localServerHealth.remediation.length > 0 && (
+                      <div className="pt-1 border-t border-slate-100 dark:border-slate-800 space-y-0.5 text-[10px] text-slate-500 dark:text-slate-400">
+                        <div className="font-medium text-slate-700 dark:text-slate-300">Next steps:</div>
+                        {localServerHealth.remediation.map((step, idx) => (
+                          <div key={idx} className="font-mono break-words">
+                            • {step}
+                          </div>
+                        ))}
+                      </div>
                     )}
                   </div>
                 )}
@@ -1740,18 +1972,29 @@ export const ProgrammingWorkspaceView: React.FC<ProgrammingWorkspaceViewProps> =
                 />
                 Read related project files
               </label>
-              <button
-                type="submit"
-                disabled={!prompt.trim() || busy !== null}
-                className="inline-flex items-center gap-1.5 px-4 py-2 font-medium text-white bg-teal-600 hover:bg-teal-500 rounded-lg disabled:opacity-40 cursor-pointer"
-              >
-                {busy === 'assistant' ? (
-                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                ) : (
-                  <Sparkles className="w-3.5 h-3.5" />
+              <div className="flex items-center gap-2">
+                {busy === 'assistant' && mode === 'offline' && (
+                  <button
+                    type="button"
+                    onClick={handleCancelActiveRequest}
+                    className="px-3 py-2 font-medium rounded-lg border border-rose-400 text-rose-600 dark:text-rose-400 cursor-pointer"
+                  >
+                    Cancel
+                  </button>
                 )}
-                {task === 'fix' ? 'Analyze & Propose Fix' : task === 'explain' ? 'Explain Code' : 'Generate Code'}
-              </button>
+                <button
+                  type="submit"
+                  disabled={!prompt.trim() || busy !== null}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 font-medium text-white bg-teal-600 hover:bg-teal-500 rounded-lg disabled:opacity-40 cursor-pointer"
+                >
+                  {busy === 'assistant' ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <Sparkles className="w-3.5 h-3.5" />
+                  )}
+                  {task === 'fix' ? 'Analyze & Propose Fix' : task === 'explain' ? 'Explain Code' : 'Generate Code'}
+                </button>
+              </div>
             </div>
           </form>
 

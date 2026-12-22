@@ -292,6 +292,17 @@ public class LocalLlmEngine {
         );
     }
 
+    private static boolean hasValidGgufHeader(File file) {
+        if (file == null || !file.exists() || file.length() < 4L) return false;
+        try (FileInputStream fis = new FileInputStream(file)) {
+            byte[] magic = new byte[4];
+            int n = fis.read(magic);
+            return n == 4 && magic[0] == 'G' && magic[1] == 'G' && magic[2] == 'U' && magic[3] == 'F';
+        } catch (Exception ignored) {
+            return false;
+        }
+    }
+
     public static ModelResult downloadModel(Context ctx, String modelId, ProgressCallback cb) {
         ModelSpec spec = CATALOG.get(modelId);
         if (spec == null) {
@@ -305,7 +316,22 @@ public class LocalLlmEngine {
         if (!isSafeChild(dir, target)) {
             return new ModelResult(false, "", 0L, "", "Rejected unsafe destination path.");
         }
+        // Check available device storage before starting multi-hundred-MB download
+        try {
+            StatFs stat = new StatFs(Environment.getDataDirectory().getPath());
+            long freeBytes = stat.getAvailableBlocksLong() * stat.getBlockSizeLong();
+            long requiredBytes = (spec.approxMb + 256L) * 1024L * 1024L;
+            if (freeBytes < requiredBytes) {
+                return new ModelResult(false, "", 0L, "",
+                        "Insufficient free storage: need ~" + (spec.approxMb + 256L)
+                                + " MB free (model + 256 MB buffer), but only "
+                                + (freeBytes / (1024L * 1024L)) + " MB is available.");
+            }
+        } catch (Exception ignored) {
+        }
+
         File tmp = new File(dir, spec.fileName + ".part");
+        File shaFile = new File(dir, spec.fileName + ".sha256");
         HttpURLConnection conn = null;
         try {
             URL current = new URL(spec.downloadUrl);
@@ -366,6 +392,19 @@ public class LocalLlmEngine {
                         }
                     }
                 }
+                out.flush();
+            }
+
+            // Integrity checks: reject truncated downloads and non-GGUF payloads
+            if (total > 0L && received != total) {
+                tmp.delete();
+                return new ModelResult(false, "", 0L, "",
+                        "Incomplete download detected (received " + received + " of " + total + " bytes). Tap Retry to download again.");
+            }
+            if (!hasValidGgufHeader(tmp)) {
+                tmp.delete();
+                return new ModelResult(false, "", 0L, "",
+                        "Downloaded file failed GGUF header integrity check (expected 'GGUF' magic bytes).");
             }
 
             if (target.exists()) target.delete();
@@ -373,8 +412,12 @@ public class LocalLlmEngine {
                 return new ModelResult(false, "", 0L, "", "Failed moving downloaded GGUF file into place.");
             }
             String sha = computeSha256(target);
+            try (FileOutputStream sf = new FileOutputStream(shaFile)) {
+                sf.write((sha + "  " + spec.fileName + "\n").getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            } catch (Exception ignored) {
+            }
             if (cb != null) {
-                cb.onProgress(modelId, 100, "Installed " + spec.fileName + " (SHA-256: " + sha.substring(0, 12) + "...)");
+                cb.onProgress(modelId, 100, "Installed & verified " + spec.fileName + " (SHA-256: " + sha.substring(0, 12) + "...)");
             }
             return new ModelResult(true, target.getAbsolutePath(), target.length(), sha, null);
         } catch (Exception e) {
@@ -391,6 +434,10 @@ public class LocalLlmEngine {
         File dir = modelsDir(ctx);
         File target = new File(dir, spec.fileName);
         if (!isSafeChild(dir, target)) return false;
+        File part = new File(dir, spec.fileName + ".part");
+        File shaFile = new File(dir, spec.fileName + ".sha256");
+        if (part.exists()) part.delete();
+        if (shaFile.exists()) shaFile.delete();
         return !target.exists() || target.delete();
     }
 
@@ -407,6 +454,10 @@ public class LocalLlmEngine {
         if (!modelFile.exists() || modelFile.length() < 1024L * 1024L) {
             return new ModelResult(false, "", 0L, "",
                     "Model file '" + spec.fileName + "' is not downloaded yet. Download it when online first.");
+        }
+        if (!hasValidGgufHeader(modelFile)) {
+            return new ModelResult(false, modelFile.getAbsolutePath(), modelFile.length(), "",
+                    "Local model file '" + spec.fileName + "' failed GGUF header validation and may be corrupted. Delete and re-download it.");
         }
         if (!hasNativeLlamaRuntime(ctx)) {
             return new ModelResult(false, modelFile.getAbsolutePath(), modelFile.length(), "",

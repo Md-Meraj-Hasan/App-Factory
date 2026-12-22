@@ -76,11 +76,37 @@ export interface LocalAiRuntimeStatus {
   models: LocalModelCatalogItem[];
 }
 
+export type LocalEndpointScope = 'device-loopback' | 'emulator-host' | 'lan-server' | 'invalid';
+
+export type LocalServerFailureKind =
+  | 'invalid-url'
+  | 'public-host-blocked'
+  | 'mixed-content-risk'
+  | 'timeout'
+  | 'unreachable-or-cors'
+  | 'http-error'
+  | 'incompatible-api'
+  | 'no-models-installed'
+  | 'invalid-response';
+
+export interface LocalServerCheck {
+  id: string;
+  label: string;
+  ok: boolean;
+  detail: string;
+}
+
 export interface LocalServerHealth {
   reachable: boolean;
   provider: 'ollama' | 'llamacpp' | 'unknown';
   endpoint: string;
+  endpointScope: LocalEndpointScope;
   models: string[];
+  latencyMs?: number;
+  httpStatus?: number;
+  failureKind?: LocalServerFailureKind;
+  checks: LocalServerCheck[];
+  remediation: string[];
   error?: string;
 }
 
@@ -202,64 +228,528 @@ export async function runOnlineWorkspaceAssistant(params: {
   };
 }
 
-function isAllowedLoopbackEndpoint(raw: string): boolean {
+export interface EndpointClassification {
+  ok: boolean;
+  endpoint: string;
+  scope: LocalEndpointScope;
+  error?: string;
+  remediation: string[];
+}
+
+function isRfc1918Ipv4(host: string): boolean {
+  const parts = host.split('.');
+  if (parts.length !== 4) return false;
+  const nums = parts.map((p) => (/^\d{1,3}$/.test(p) ? Number(p) : -1));
+  if (nums.some((n) => n < 0 || n > 255)) return false;
+  const [a, b] = nums;
+  if (a === 10) return true;
+  if (a === 192 && b === 168) return true;
+  if (a === 172 && b >= 16 && b <= 31) return true;
+  return false;
+}
+
+export function classifyLocalEndpoint(raw: string): EndpointClassification {
+  const endpoint = raw.trim().replace(/\/+$/, '');
+  if (!endpoint) {
+    return {
+      ok: false,
+      endpoint: '',
+      scope: 'invalid',
+      error: 'Enter a local inference server URL such as http://127.0.0.1:11434.',
+      remediation: [
+        'For Ollama on the same device: http://127.0.0.1:11434',
+        'For Android Emulator connecting to PC: http://10.0.2.2:11434',
+        'For a phone connecting to PC on Wi-Fi: http://<PC-LAN-IP>:11434',
+      ],
+    };
+  }
+
+  let parsed: URL;
   try {
-    const u = new URL(raw.trim());
-    if (u.protocol !== 'http:' && u.protocol !== 'https:') return false;
-    return u.hostname === '127.0.0.1' || u.hostname === 'localhost';
+    parsed = new URL(endpoint);
   } catch {
-    return false;
+    return {
+      ok: false,
+      endpoint,
+      scope: 'invalid',
+      error: `Invalid server URL "${endpoint}". Include http:// or https:// and a valid host.`,
+      remediation: [
+        'Example Ollama URL: http://127.0.0.1:11434',
+        'Example llama.cpp URL: http://127.0.0.1:8080',
+      ],
+    };
+  }
+
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    return {
+      ok: false,
+      endpoint,
+      scope: 'invalid',
+      error: `Unsupported URL scheme "${parsed.protocol}". Only http:// and https:// are allowed.`,
+      remediation: ['Use http://127.0.0.1:11434 (Ollama) or http://127.0.0.1:8080 (llama.cpp).'],
+    };
+  }
+
+  const host = parsed.hostname.toLowerCase();
+  if (host === '127.0.0.1' || host === 'localhost' || host === '::1' || host === '[::1]') {
+    return { ok: true, endpoint, scope: 'device-loopback', remediation: [] };
+  }
+  if (host === '10.0.2.2' || host === '10.0.3.2') {
+    return { ok: true, endpoint, scope: 'emulator-host', remediation: [] };
+  }
+  if (isRfc1918Ipv4(host) || host.endsWith('.local')) {
+    return { ok: true, endpoint, scope: 'lan-server', remediation: [] };
+  }
+
+  return {
+    ok: false,
+    endpoint,
+    scope: 'invalid',
+    error: `Blocked public host "${parsed.hostname}". Offline Mode only allows loopback (127.0.0.1/localhost), emulator host (10.0.2.2), or private LAN addresses.`,
+    remediation: [
+      'Use http://127.0.0.1:11434 when Ollama/llama.cpp runs on this same device.',
+      'Use a private Wi-Fi IP (e.g., 192.168.1.25:11434) when connecting to your PC.',
+      'Switch to Online AI if you want cloud inference.',
+    ],
+  };
+}
+
+function buildScopeRemediation(scope: LocalEndpointScope, isMixedContent: boolean): string[] {
+  const steps: string[] = [];
+  if (isMixedContent) {
+    steps.push(
+      'This app is loaded over HTTPS while the server URL uses HTTP. Browsers often block mixed HTTP requests—use the Android APK or an HTTPS local proxy.'
+    );
+  }
+  if (scope === 'device-loopback') {
+    steps.push('On a phone, 127.0.0.1 refers to the phone itself—not your PC. Use your PC Wi-Fi IP (e.g., 192.168.x.x:11434) if Ollama runs on a computer.');
+    steps.push('Start Ollama with: ollama serve (or llama-server -m model.gguf --port 8080).');
+  } else if (scope === 'emulator-host') {
+    steps.push('Start Ollama on your host PC bound to all interfaces: OLLAMA_HOST=0.0.0.0:11434 ollama serve');
+    steps.push('Ensure your PC firewall allows TCP port 11434 (or 8080 for llama.cpp).');
+  } else if (scope === 'lan-server') {
+    steps.push('Confirm your phone and PC are on the same Wi-Fi network.');
+    steps.push('Bind Ollama to LAN: OLLAMA_HOST=0.0.0.0:11434 OLLAMA_ORIGINS=* ollama serve');
+    steps.push('Allow incoming port 11434 (or 8080) in your PC firewall.');
+  }
+  return steps;
+}
+
+function createCombinedSignal(
+  timeoutMs: number,
+  externalSignal?: AbortSignal
+): { signal: AbortSignal; cleanup: () => void; wasTimeout: () => boolean } {
+  const controller = new AbortController();
+  let timedOut = false;
+  const timer = setTimeout(() => {
+    timedOut = true;
+    controller.abort(new Error(`Request timed out after ${Math.round(timeoutMs / 1000)}s.`));
+  }, timeoutMs);
+
+  const onExternalAbort = () => {
+    controller.abort(externalSignal?.reason ?? new Error('Request cancelled.'));
+  };
+  if (externalSignal) {
+    if (externalSignal.aborted) {
+      onExternalAbort();
+    } else {
+      externalSignal.addEventListener('abort', onExternalAbort, { once: true });
+    }
+  }
+
+  return {
+    signal: controller.signal,
+    wasTimeout: () => timedOut,
+    cleanup: () => {
+      clearTimeout(timer);
+      if (externalSignal) {
+        externalSignal.removeEventListener('abort', onExternalAbort);
+      }
+    },
+  };
+}
+
+async function readServerErrorDetail(res: Response): Promise<string> {
+  try {
+    const text = (await res.text()).trim();
+    if (!text) return '';
+    try {
+      const parsed = JSON.parse(text) as { error?: string | { message?: string }; message?: string };
+      if (typeof parsed.error === 'string' && parsed.error.trim()) return parsed.error.trim();
+      if (parsed.error && typeof parsed.error === 'object' && typeof parsed.error.message === 'string') {
+        return parsed.error.message.trim();
+      }
+      if (typeof parsed.message === 'string' && parsed.message.trim()) return parsed.message.trim();
+    } catch {
+      // Fall back to plain text excerpt
+    }
+    return text.slice(0, 180);
+  } catch {
+    return '';
   }
 }
 
-export async function probeLocalInferenceServer(rawEndpoint: string): Promise<LocalServerHealth> {
-  const endpoint = rawEndpoint.trim().replace(/\/+$/, '');
-  if (!isAllowedLoopbackEndpoint(endpoint)) {
+export async function probeLocalInferenceServer(
+  rawEndpoint: string,
+  options?: { timeoutMs?: number; signal?: AbortSignal }
+): Promise<LocalServerHealth> {
+  const classification = classifyLocalEndpoint(rawEndpoint);
+  const endpoint = classification.endpoint;
+  const checks: LocalServerCheck[] = [];
+
+  if (!classification.ok) {
+    checks.push({
+      id: 'endpoint',
+      label: 'Endpoint validation',
+      ok: false,
+      detail: classification.error || 'Invalid local endpoint.',
+    });
     return {
       reachable: false,
       provider: 'unknown',
       endpoint,
+      endpointScope: classification.scope,
       models: [],
-      error: 'Only local loopback endpoints (http://127.0.0.1:... or http://localhost:...) are allowed for offline inference.',
+      failureKind: endpoint.startsWith('http') && !classification.error?.includes('Invalid') && !classification.error?.includes('Unsupported')
+        ? 'public-host-blocked'
+        : 'invalid-url',
+      checks,
+      remediation: classification.remediation,
+      error: classification.error,
     };
   }
 
-  // Try Ollama /api/tags first
-  try {
-    const res = await fetch(`${endpoint}/api/tags`, { signal: AbortSignal.timeout(4000) });
-    if (res.ok) {
-      const json = (await res.json()) as { models?: Array<{ name?: string }> };
-      const models = (json.models || []).map((m) => m.name || '').filter(Boolean);
-      return { reachable: true, provider: 'ollama', endpoint, models };
-    }
-  } catch {
-    // Fall through to llama.cpp / OpenAI-compatible check
+  checks.push({
+    id: 'endpoint',
+    label: 'Endpoint validation',
+    ok: true,
+    detail: `Allowed scope: ${classification.scope}.`,
+  });
+
+  const isMixedContent =
+    typeof window !== 'undefined' &&
+    window.location?.protocol === 'https:' &&
+    endpoint.startsWith('http://');
+
+  if (isMixedContent) {
+    checks.push({
+      id: 'transport',
+      label: 'Browser HTTPS transport',
+      ok: false,
+      detail: 'HTTPS page targeting HTTP local server (may be blocked as mixed content by browser).',
+    });
+  } else {
+    checks.push({
+      id: 'transport',
+      label: 'Transport compatibility',
+      ok: true,
+      detail: endpoint.startsWith('https://') ? 'HTTPS endpoint.' : 'Direct HTTP local connection.',
+    });
   }
 
-  // Try llama.cpp server /v1/models
-  try {
-    const res = await fetch(`${endpoint}/v1/models`, { signal: AbortSignal.timeout(4000) });
-    if (res.ok) {
-      const json = (await res.json()) as { data?: Array<{ id?: string }> };
-      const models = (json.data || []).map((m) => m.id || '').filter(Boolean);
-      return { reachable: true, provider: 'llamacpp', endpoint, models };
+  const timeoutMs = options?.timeoutMs ?? 4500;
+  const startedAt = Date.now();
+  let lastHttpStatus: number | undefined;
+  let lastHttpDetail = '';
+  let anyResponseReceived = false;
+  let sawInvalidJson = false;
+  let lastFailureKind: LocalServerFailureKind | undefined;
+  let lastNetworkErr = '';
+
+  // 1) Probe Ollama /api/tags
+  {
+    const { signal, cleanup, wasTimeout } = createCombinedSignal(timeoutMs, options?.signal);
+    try {
+      const res = await fetch(`${endpoint}/api/tags`, { signal });
+      anyResponseReceived = true;
+      lastHttpStatus = res.status;
+      if (res.ok) {
+        let json: unknown;
+        try {
+          json = await res.json();
+        } catch {
+          sawInvalidJson = true;
+          checks.push({
+            id: 'ollama',
+            label: 'Ollama API (/api/tags)',
+            ok: false,
+            detail: `HTTP ${res.status}, but response body was not valid JSON.`,
+          });
+          json = null;
+        }
+
+        if (json && typeof json === 'object' && Array.isArray((json as { models?: unknown }).models)) {
+          const rawModels = (json as { models: Array<{ name?: string; model?: string }> }).models;
+          const models = rawModels.map((m) => (m.name || m.model || '').trim()).filter(Boolean);
+          const latencyMs = Math.max(0, Date.now() - startedAt);
+          checks.push({
+            id: 'ollama',
+            label: 'Ollama API (/api/tags)',
+            ok: true,
+            detail: `Responded in ${latencyMs} ms with ${models.length} model(s).`,
+          });
+          if (models.length === 0) {
+            checks.push({
+              id: 'models',
+              label: 'Installed model check',
+              ok: false,
+              detail: 'Server is online, but zero models are pulled yet.',
+            });
+            return {
+              reachable: true,
+              provider: 'ollama',
+              endpoint,
+              endpointScope: classification.scope,
+              models: [],
+              latencyMs,
+              httpStatus: res.status,
+              failureKind: 'no-models-installed',
+              checks,
+              remediation: [
+                'Pull a Qwen2.5-Coder model: ollama pull qwen2.5-coder:1.5b',
+                'Low-RAM alternative: ollama pull qwen2.5-coder:0.5b',
+                'Tap Connect again after the download completes.',
+              ],
+              error: 'Ollama is running, but no models are installed yet.',
+            };
+          }
+          checks.push({
+            id: 'models',
+            label: 'Installed model check',
+            ok: true,
+            detail: `${models.length} model(s) ready for offline code generation.`,
+          });
+          return {
+            reachable: true,
+            provider: 'ollama',
+            endpoint,
+            endpointScope: classification.scope,
+            models,
+            latencyMs,
+            httpStatus: res.status,
+            checks,
+            remediation: [],
+          };
+        }
+
+        if (json !== null) {
+          checks.push({
+            id: 'ollama',
+            label: 'Ollama API (/api/tags)',
+            ok: false,
+            detail: 'Unexpected JSON shape (missing "models" array).',
+          });
+        }
+      } else {
+        lastHttpDetail = await readServerErrorDetail(res);
+        checks.push({
+          id: 'ollama',
+          label: 'Ollama API (/api/tags)',
+          ok: false,
+          detail: `HTTP ${res.status}${lastHttpDetail ? `: ${lastHttpDetail}` : ''}.`,
+        });
+      }
+    } catch (err) {
+      if (options?.signal?.aborted) {
+        return {
+          reachable: false,
+          provider: 'unknown',
+          endpoint,
+          endpointScope: classification.scope,
+          models: [],
+          latencyMs: Math.max(0, Date.now() - startedAt),
+          failureKind: 'timeout',
+          checks: [
+            ...checks,
+            { id: 'ollama', label: 'Ollama API (/api/tags)', ok: false, detail: 'Connection test cancelled.' },
+          ],
+          remediation: ['Tap Connect to retry when ready.'],
+          error: 'Connection check cancelled.',
+        };
+      }
+      lastFailureKind = wasTimeout()
+        ? 'timeout'
+        : isMixedContent
+          ? 'mixed-content-risk'
+          : 'unreachable-or-cors';
+      lastNetworkErr = err instanceof Error ? err.message : 'Network error';
+      checks.push({
+        id: 'ollama',
+        label: 'Ollama API (/api/tags)',
+        ok: false,
+        detail: wasTimeout() ? `Timed out after ${timeoutMs} ms.` : lastNetworkErr,
+      });
+    } finally {
+      cleanup();
     }
-  } catch (err) {
-    return {
-      reachable: false,
-      provider: 'unknown',
-      endpoint,
-      models: [],
-      error: err instanceof Error ? err.message : 'Local inference server not reachable.',
-    };
+  }
+
+  // 2) Probe llama.cpp / OpenAI-compatible /v1/models
+  {
+    const { signal, cleanup, wasTimeout } = createCombinedSignal(timeoutMs, options?.signal);
+    try {
+      const res = await fetch(`${endpoint}/v1/models`, { signal });
+      anyResponseReceived = true;
+      lastHttpStatus = res.status;
+      if (res.ok) {
+        let json: unknown;
+        try {
+          json = await res.json();
+        } catch {
+          sawInvalidJson = true;
+          checks.push({
+            id: 'llamacpp',
+            label: 'llama.cpp API (/v1/models)',
+            ok: false,
+            detail: `HTTP ${res.status}, but response body was not valid JSON.`,
+          });
+          json = null;
+        }
+
+        if (json && typeof json === 'object' && Array.isArray((json as { data?: unknown }).data)) {
+          const rawModels = (json as { data: Array<{ id?: string }> }).data;
+          const models = rawModels.map((m) => (m.id || '').trim()).filter(Boolean);
+          const latencyMs = Math.max(0, Date.now() - startedAt);
+          checks.push({
+            id: 'llamacpp',
+            label: 'llama.cpp API (/v1/models)',
+            ok: true,
+            detail: `Responded in ${latencyMs} ms with ${models.length} model(s).`,
+          });
+          if (models.length === 0) {
+            checks.push({
+              id: 'models',
+              label: 'Installed model check',
+              ok: false,
+              detail: 'Server is online, but returned zero models.',
+            });
+            return {
+              reachable: true,
+              provider: 'llamacpp',
+              endpoint,
+              endpointScope: classification.scope,
+              models: [],
+              latencyMs,
+              httpStatus: res.status,
+              failureKind: 'no-models-installed',
+              checks,
+              remediation: [
+                'Start llama-server with a loaded GGUF model: llama-server -m qwen2.5-coder-1.5b-instruct-q4_k_m.gguf --port 8080',
+              ],
+              error: 'llama.cpp server is running, but no models are loaded.',
+            };
+          }
+          checks.push({
+            id: 'models',
+            label: 'Installed model check',
+            ok: true,
+            detail: `${models.length} model(s) ready for offline code generation.`,
+          });
+          return {
+            reachable: true,
+            provider: 'llamacpp',
+            endpoint,
+            endpointScope: classification.scope,
+            models,
+            latencyMs,
+            httpStatus: res.status,
+            checks,
+            remediation: [],
+          };
+        }
+
+        if (json !== null) {
+          checks.push({
+            id: 'llamacpp',
+            label: 'llama.cpp API (/v1/models)',
+            ok: false,
+            detail: 'Unexpected JSON shape (missing "data" array).',
+          });
+        }
+      } else {
+        const detail = await readServerErrorDetail(res);
+        if (detail) lastHttpDetail = detail;
+        checks.push({
+          id: 'llamacpp',
+          label: 'llama.cpp API (/v1/models)',
+          ok: false,
+          detail: `HTTP ${res.status}${detail ? `: ${detail}` : ''}.`,
+        });
+      }
+    } catch (err) {
+      if (options?.signal?.aborted) {
+        return {
+          reachable: false,
+          provider: 'unknown',
+          endpoint,
+          endpointScope: classification.scope,
+          models: [],
+          latencyMs: Math.max(0, Date.now() - startedAt),
+          failureKind: 'timeout',
+          checks: [
+            ...checks,
+            { id: 'llamacpp', label: 'llama.cpp API (/v1/models)', ok: false, detail: 'Connection test cancelled.' },
+          ],
+          remediation: ['Tap Connect to retry when ready.'],
+          error: 'Connection check cancelled.',
+        };
+      }
+      if (!anyResponseReceived) {
+        lastFailureKind = wasTimeout()
+          ? 'timeout'
+          : isMixedContent
+            ? 'mixed-content-risk'
+            : 'unreachable-or-cors';
+        lastNetworkErr = err instanceof Error ? err.message : 'Network error';
+      }
+      checks.push({
+        id: 'llamacpp',
+        label: 'llama.cpp API (/v1/models)',
+        ok: false,
+        detail: wasTimeout() ? `Timed out after ${timeoutMs} ms.` : (err instanceof Error ? err.message : 'Network error'),
+      });
+    } finally {
+      cleanup();
+    }
+  }
+
+  const latencyMs = Math.max(0, Date.now() - startedAt);
+  let failureKind: LocalServerFailureKind;
+  let error: string;
+  if (sawInvalidJson) {
+    failureKind = 'invalid-response';
+    error = 'Server responded, but returned invalid JSON for both /api/tags and /v1/models.';
+  } else if (anyResponseReceived && lastHttpStatus && lastHttpStatus >= 500) {
+    failureKind = 'http-error';
+    error = `Local server returned HTTP ${lastHttpStatus}${lastHttpDetail ? `: ${lastHttpDetail}` : ''}.`;
+  } else if (anyResponseReceived && lastHttpStatus && lastHttpStatus !== 404 && lastHttpStatus !== 405 && lastHttpStatus >= 400) {
+    failureKind = 'http-error';
+    error = `Local server rejected the request (HTTP ${lastHttpStatus}${lastHttpDetail ? `: ${lastHttpDetail}` : ''}).`;
+  } else if (anyResponseReceived) {
+    failureKind = 'incompatible-api';
+    error = 'Server responded, but neither /api/tags (Ollama) nor /v1/models (llama.cpp) was available.';
+  } else {
+    failureKind = lastFailureKind || 'unreachable-or-cors';
+    error =
+      failureKind === 'timeout'
+        ? `Timed out waiting for ${endpoint} (${timeoutMs} ms).`
+        : failureKind === 'mixed-content-risk'
+          ? `Could not reach ${endpoint} from an HTTPS page (mixed-content or CORS blocked).`
+          : `Could not reach ${endpoint}${lastNetworkErr ? ` (${lastNetworkErr})` : ''}. Verify the local server is running and allows CORS.`;
   }
 
   return {
     reachable: false,
     provider: 'unknown',
     endpoint,
+    endpointScope: classification.scope,
     models: [],
-    error: 'Server responded, but neither /api/tags (Ollama) nor /v1/models (llama.cpp) was available.',
+    latencyMs,
+    httpStatus: lastHttpStatus,
+    failureKind,
+    checks,
+    remediation: buildScopeRemediation(classification.scope, isMixedContent),
+    error,
   };
 }
 
@@ -309,12 +799,21 @@ export async function runLocalServerInference(params: {
   activeFilePath: string;
   selectedCode: string;
   files: Array<{ path: string; content: string }>;
+  timeoutMs?: number;
+  signal?: AbortSignal;
 }): Promise<{ ok: true; data: WorkspaceAiResponse } | { ok: false; error: string }> {
-  const endpoint = params.endpoint.trim().replace(/\/+$/, '');
-  if (!isAllowedLoopbackEndpoint(endpoint)) {
-    return { ok: false, error: 'Only loopback endpoints (127.0.0.1 / localhost) are permitted.' };
+  const classification = classifyLocalEndpoint(params.endpoint);
+  if (!classification.ok) {
+    return { ok: false, error: classification.error || 'Endpoint is not allowed for offline inference.' };
+  }
+  if (!params.model.trim()) {
+    return { ok: false, error: 'Select an installed local model before generating code.' };
+  }
+  if (!params.prompt.trim()) {
+    return { ok: false, error: 'Enter a programming request before sending it to the local model.' };
   }
 
+  const endpoint = classification.endpoint;
   const systemPrompt = buildOfflineDsSystemPrompt(params.task);
   const userContent = [
     params.activeFilePath ? `Active File: ${params.activeFilePath}` : '',
@@ -327,14 +826,18 @@ export async function runLocalServerInference(params: {
     .filter(Boolean)
     .join('\n\n');
 
+  const timeoutMs = params.timeoutMs ?? 120000;
+  const { signal, cleanup, wasTimeout } = createCombinedSignal(timeoutMs, params.signal);
+
   try {
     let rawOutput = '';
     if (params.provider === 'ollama') {
       const res = await fetch(`${endpoint}/api/chat`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
+        signal,
         body: JSON.stringify({
-          model: params.model,
+          model: params.model.trim(),
           stream: false,
           messages: [
             { role: 'system', content: systemPrompt },
@@ -343,16 +846,26 @@ export async function runLocalServerInference(params: {
         }),
       });
       if (!res.ok) {
-        return { ok: false, error: `Ollama returned HTTP ${res.status}.` };
+        const detail = await readServerErrorDetail(res);
+        return {
+          ok: false,
+          error: `Ollama returned HTTP ${res.status}${detail ? `: ${detail}` : '.'}`,
+        };
       }
-      const json = (await res.json()) as { message?: { content?: string } };
+      let json: { message?: { content?: string } };
+      try {
+        json = (await res.json()) as { message?: { content?: string } };
+      } catch {
+        return { ok: false, error: 'Ollama returned invalid JSON instead of a chat completion.' };
+      }
       rawOutput = json.message?.content || '';
     } else {
       const res = await fetch(`${endpoint}/v1/chat/completions`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
+        signal,
         body: JSON.stringify({
-          model: params.model,
+          model: params.model.trim(),
           stream: false,
           messages: [
             { role: 'system', content: systemPrompt },
@@ -361,9 +874,18 @@ export async function runLocalServerInference(params: {
         }),
       });
       if (!res.ok) {
-        return { ok: false, error: `llama.cpp server returned HTTP ${res.status}.` };
+        const detail = await readServerErrorDetail(res);
+        return {
+          ok: false,
+          error: `llama.cpp server returned HTTP ${res.status}${detail ? `: ${detail}` : '.'}`,
+        };
       }
-      const json = (await res.json()) as { choices?: Array<{ message?: { content?: string } }> };
+      let json: { choices?: Array<{ message?: { content?: string } }> };
+      try {
+        json = (await res.json()) as { choices?: Array<{ message?: { content?: string } }> };
+      } catch {
+        return { ok: false, error: 'llama.cpp server returned invalid JSON instead of a completion.' };
+      }
       rawOutput = json.choices?.[0]?.message?.content || '';
     }
 
@@ -376,7 +898,7 @@ export async function runLocalServerInference(params: {
       ok: true,
       data: {
         source: 'local-server',
-        modelLabel: `${params.provider === 'ollama' ? 'Ollama' : 'llama.cpp'} · ${params.model}`,
+        modelLabel: `${params.provider === 'ollama' ? 'Ollama' : 'llama.cpp'} · ${params.model.trim()}`,
         summary: rawOutput,
         chosenStack: ['Local Offline Model', 'Python / Data Science'],
         issues: [],
@@ -388,10 +910,21 @@ export async function runLocalServerInference(params: {
       },
     };
   } catch (err) {
+    if (params.signal?.aborted) {
+      return { ok: false, error: 'Local model request cancelled.' };
+    }
+    if (wasTimeout()) {
+      return {
+        ok: false,
+        error: `Local model timed out after ${Math.round(timeoutMs / 1000)}s. Try a smaller model (0.5B/1.5B) or reduce context files.`,
+      };
+    }
     return {
       ok: false,
       error: err instanceof Error ? err.message : 'Local model request failed.',
     };
+  } finally {
+    cleanup();
   }
 }
 
