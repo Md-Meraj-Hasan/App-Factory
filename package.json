@@ -30,7 +30,7 @@
     "lucide-react": "^0.546.0",
     "react": "^19.0.1",
     "react-dom": "^19.0.1",
-    "vite": "^8.3.8"
+    "vite": "^8.4.5"
   },
   "devDependencies": {
     "@types/express": "^4.17.21",
@@ -39,10 +39,16 @@
     "@types/react": "^19.3.0",
     "@types/react-dom": "^19.3.0",
     "autoprefixer": "^10.4.21",
-    "esbuild": "^0.25.0",
+    "esbuild": "^0.28.2",
     "tailwindcss": "^4.3.3",
     "tsx": "^4.21.0",
     "typescript": "^7.0.2",
     "vite-plugin-pwa": "^2.0.0"
+  },
+  "overrides": {
+    "cross-spawn": "^7.1.2",
+    "ws": "^8.23.4",
+    "terser": "^5.51.4",
+    "semver": "^7.8.6"
   }
 }
