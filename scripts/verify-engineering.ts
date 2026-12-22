@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
@@ -34,6 +35,12 @@ import {
   probeLocalInferenceServer,
   runLocalServerInference,
 } from '../src/services/programmingWorkspaceService.ts';
+import {
+  evaluateWorkspaceAccessStatus,
+  parseDiagnosticLog,
+  restoreFromBackup,
+  runSelfRepairLoop,
+} from '../src/services/agentRepairService.ts';
 import type { AndroidProject, CodeLanguage, GeneratedFile, PluginId } from '../src/types/factory.ts';
 
 function buildOfflineProject(command: string, language: CodeLanguage): AndroidProject {
@@ -806,6 +813,215 @@ async function runAsyncTests() {
     assert.ok(javaSrc.includes('if (!hasValidGgufHeader(modelFile))'), 'Missing GGUF check in runInference');
     assert.ok(javaSrc.includes('if (!hasNativeLlamaRuntime(ctx))'), 'Missing honest missing-JNI gate');
   });
+
+  // 17. Multi-format diagnostic log parser (Kotlin, Java, TypeScript, AAPT2, Manifest, Dependency, Crash, GH Actions, Offline AI)
+  test('parseDiagnosticLog extracts category, file, line, and root cause across build/server/crash formats', () => {
+    const kt = parseDiagnosticLog('e: file:///app/src/main/java/com/x/MainActivity.kt:14:21 Unresolved reference: btnPlay');
+    assert.equal(kt.category, 'kotlin-compiler');
+    assert.equal(kt.line, 14);
+    assert.equal(kt.column, 21);
+    assert.equal(kt.filePath, 'app/src/main/java/com/x/MainActivity.kt');
+
+    const jv = parseDiagnosticLog('app/src/main/java/com/x/Helper.java:42: error: cannot find symbol');
+    assert.equal(jv.category, 'java-compiler');
+    assert.equal(jv.line, 42);
+
+    const aapt = parseDiagnosticLog('ERROR: AAPT: error: resource color/brand_primary not found.');
+    assert.equal(aapt.category, 'aapt2-resource');
+
+    const manifest = parseDiagnosticLog('Manifest merger failed : android:exported needs to be explicitly specified');
+    assert.equal(manifest.category, 'manifest-merger');
+
+    const dep = parseDiagnosticLog('Could not resolve com.example:missing:9.9.9.');
+    assert.equal(dep.category, 'dependency-resolution');
+
+    const crash = parseDiagnosticLog('FATAL EXCEPTION: main\njava.lang.NullPointerException: boom\n  at com.x.MainActivity.onCreate(MainActivity.kt:88)');
+    assert.equal(crash.category, 'android-crash');
+    assert.equal(crash.filePath, 'MainActivity.kt');
+    assert.equal(crash.line, 88);
+
+    const gha = parseDiagnosticLog('##[error]Process completed with exit code 1.');
+    assert.equal(gha.category, 'github-actions');
+
+    const llm = parseDiagnosticLog('Ollama returned HTTP 404: model "qwen2.5-coder:1.5b" not found');
+    assert.equal(llm.category, 'offline-inference');
+  });
+
+  // 18. Honest permission & missing-permission status evaluator
+  test('evaluateWorkspaceAccessStatus reports exact GRANTED/DENIED/AVAILABLE/UNAVAILABLE states and missing permission steps', () => {
+    const revoked = evaluateWorkspaceAccessStatus({
+      storageMode: 'saf',
+      hasFiles: true,
+      canWrite: true,
+      safRevoked: true,
+      hasLogSource: false,
+    });
+    assert.equal(revoked.readAccess, 'DENIED');
+    assert.equal(revoked.writeAccess, 'DENIED');
+    assert.equal(revoked.projectAccess, 'UNAVAILABLE');
+    assert.equal(revoked.logAccess, 'UNAVAILABLE');
+    assert.ok(revoked.missingPermissions.some((m) => m.permission.includes('Revoked')));
+
+    const roMem = evaluateWorkspaceAccessStatus({
+      storageMode: 'memory-readonly',
+      hasFiles: true,
+      canWrite: false,
+      hasLogSource: true,
+    });
+    assert.equal(roMem.readAccess, 'GRANTED');
+    assert.equal(roMem.writeAccess, 'DENIED');
+    assert.equal(roMem.projectAccess, 'AVAILABLE');
+    assert.equal(roMem.logAccess, 'AVAILABLE');
+  });
+
+  // 19. Real end-to-end self-repair acceptance test against REAL disk files & REAL tsc compiler!
+  const tmpProjDir = fs.mkdtempSync(path.join(os.tmpdir(), 'naf_repair_accept_'));
+  try {
+    fs.mkdirSync(path.join(tmpProjDir, 'src'), { recursive: true });
+    const brokenFilePath = path.join(tmpProjDir, 'src', 'mathUtil.ts');
+    const healthyFilePath = path.join(tmpProjDir, 'src', 'keepMe.ts');
+    const originalBroken = [
+      'export function addNumbers(a: number, b: number): number {',
+      '  const total: number = "not-a-number";',
+      '  return total + a + b;',
+      '}',
+      '',
+    ].join('\n');
+    const originalHealthy = 'export const APP_TAG = "NiceAppFactory";\n';
+    fs.writeFileSync(brokenFilePath, originalBroken, 'utf8');
+    fs.writeFileSync(healthyFilePath, originalHealthy, 'utf8');
+    fs.writeFileSync(
+      path.join(tmpProjDir, 'tsconfig.json'),
+      JSON.stringify({
+        compilerOptions: {
+          strict: true,
+          noEmit: true,
+          target: 'ES2022',
+          module: 'ESNext',
+          moduleResolution: 'bundler',
+        },
+        include: ['src/**/*.ts'],
+      }),
+      'utf8'
+    );
+
+    const tscBin = path.resolve('node_modules', '.bin', 'tsc');
+    const runRealTsc = () => {
+      try {
+        const out = execFileSync(tscBin, ['--noEmit', '--pretty', 'false', '-p', tmpProjDir], {
+          encoding: 'utf8',
+          stdio: ['ignore', 'pipe', 'pipe'],
+        });
+        return { ok: true, log: out || 'tsc exited 0 (no errors).' };
+      } catch (err) {
+        const e = err as { stdout?: string; stderr?: string };
+        return { ok: false, log: `${e.stdout || ''}\n${e.stderr || ''}`.trim() };
+      }
+    };
+
+    const report = await runSelfRepairLoop({
+      canRead: async () => true,
+      canWrite: async () => true,
+      readFile: async (rel) => {
+        const full = path.join(tmpProjDir, rel);
+        if (!fs.existsSync(full)) return { ok: false, error: `Missing ${rel}` };
+        return { ok: true, content: fs.readFileSync(full, 'utf8') };
+      },
+      writeFile: async (rel, content) => {
+        fs.writeFileSync(path.join(tmpProjDir, rel), content, 'utf8');
+        return { ok: true };
+      },
+      runBuild: async () => runRealTsc(),
+      proposeFix: async ({ fileContent, parsedLog }) => {
+        assert.equal(parsedLog.category, 'typescript-compiler');
+        assert.equal(parsedLog.line, 2);
+        return {
+          ok: true,
+          proposal: {
+            patchedContent: fileContent.replace('const total: number = "not-a-number";', 'const total: number = 0;'),
+            summary: 'Fix TS2322 type mismatch by initializing total to 0.',
+          },
+        };
+      },
+    });
+
+    assert.equal(report.resolved, true, `Expected real repair success, got ${report.stopReason}: ${report.summary}`);
+    assert.equal(report.stopReason, 'fixed-and-verified');
+    assert.equal(report.access.readAccess, 'GRANTED');
+    assert.equal(report.access.writeAccess, 'GRANTED');
+    assert.equal(report.access.sourceModification, 'SUCCESS');
+    assert.equal(report.access.fileSaveVerification, 'PASS');
+    assert.equal(report.access.buildRepair, 'PASS');
+    assert.equal(report.access.finalBuild, 'SUCCESS');
+    assert.equal(report.backups.length, 1);
+    assert.ok(fs.readFileSync(brokenFilePath, 'utf8').includes('const total: number = 0;'));
+    assert.equal(fs.readFileSync(healthyFilePath, 'utf8'), originalHealthy);
+
+    // Verify rollback restores original file byte-for-byte
+    const rollbackRes = await restoreFromBackup(
+      {
+        readFile: async (rel) => ({ ok: true, content: fs.readFileSync(path.join(tmpProjDir, rel), 'utf8') }),
+        writeFile: async (rel, content) => {
+          fs.writeFileSync(path.join(tmpProjDir, rel), content, 'utf8');
+          return { ok: true };
+        },
+      },
+      report.backups[0]
+    );
+    assert.equal(rollbackRes.ok, true);
+    assert.equal(rollbackRes.verified, true);
+    assert.equal(fs.readFileSync(brokenFilePath, 'utf8'), originalBroken);
+  } finally {
+    fs.rmSync(tmpProjDir, { recursive: true, force: true });
+  }
+  passed++;
+  console.log('PASS: Real self-repair acceptance test (broken TS file → real tsc log → patch → disk save verify → real tsc PASS → rollback)');
+
+  // 20. Permission denial, unchanged-patch block, and duplicate-patch block
+  {
+    const mem: Record<string, string> = { 'src/a.ts': 'const x: number = "bad";\n' };
+    const denied = await runSelfRepairLoop({
+      canRead: async () => true,
+      canWrite: async () => false,
+      readFile: async (p) => ({ ok: true, content: mem[p] }),
+      writeFile: async () => { throw new Error('must not write when denied'); },
+      runBuild: async () => ({ ok: false, log: 'src/a.ts(1,7): error TS2322: bad' }),
+      proposeFix: async () => ({ ok: true, proposal: { patchedContent: 'const x = 1;\n', summary: 'fix' } }),
+    });
+    assert.equal(denied.resolved, false);
+    assert.equal(denied.access.writeAccess, 'DENIED');
+    assert.equal(denied.access.sourceModification, 'FAILED');
+    assert.equal(denied.access.fileSaveVerification, 'FAIL');
+
+    let buildCount = 0;
+    const unchanged = await runSelfRepairLoop({
+      canRead: async () => true,
+      canWrite: async () => true,
+      readFile: async (p) => ({ ok: true, content: mem[p] }),
+      writeFile: async (p, c) => { mem[p] = c; return { ok: true }; },
+      runBuild: async () => { buildCount++; return { ok: false, log: 'src/a.ts(1,7): error TS2322: bad' }; },
+      proposeFix: async ({ fileContent }) => ({ ok: true, proposal: { patchedContent: fileContent, summary: 'noop' } }),
+    });
+    assert.equal(unchanged.stopReason, 'unchanged-patch-blocked');
+    assert.equal(buildCount, 1);
+
+    let dupStep = 0;
+    const dup = await runSelfRepairLoop({
+      canRead: async () => true,
+      canWrite: async () => true,
+      readFile: async (p) => ({ ok: true, content: mem[p] }),
+      writeFile: async (p, c) => { mem[p] = c; return { ok: true }; },
+      runBuild: async () => ({ ok: false, log: 'src/a.ts(1,7): error TS2322: bad' }),
+      proposeFix: async () => {
+        dupStep++;
+        return { ok: true, proposal: { patchedContent: 'const x: number = 2;\n', summary: `attempt ${dupStep}` } };
+      },
+    }, { maxRetries: 4 });
+    assert.equal(dup.stopReason, 'duplicate-patch-blocked');
+    assert.equal(dup.attemptsUsed, 2);
+  }
+  passed++;
+  console.log('PASS: Self-repair blocks writes when permission denied, blocks unchanged builds, and blocks duplicate patches');
 
   console.log(`\nALL_ENGINEERING_TESTS_PASSED (${passed}/${passed})`);
 }

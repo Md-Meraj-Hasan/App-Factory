@@ -59,6 +59,8 @@ import {
   WorkspaceProposedChange,
   WorkspaceTask,
 } from '../../services/programmingWorkspaceService';
+import { evaluateWorkspaceAccessStatus } from '../../services/agentRepairService';
+import { checkPhoneSafAvailability } from '../../services/mobileDeviceBridge';
 import {
   createSafWorkspaceEntry,
   deleteLocalGgufModel,
@@ -166,11 +168,30 @@ export const ProgrammingWorkspaceView: React.FC<ProgrammingWorkspaceViewProps> =
   const folderInputRef = useRef<HTMLInputElement | null>(null);
   const filesInputRef = useRef<HTMLInputElement | null>(null);
   const inferenceAbortRef = useRef<AbortController | null>(null);
+  const [safRevoked, setSafRevoked] = useState(false);
 
   const activeFile = useMemo(
     () => files.find((f) => f.path === activePath) || null,
     [files, activePath]
   );
+
+  const workspaceAccess = useMemo(() => {
+    const hasFsHandle = files.some((f) => Boolean(f.fsHandle));
+    const storageMode = safTreeUri
+      ? 'saf'
+      : hasFsHandle
+        ? 'fs-handle'
+        : files.length > 0
+          ? 'memory-readonly'
+          : 'none';
+    return evaluateWorkspaceAccessStatus({
+      storageMode,
+      hasFiles: files.length > 0,
+      canWrite: Boolean(safTreeUri || hasFsHandle),
+      safRevoked,
+      hasLogSource: staticFindings !== null,
+    });
+  }, [safTreeUri, files, safRevoked, staticFindings]);
 
   const dirtyFiles = useMemo(() => files.filter((f) => f.modified), [files]);
 
@@ -706,11 +727,38 @@ export const ProgrammingWorkspaceView: React.FC<ProgrammingWorkspaceViewProps> =
     onNotify(`Line endings set to ${nextEol} (applied on save).`);
   };
 
+  const handleVerifySafPermission = async () => {
+    if (!safTreeUri) return;
+    setBusy('check-saf');
+    try {
+      const check = await checkPhoneSafAvailability(safTreeUri);
+      if (!check.ok || !check.accessible || !check.canWrite) {
+        setSafRevoked(true);
+        setErrorMsg(
+          check.ok
+            ? 'SAF folder permission was revoked or is read-only. Tap Open Folder to re-grant read/write access.'
+            : check.error
+        );
+      } else {
+        setSafRevoked(false);
+        onNotify(`Verified read/write SAF permission for "${check.name || workspaceName}".`);
+      }
+    } finally {
+      setBusy(null);
+    }
+  };
+
   const persistFileToDiskIfSupported = async (file: WorkspaceFile): Promise<boolean> => {
     const formattedContent = applyLineEnding(file.content, file.eol || 'LF');
     if (safTreeUri && file.source === 'saf') {
       const res = await writeSafWorkspaceFile(safTreeUri, file.path, formattedContent, Boolean(file.hasBom));
-      if (!res.ok) throw new Error(res.error);
+      if (!res.ok) {
+        if (/permission|revoked|security|denied/i.test(res.error)) setSafRevoked(true);
+        throw new Error(res.error);
+      }
+      if (!res.verified) {
+        throw new Error(`SAF save verification failed for "${file.path}": read-back did not confirm written content.`);
+      }
       return true;
     }
     if (file.fsHandle) {
@@ -1288,12 +1336,37 @@ export const ProgrammingWorkspaceView: React.FC<ProgrammingWorkspaceViewProps> =
                     setActivePath('');
                     setHistoryByPath({});
                     setPendingChanges([]);
+                    setSafRevoked(false);
                     setSafTreeUri(null);
                     setWorkspaceName('Untitled Workspace');
                   }}
                   className="text-[11px] font-normal text-slate-400 hover:text-rose-500 cursor-pointer"
                 >
                   Clear
+                </button>
+              )}
+            </div>
+
+            {/* Honest File Access & Permission Summary */}
+            <div className="flex flex-wrap items-center justify-between gap-1 text-[10px] font-mono text-slate-500">
+              <span>
+                R:{' '}
+                <strong className={workspaceAccess.readAccess === 'GRANTED' ? 'text-emerald-600 dark:text-emerald-400' : 'text-rose-500'}>
+                  {workspaceAccess.readAccess}
+                </strong>{' '}
+                · W:{' '}
+                <strong className={workspaceAccess.writeAccess === 'GRANTED' ? 'text-emerald-600 dark:text-emerald-400' : 'text-amber-600 dark:text-amber-400'}>
+                  {workspaceAccess.writeAccess}
+                </strong>
+              </span>
+              {safTreeUri && inApk && (
+                <button
+                  type="button"
+                  onClick={() => void handleVerifySafPermission()}
+                  disabled={busy !== null}
+                  className="underline text-teal-600 dark:text-teal-400 cursor-pointer"
+                >
+                  Verify SAF
                 </button>
               )}
             </div>

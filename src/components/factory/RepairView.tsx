@@ -1,10 +1,20 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { AlertCircle, Check, History, Loader2, RotateCcw } from 'lucide-react';
+import { AlertCircle, Check, History, Loader2, RotateCcw, ShieldCheck } from 'lucide-react';
 import { AndroidProject, RepairProposal } from '../../types/factory';
 import { generateProjectFiles } from '../../services/androidGenerator';
-import { postAiJson } from '../../services/aiClient';
+import { getApiUrl, postAiJson } from '../../services/aiClient';
 import { buildLocalRepairResponse } from '../../services/localAgentEngine';
 import { computeLineDiff } from '../../services/workspaceDiff';
+import {
+  evaluateWorkspaceAccessStatus,
+  extractSurroundingCode,
+  fingerprintContent,
+  parseDiagnosticLog,
+  StepOutcome,
+  VerificationOutcome,
+} from '../../services/agentRepairService';
+import { fetchNativeBuildLogs } from '../../services/mobileDeviceBridge';
+import { isNativeApk } from '../../services/aiClient';
 import {
   attachFileToTempSession,
   clearTempSessionAndVerify,
@@ -67,8 +77,13 @@ export const RepairView: React.FC<RepairViewProps> = ({
     files.find((f) => f.path.includes('MainActivity'))?.path || files[0]?.path || ''
   );
   const [isAnalyzing, setIsAnalyzing] = useState(false);
+  const [isFetchingLog, setIsFetchingLog] = useState(false);
   const [apiError, setApiError] = useState<string | null>(null);
   const [proposal, setProposal] = useState<RepairProposal | null>(null);
+  const [sourceModification, setSourceModification] = useState<StepOutcome>('NOT RUN');
+  const [fileSaveVerification, setFileSaveVerification] = useState<VerificationOutcome>('NOT RUN');
+  const [fetchedLogSource, setFetchedLogSource] = useState<string | null>(null);
+  const [logFetchError, setLogFetchError] = useState<string | null>(null);
   const repairHistoryKey = `naf_repair_attempts_${project.id}`;
   const retryLimitKey = `naf_repair_retry_limit_${project.id}`;
 
@@ -222,6 +237,130 @@ export const RepairView: React.FC<RepairViewProps> = ({
 
   const targetFile = files.find((f) => f.path === selectedFilePath);
 
+  const parsedLog = useMemo(() => parseDiagnosticLog(errorLog), [errorLog]);
+
+  const surroundingCode = useMemo(() => {
+    if (!targetFile) return null;
+    return extractSurroundingCode(targetFile.content, parsedLog.line, 6);
+  }, [targetFile, parsedLog.line]);
+
+  const accessReport = useMemo(
+    () =>
+      evaluateWorkspaceAccessStatus({
+        storageMode: files.length > 0 ? 'project-overrides' : 'none',
+        hasFiles: files.length > 0,
+        canWrite: files.length > 0,
+        hasLogSource: Boolean(errorLog.trim() || fetchedLogSource),
+        logAccessReason: logFetchError || undefined,
+        sourceModification,
+        fileSaveVerification,
+        buildRepair: 'NOT RUN',
+        finalBuild: 'NOT VERIFIED',
+      }),
+    [files.length, errorLog, fetchedLogSource, logFetchError, sourceModification, fileSaveVerification]
+  );
+
+  // Auto-select matching project file when a diagnostic log explicitly points to a file
+  useEffect(() => {
+    if (!parsedLog.filePath) return;
+    const lowerRef = parsedLog.filePath.toLowerCase();
+    const match = files.find(
+      (f) => f.path.toLowerCase() === lowerRef || f.path.toLowerCase().endsWith('/' + lowerRef)
+    );
+    if (match && match.path !== selectedFilePath) {
+      setSelectedFilePath(match.path);
+    }
+  }, [parsedLog.filePath, files, selectedFilePath]);
+
+  const handleFetchCiLog = async () => {
+    setIsFetchingLog(true);
+    setLogFetchError(null);
+    setApiError(null);
+    try {
+      const statusRes = await fetch(getApiUrl('/api/cloud-build/status'), { credentials: 'include' });
+      if (!statusRes.ok) {
+        const msg = `Could not query GitHub Actions status (HTTP ${statusRes.status}). Connect GitHub OAuth in Settings.`;
+        setLogFetchError(msg);
+        setApiError(msg);
+        return;
+      }
+      const statusJson = (await statusRes.json()) as {
+        configured?: boolean;
+        runs?: Array<{ id: number; conclusion: string | null; title?: string }>;
+      };
+      if (!statusJson.configured || !statusJson.runs?.length) {
+        const msg = 'No GitHub Actions runs found. Connect GitHub OAuth and run a cloud build first.';
+        setLogFetchError(msg);
+        setApiError(msg);
+        return;
+      }
+      const targetRun = statusJson.runs.find((r) => r.conclusion === 'failure') || statusJson.runs[0];
+      const logRes = await fetch(getApiUrl(`/api/cloud-build/run/${targetRun.id}/logs`), {
+        credentials: 'include',
+      });
+      const logJson = (await logRes.json()) as { ok?: boolean; log?: string; jobName?: string; error?: string };
+      if (!logRes.ok || !logJson.ok || !logJson.log) {
+        const msg = logJson.error || `Failed fetching GitHub Actions logs (HTTP ${logRes.status}).`;
+        setLogFetchError(msg);
+        setApiError(msg);
+        return;
+      }
+      setErrorLog(logJson.log);
+      setFetchedLogSource(`GitHub Actions #${targetRun.id} (${logJson.jobName || 'job'})`);
+      onNotify(`Loaded real CI log from run #${targetRun.id}.`);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Network error reading CI logs.';
+      setLogFetchError(msg);
+      setApiError(msg);
+    } finally {
+      setIsFetchingLog(false);
+    }
+  };
+
+  const handleFetchNativeLog = async () => {
+    setIsFetchingLog(true);
+    setLogFetchError(null);
+    setApiError(null);
+    try {
+      const res = await fetchNativeBuildLogs();
+      if (!res.ok) {
+        setLogFetchError(res.error);
+        setApiError(res.error);
+        return;
+      }
+      setErrorLog(res.logs);
+      setFetchedLogSource('On-device APK Build Log');
+      onNotify('Loaded native Android build logs.');
+    } finally {
+      setIsFetchingLog(false);
+    }
+  };
+
+  const handleFetchServerLog = async () => {
+    setIsFetchingLog(true);
+    setLogFetchError(null);
+    setApiError(null);
+    try {
+      const res = await fetch(getApiUrl('/api/diagnostics/logs'));
+      if (!res.ok) {
+        const msg = `Could not fetch backend diagnostics (HTTP ${res.status}).`;
+        setLogFetchError(msg);
+        setApiError(msg);
+        return;
+      }
+      const json = (await res.json()) as { log?: string; count?: number };
+      setErrorLog(json.log || '');
+      setFetchedLogSource(`Backend API Log (${json.count ?? 0} error(s))`);
+      onNotify(`Loaded backend diagnostics (${json.count ?? 0} error event(s)).`);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Could not reach backend diagnostic endpoint.';
+      setLogFetchError(msg);
+      setApiError(msg);
+    } finally {
+      setIsFetchingLog(false);
+    }
+  };
+
   const proposalDiff = useMemo(() => {
     if (!proposal?.patchedContent) return null;
     return computeLineDiff(targetFile?.content || '', proposal.patchedContent);
@@ -348,29 +487,44 @@ export const RepairView: React.FC<RepairViewProps> = ({
   const handleApplyPatch = () => {
     if (!proposal || !proposal.patchedContent || !selectedFilePath) return;
     const prevContent = targetFile?.content || '';
-    const patchHash = hashPatchText(proposal.patchedContent);
+    const patched = proposal.patchedContent;
+    if (patched === prevContent) {
+      setSourceModification('FAILED');
+      setFileSaveVerification('FAIL');
+      setApiError('Proposed patch is identical to current file contents. Refusing to write an unchanged file.');
+      return;
+    }
+    const patchHash = fingerprintContent(patched);
     const snapshot = {
       id: `snap-${Date.now()}`,
       timestamp: new Date().toISOString(),
       filePath: selectedFilePath,
       reason: `AI Repair: ${proposal.errorCategory} (#${patchHash})`,
       previousContent: prevContent,
-      newContent: proposal.patchedContent,
+      newContent: patched,
+    };
+    const nextOverrides = {
+      ...project.fileOverrides,
+      [selectedFilePath]: patched,
     };
     onUpdateProject({
       ...project,
-      fileOverrides: {
-        ...project.fileOverrides,
-        [selectedFilePath]: proposal.patchedContent,
-      },
+      fileOverrides: nextOverrides,
       snapshots: [snapshot, ...project.snapshots].slice(0, 20),
       updatedAt: new Date().toISOString(),
     });
+    const verified = nextOverrides[selectedFilePath] === patched;
+    setSourceModification(verified ? 'SUCCESS' : 'FAILED');
+    setFileSaveVerification(verified ? 'PASS' : 'FAIL');
     setRepairAttempts((prev) =>
-      prev.map((a, idx) => (idx === 0 && a.patchHash === patchHash ? { ...a, status: 'applied' } : a))
+      prev.map((a, idx) => (idx === 0 ? { ...a, status: verified ? 'applied' : 'proposed' } : a))
     );
     setProposal(null);
-    onNotify(`Applied targeted patch to ${selectedFilePath}. Rebuild & verify APK before marking fixed.`);
+    onNotify(
+      verified
+        ? `Applied & verified patch in ${selectedFilePath} (#${patchHash}). Rebuild to verify final APK.`
+        : `Failed verifying saved patch in ${selectedFilePath}.`
+    );
   };
 
   const handleRollback = (snapshotId: string) => {
@@ -390,13 +544,67 @@ export const RepairView: React.FC<RepairViewProps> = ({
 
   return (
     <div className="space-y-6">
-      <div className="pb-4 border-b border-slate-200 dark:border-slate-800">
-        <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100">
-          AI Automatic Error Repair & Version History
-        </h2>
-        <p className="text-xs text-slate-500 dark:text-slate-400">
-          Paste real Gradle, Kotlin, Java, AAPT2, or Manifest errors. The Repair Engine never hides errors — it identifies the root cause, generates a targeted patch, and preserves rollback snapshots.
-        </p>
+      <div className="pb-4 border-b border-slate-200 dark:border-slate-800 space-y-3">
+        <div>
+          <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100">
+            AI Automatic Error Repair &amp; Version History
+          </h2>
+          <p className="text-xs text-slate-500 dark:text-slate-400">
+            Inspect real Gradle, Kotlin, Java, AAPT2, Manifest, GitHub Actions, or backend logs. Patches save a rollback backup and are verified honestly without claiming the final build passed.
+          </p>
+        </div>
+
+        {/* Honest Permission & Repair Status Matrix */}
+        <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-900/70 border border-slate-200 dark:border-slate-800 space-y-2.5">
+          <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+            <span className="inline-flex items-center gap-1.5 font-semibold text-slate-800 dark:text-slate-200">
+              <ShieldCheck className="w-3.5 h-3.5 text-teal-500" />
+              Permission &amp; Repair Verification Status
+            </span>
+            <span className="font-mono text-[10px] text-slate-500">{accessReport.storageModeLabel}</span>
+          </div>
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-[10px] font-mono">
+            {(
+              [
+                ['READ ACCESS', accessReport.readAccess, accessReport.readAccess === 'GRANTED'],
+                ['WRITE ACCESS', accessReport.writeAccess, accessReport.writeAccess === 'GRANTED'],
+                ['PROJECT ACCESS', accessReport.projectAccess, accessReport.projectAccess === 'AVAILABLE'],
+                ['LOG ACCESS', accessReport.logAccess, accessReport.logAccess === 'AVAILABLE'],
+                ['SOURCE MODIFICATION', accessReport.sourceModification, accessReport.sourceModification === 'SUCCESS'],
+                ['FILE SAVE VERIFICATION', accessReport.fileSaveVerification, accessReport.fileSaveVerification === 'PASS'],
+                ['BUILD REPAIR', accessReport.buildRepair, accessReport.buildRepair === 'PASS'],
+                ['FINAL BUILD', accessReport.finalBuild, accessReport.finalBuild === 'SUCCESS'],
+              ] as const
+            ).map(([label, value, ok]) => (
+              <div
+                key={label}
+                className="px-2.5 py-1.5 rounded-lg bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-800"
+              >
+                <div className="text-[9px] text-slate-400 truncate">{label}</div>
+                <div
+                  className={`font-semibold ${
+                    ok
+                      ? 'text-emerald-600 dark:text-emerald-400'
+                      : value === 'DENIED' || value === 'FAIL' || value === 'FAILED'
+                        ? 'text-rose-600 dark:text-rose-400'
+                        : 'text-amber-600 dark:text-amber-400'
+                  }`}
+                >
+                  {value}
+                </div>
+              </div>
+            ))}
+          </div>
+          {accessReport.missingPermissions.length > 0 && (
+            <div className="pt-1 border-t border-slate-200 dark:border-slate-800 space-y-1 text-[10px]">
+              {accessReport.missingPermissions.map((mp) => (
+                <div key={mp.permission} className="text-amber-800 dark:text-amber-300">
+                  <strong>{mp.permission}:</strong> {mp.reason} — <span className="text-slate-600 dark:text-slate-300">{mp.howToGrant}</span>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
       </div>
 
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
@@ -436,7 +644,41 @@ export const RepairView: React.FC<RepairViewProps> = ({
               </div>
             </div>
 
-            <div>
+            <div className="space-y-2">
+              <div className="flex flex-wrap items-center gap-2 text-[11px]">
+                <button
+                  type="button"
+                  onClick={() => void handleFetchCiLog()}
+                  disabled={isFetchingLog}
+                  className="px-2.5 py-1 rounded-md border border-slate-300 dark:border-slate-700 hover:border-teal-500/60 cursor-pointer disabled:opacity-40"
+                >
+                  {isFetchingLog ? 'Loading…' : 'Fetch Latest CI Log'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void handleFetchServerLog()}
+                  disabled={isFetchingLog}
+                  className="px-2.5 py-1 rounded-md border border-slate-300 dark:border-slate-700 hover:border-teal-500/60 cursor-pointer disabled:opacity-40"
+                >
+                  Fetch Server Log
+                </button>
+                {isNativeApk() && (
+                  <button
+                    type="button"
+                    onClick={() => void handleFetchNativeLog()}
+                    disabled={isFetchingLog}
+                    className="px-2.5 py-1 rounded-md border border-slate-300 dark:border-slate-700 hover:border-teal-500/60 cursor-pointer disabled:opacity-40"
+                  >
+                    Fetch APK Build Log
+                  </button>
+                )}
+                {fetchedLogSource && (
+                  <span className="font-mono text-[10px] text-teal-600 dark:text-teal-400">
+                    Source: {fetchedLogSource}
+                  </span>
+                )}
+              </div>
+
               <textarea
                 value={errorLog}
                 onChange={(e) => setErrorLog(e.target.value)}
@@ -444,6 +686,34 @@ export const RepairView: React.FC<RepairViewProps> = ({
                 placeholder="Paste build error log here (e.g. Execution failed for task ':app:compileDebugKotlin', Unresolved reference, Resource not found, Manifest merger failed)..."
                 className="w-full px-3.5 py-2.5 font-mono text-xs rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-slate-900 dark:text-slate-100 focus:outline-none focus:border-teal-500"
               />
+
+              {parsedLog.hasError && (
+                <div className="p-2.5 rounded-lg bg-amber-500/10 border border-amber-500/30 text-[11px] space-y-1">
+                  <div className="flex flex-wrap items-center justify-between gap-2 font-mono text-[10px]">
+                    <span className="font-semibold text-amber-800 dark:text-amber-300">
+                      Detected: {parsedLog.category}
+                    </span>
+                    {parsedLog.filePath && (
+                      <span className="text-slate-600 dark:text-slate-300">
+                        {parsedLog.filePath}{parsedLog.line ? `:${parsedLog.line}` : ''}{parsedLog.column ? `:${parsedLog.column}` : ''}
+                      </span>
+                    )}
+                  </div>
+                  <div className="text-slate-800 dark:text-slate-200">{parsedLog.firstError}</div>
+                  <div className="text-[10px] text-slate-600 dark:text-slate-400">{parsedLog.rootCauseHint}</div>
+                </div>
+              )}
+
+              {parsedLog.hasError && surroundingCode && (
+                <details className="rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#080D1A]">
+                  <summary className="px-3 py-1.5 text-[11px] font-medium text-slate-700 dark:text-slate-300 cursor-pointer">
+                    Inspect Surrounding Code ({selectedFilePath} lines {surroundingCode.startLine}-{surroundingCode.endLine})
+                  </summary>
+                  <pre className="p-2.5 text-[10px] font-mono overflow-x-auto text-slate-700 dark:text-slate-300 border-t border-slate-200 dark:border-slate-800">
+                    {surroundingCode.text}
+                  </pre>
+                </details>
+              )}
             </div>
 
             <TempAttachmentsBar

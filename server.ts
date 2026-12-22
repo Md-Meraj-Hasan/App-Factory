@@ -1964,6 +1964,105 @@ ${prompt}`,
     }
   });
 
+  // Fetch real GitHub Actions job logs for a workflow run (no fake logs).
+  app.get('/api/cloud-build/run/:runId/logs', async (req, res) => {
+    const requestedRepo = typeof req.query['repo'] === 'string' ? req.query['repo'].trim() : undefined;
+    const auth = resolveBuildAuth(req, requestedRepo);
+    if (!auth || !auth.repo) {
+      res.status(401).json({
+        error: 'GitHub authorization missing. Connect your GitHub account in Settings with minimum repo/actions read permissions to fetch CI build logs.',
+        missingPermission: 'GitHub OAuth (repo / actions:read)',
+      });
+      return;
+    }
+    const runId = String(req.params.runId || '');
+    if (!/^\d+$/.test(runId)) {
+      res.status(400).json({ error: 'Invalid workflow run ID.' });
+      return;
+    }
+    try {
+      const jobsRes = await githubApiFetch(auth.token, `/repos/${auth.repo}/actions/runs/${runId}/jobs?per_page=20`);
+      if (!jobsRes.ok) {
+        res.status(jobsRes.status === 403 || jobsRes.status === 404 ? jobsRes.status : 502).json({
+          error:
+            jobsRes.status === 403
+              ? 'GitHub token lacks permission to read Actions job logs (actions:read / repo scope required).'
+              : `Could not list jobs for workflow run ${runId} (HTTP ${jobsRes.status}).`,
+        });
+        return;
+      }
+      const jobsJson = (await jobsRes.json()) as {
+        jobs?: Array<{ id: number; name: string; status: string; conclusion: string | null }>;
+      };
+      const jobs = jobsJson.jobs || [];
+      if (jobs.length === 0) {
+        res.status(404).json({ error: `No jobs found for workflow run ${runId}.` });
+        return;
+      }
+      const targetJob = jobs.find((j) => j.conclusion === 'failure') || jobs[0];
+      const logsRes = await githubApiFetch(auth.token, `/repos/${auth.repo}/actions/jobs/${targetJob.id}/logs`);
+      if (!logsRes.ok) {
+        res.status(logsRes.status === 403 || logsRes.status === 404 ? logsRes.status : 502).json({
+          error:
+            logsRes.status === 403
+              ? 'GitHub denied access to job logs. Re-authorize GitHub with Actions read permission.'
+              : `Could not download logs for job "${targetJob.name}" (HTTP ${logsRes.status}).`,
+        });
+        return;
+      }
+      const fullLog = await logsRes.text();
+      const maxChars = 60000;
+      const truncated = fullLog.length > maxChars;
+      const logTail = truncated ? fullLog.slice(-maxChars) : fullLog;
+      res.json({
+        ok: true,
+        repo: auth.repo,
+        runId,
+        jobId: targetJob.id,
+        jobName: targetJob.name,
+        conclusion: targetJob.conclusion,
+        truncated,
+        totalLength: fullLog.length,
+        log: logTail,
+      });
+    } catch {
+      res.status(502).json({ error: 'Could not reach GitHub API to download workflow logs.' });
+    }
+  });
+
+  // Read-only sanitized backend diagnostics summary (never exposes secrets, cookies, or auth headers).
+  const recentServerErrors: Array<{ timestamp: string; status: number; method: string; path: string; note: string }> = [];
+  app.use((req, res, next) => {
+    res.on('finish', () => {
+      if (res.statusCode >= 400 && req.path.startsWith('/api/')) {
+        recentServerErrors.unshift({
+          timestamp: new Date().toISOString(),
+          status: res.statusCode,
+          method: req.method,
+          path: req.path.slice(0, 120),
+          note: `HTTP ${res.statusCode} on ${req.method} ${req.path.slice(0, 80)}`,
+        });
+        if (recentServerErrors.length > 80) recentServerErrors.length = 80;
+      }
+    });
+    next();
+  });
+
+  app.get('/api/diagnostics/logs', (_req, res) => {
+    res.json({
+      ok: true,
+      count: recentServerErrors.length,
+      entries: recentServerErrors.slice(0, 40),
+      log:
+        recentServerErrors.length === 0
+          ? 'No HTTP >= 400 backend API errors recorded since server startup.'
+          : recentServerErrors
+              .slice(0, 40)
+              .map((e) => `[${e.timestamp}] ${e.method} ${e.path} -> HTTP ${e.status}`)
+              .join('\n'),
+    });
+  });
+
   const isProd = process.env.NODE_ENV === 'production';
   if (isProd) {
     const distDir = path.join(ROOT_DIR, 'dist');

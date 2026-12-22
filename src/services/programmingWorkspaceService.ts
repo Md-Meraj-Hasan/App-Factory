@@ -1012,15 +1012,20 @@ export async function openBrowserDirectory(): Promise<{
 
 export async function saveBrowserFileHandle(file: WorkspaceFile): Promise<boolean> {
   if (!file.fsHandle) return false;
-  const writable = await (
-    file.fsHandle as FileSystemFileHandle & {
-      createWritable: () => Promise<{ write: (data: string) => Promise<void>; close: () => Promise<void> }>;
-    }
-  ).createWritable();
+  const fh = file.fsHandle as FileSystemFileHandle & {
+    createWritable: () => Promise<{ write: (data: string) => Promise<void>; close: () => Promise<void> }>;
+  };
+  const writable = await fh.createWritable();
   const formatted = applyLineEnding(file.content, file.eol || 'LF');
   const payload = file.hasBom ? `\uFEFF${formatted}` : formatted;
   await writable.write(payload);
   await writable.close();
+
+  // Read back from disk handle to verify the save actually persisted
+  const readBack = await (await fh.getFile()).text();
+  if (readBack !== payload) {
+    throw new Error(`Save verification failed for "${file.path}": disk contents do not match written content.`);
+  }
   return true;
 }
 
