@@ -1,6 +1,7 @@
 import React, { useMemo, useState } from 'react';
 import { Plus, Trash2 } from 'lucide-react';
 import { AndroidProject, DbColumn, DbTable } from '../../types/factory';
+import { UniversalEditor } from '../universal';
 import { generateProjectFiles } from '../../services/androidGenerator';
 
 interface DatabaseViewProps {
@@ -311,16 +312,18 @@ export const DatabaseView: React.FC<DatabaseViewProps> = ({
         </div>
 
         {/* Live Generated Kotlin Entity Preview */}
-        <div className="lg:col-span-4 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 overflow-hidden">
-          <div className="px-4 py-2.5 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between">
-            <span className="text-xs font-mono text-slate-600 dark:text-slate-300">
-              {activeTable ? `${activeTable.name}.kt` : 'Entity.kt'}
-            </span>
-            <span className="text-xs text-teal-600 dark:text-teal-400">Room Entity</span>
-          </div>
-          <pre className="p-4 font-mono text-xs leading-relaxed overflow-auto max-h-[380px] bg-slate-50 dark:bg-[#080D1A] text-slate-800 dark:text-slate-200">
-            <code>{generatedEntityCode || '// Add a table to preview Kotlin Room code.'}</code>
-          </pre>
+        <div className="lg:col-span-4">
+          <UniversalEditor
+            filePath={activeTable ? `${activeTable.name}.kt` : 'Entity.kt'}
+            locationLabel={`Room Entity · ${activeTable ? `${activeTable.name}.kt` : 'preview'}`}
+            content={generatedEntityCode || '// Add a table to preview Kotlin Room code.'}
+            readOnly
+            initialMode="read"
+            saveStatus="saved-memory"
+            saveStatusDetail="Room Entity"
+            minHeightClass="min-h-[260px]"
+            maxHeightClass="max-h-[420px]"
+          />
         </div>
       </div>
     </div>

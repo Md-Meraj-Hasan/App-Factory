@@ -1,36 +1,29 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { App as CapacitorApp } from '@capacitor/app';
 import { Browser } from '@capacitor/browser';
-import {
-  Bot,
-  CheckCircle2,
-  Code2,
-  Cpu,
-  Database,
-  Download,
-  FileCode2,
-  FolderArchive,
-  FolderKanban,
-  Github,
-  Layers,
-  LayoutGrid,
-  Loader2,
-  Menu,
-  Moon,
-  RefreshCw,
-  Settings,
-  ShieldCheck,
-  Sparkles,
-  Sun,
-  Terminal,
-  Workflow,
-  Wrench,
-  X,
-} from 'lucide-react';
 import { AndroidProject, ModuleId } from './types/factory';
 import { exportAndroidProjectZip } from './services/androidGenerator';
 import { getApiJson, getApiUrl, isNativeApk } from './services/aiClient';
 import { runLaunchTempCleanup } from './services/tempAttachmentService';
+import {
+  AppSettings,
+  CHAT_ACTIVE_ID_KEY,
+  ChatConversation,
+  createConversation,
+  groupConversationsByDate,
+  loadAppSettings,
+  loadConversations,
+  saveAppSettings,
+  saveConversations,
+  searchConversations,
+} from './services/chatStore';
+import { FactoryToolDefinition } from './data/toolsCatalog';
+import { ICON_SIZES, resolveTheme, ThemePreference, UI_TOKENS } from './ui/designTokens';
+import { ACTION_ICONS, ActionIconName } from './ui/iconRegistry';
+import { ChatWorkspaceView } from './components/chat/ChatWorkspaceView';
+import { ToolsDirectoryView } from './components/chat/ToolsDirectoryView';
+import { GitHubIntegrationView } from './components/chat/GitHubIntegrationView';
+import { UnifiedContextMenu } from './components/universal';
 import { AgentView } from './components/factory/AgentView';
 import { ProgrammingWorkspaceView } from './components/factory/ProgrammingWorkspaceView';
 import { ArchitectView } from './components/factory/ArchitectView';
@@ -48,25 +41,24 @@ import { SettingsView } from './components/factory/SettingsView';
 
 const STORAGE_KEY_PROJECTS = 'nice_app_factory_agent_projects_v2';
 const STORAGE_KEY_ACTIVE = 'nice_app_factory_agent_active_v2';
-const STORAGE_KEY_THEME = 'nice_app_factory_theme_v1';
 
-const NAV_ITEMS: { id: ModuleId; label: string; icon: React.ComponentType<{ className?: string }> }[] = [
-  { id: 'agent', label: 'AI Agent', icon: Bot },
-  { id: 'workspace', label: 'Programming Workspace', icon: FileCode2 },
-  { id: 'architect', label: 'App Spec', icon: Sparkles },
-  { id: 'changes', label: 'Change & Rebuild', icon: RefreshCw },
-  { id: 'designer', label: 'GUI Designer', icon: LayoutGrid },
-  { id: 'code', label: 'Android Code Studio', icon: Code2 },
-  { id: 'database', label: 'Database Studio', icon: Database },
-  { id: 'logic', label: 'Logic & Plugins', icon: Workflow },
-  { id: 'build', label: 'Build Engine', icon: Cpu },
-  { id: 'repair', label: 'AI Repair', icon: Wrench },
-  { id: 'tools', label: 'Tools & Analyzer', icon: Terminal },
-  { id: 'engine', label: 'Pro Engine & Agents', icon: Layers },
-  { id: 'security', label: 'Security', icon: ShieldCheck },
-  { id: 'projects', label: 'Projects', icon: FolderKanban },
-  { id: 'settings', label: 'Settings', icon: Settings },
+type ShellView = ModuleId | 'chat' | 'all-tools' | 'github-hub';
+
+const APK_SUBTABS: Array<{ id: ModuleId; label: string }> = [
+  { id: 'agent', label: 'Generator' },
+  { id: 'architect', label: 'App Spec' },
+  { id: 'designer', label: 'UI Designer' },
+  { id: 'code', label: 'Code Studio' },
+  { id: 'database', label: 'Database' },
+  { id: 'logic', label: 'Logic & Plugins' },
+  { id: 'changes', label: 'Changes' },
+  { id: 'build', label: 'Build Config' },
+  { id: 'security', label: 'Security' },
+  { id: 'tools', label: 'Diagnostics' },
+  { id: 'engine', label: 'Pro Engine' },
 ];
+
+const APK_MODULE_IDS = new Set<string>(APK_SUBTABS.map((t) => t.id));
 
 function loadInitialProjects(): AndroidProject[] {
   try {
@@ -83,8 +75,13 @@ function loadInitialProjects(): AndroidProject[] {
   } catch {
     // Ignore storage read errors
   }
-  // Start completely fresh — never force or merge a pre-made app template!
   return [];
+}
+
+function loadInitialConversations(): ChatConversation[] {
+  const existing = loadConversations();
+  if (existing.length > 0) return existing;
+  return [createConversation(null, 'New chat')];
 }
 
 export default function App() {
@@ -96,26 +93,105 @@ export default function App() {
       return '';
     }
   });
-  const [activeModule, setActiveModule] = useState<ModuleId>('agent');
-  const [theme, setTheme] = useState<'dark' | 'light'>(() => {
+  const [conversations, setConversations] = useState<ChatConversation[]>(loadInitialConversations);
+  const [activeChatId, setActiveChatId] = useState<string>(() => {
     try {
-      return localStorage.getItem(STORAGE_KEY_THEME) === 'light' ? 'light' : 'dark';
+      return localStorage.getItem(CHAT_ACTIVE_ID_KEY) || '';
     } catch {
-      return 'dark';
+      return '';
     }
   });
-  const [sidebarOpen, setSidebarOpen] = useState(false);
+  const [activeView, setActiveView] = useState<ShellView>('chat');
+  const [settings, setSettings] = useState<AppSettings>(loadAppSettings);
+  const [sidebarOpenMobile, setSidebarOpenMobile] = useState(false);
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
+  const [chatSearch, setChatSearch] = useState('');
+  const [showArchivedChats, setShowArchivedChats] = useState(false);
+  const [renamingChatId, setRenamingChatId] = useState<string | null>(null);
+  const [renameText, setRenameText] = useState('');
+  const [confirmDeleteChatId, setConfirmDeleteChatId] = useState<string | null>(null);
   const [toast, setToast] = useState<string | null>(null);
   const [githubUser, setGithubUser] = useState<string | null>(null);
   const [connectingGithub, setConnectingGithub] = useState(false);
+
   const oauthPopupRef = useRef<Window | null>(null);
   const oauthPollRef = useRef<number | null>(null);
   const nativeOAuthTicketRef = useRef<string | null>(null);
 
   const activeProject = useMemo(
-    () => projects.find((p) => p.id === activeProjectId) || projects[0] || null,
+    () => projects.find((p) => p.id === activeProjectId) || projects.find((p) => !p.archived) || null,
     [projects, activeProjectId]
   );
+
+  const activeConversation = useMemo(() => {
+    const found = conversations.find((c) => c.id === activeChatId);
+    return found || conversations[0] || createConversation(activeProject?.id || null);
+  }, [conversations, activeChatId, activeProject?.id]);
+
+  const conversationCounts = useMemo(() => {
+    const map: Record<string, number> = {};
+    for (const c of conversations) {
+      if (c.projectId) map[c.projectId] = (map[c.projectId] || 0) + 1;
+    }
+    return map;
+  }, [conversations]);
+
+  const notify = (msg: string) => {
+    if (!settings.notificationsEnabled) return;
+    setToast(msg);
+  };
+
+  // Persist settings, projects, conversations, active IDs
+  useEffect(() => {
+    saveAppSettings(settings);
+    const root = document.documentElement;
+    const applyTheme = () => {
+      const resolved = resolveTheme(settings.theme);
+      root.classList.toggle('dark', resolved === 'dark');
+    };
+    applyTheme();
+    root.classList.toggle('compact-mode', settings.compactMode);
+
+    if (settings.theme === 'system' && window.matchMedia) {
+      const mq = window.matchMedia('(prefers-color-scheme: dark)');
+      mq.addEventListener('change', applyTheme);
+      return () => mq.removeEventListener('change', applyTheme);
+    }
+  }, [settings]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(STORAGE_KEY_PROJECTS, JSON.stringify(projects));
+    } catch {
+      // Ignore
+    }
+  }, [projects]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(STORAGE_KEY_ACTIVE, activeProjectId);
+    } catch {
+      // Ignore
+    }
+  }, [activeProjectId]);
+
+  useEffect(() => {
+    saveConversations(conversations);
+  }, [conversations]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(CHAT_ACTIVE_ID_KEY, activeConversation.id);
+    } catch {
+      // Ignore
+    }
+  }, [activeConversation.id]);
+
+  useEffect(() => {
+    if (!toast) return;
+    const t = setTimeout(() => setToast(null), 3400);
+    return () => clearTimeout(t);
+  }, [toast]);
 
   const stopOAuthPoll = () => {
     if (oauthPollRef.current !== null) {
@@ -125,10 +201,7 @@ export default function App() {
   };
 
   const checkGithubStatus = React.useCallback(async () => {
-    const res = await getApiJson<{
-      connected: boolean;
-      user: { login: string } | null;
-    }>('/api/auth/status');
+    const res = await getApiJson<{ connected: boolean; user: { login: string } | null }>('/api/auth/status');
     if (res.ok) {
       setGithubUser(res.data.connected && res.data.user ? res.data.user.login : null);
     }
@@ -136,9 +209,10 @@ export default function App() {
 
   useEffect(() => {
     void checkGithubStatus();
-    void runLaunchTempCleanup();
-  }, [checkGithubStatus]);
+    if (settings.autoCleanupTempFiles) void runLaunchTempCleanup();
+  }, [checkGithubStatus, settings.autoCleanupTempFiles]);
 
+  // Native APK OAuth deep-link handler
   useEffect(() => {
     if (!isNativeApk()) return;
     let active = true;
@@ -176,7 +250,7 @@ export default function App() {
         setToast('GitHub connected successfully.');
       } catch (err) {
         nativeOAuthTicketRef.current = null;
-        if (active) setToast(err instanceof Error ? err.message : 'GitHub connection failed. Please try again.');
+        if (active) setToast(err instanceof Error ? err.message : 'GitHub connection failed.');
       } finally {
         if (active) setConnectingGithub(false);
       }
@@ -184,12 +258,14 @@ export default function App() {
     let listener: { remove: () => Promise<void> } | undefined;
     void CapacitorApp.addListener('appUrlOpen', (event) => {
       void handleNativeOAuthUrl(event.url);
-    }).then((registered) => {
-      listener = registered;
+    }).then((reg) => {
+      listener = reg;
     });
-    void CapacitorApp.getLaunchUrl().then((launch) => {
-      if (active && launch?.url) void handleNativeOAuthUrl(launch.url);
-    }).catch(() => undefined);
+    void CapacitorApp.getLaunchUrl()
+      .then((launch) => {
+        if (active && launch?.url) void handleNativeOAuthUrl(launch.url);
+      })
+      .catch(() => undefined);
     return () => {
       active = false;
       void listener?.remove();
@@ -220,23 +296,18 @@ export default function App() {
     };
   }, [checkGithubStatus]);
 
-  const handleHeaderGithubClick = async () => {
+  const handleConnectGithub = async () => {
     if (githubUser) {
-      setActiveModule('settings');
+      setActiveView('github-hub');
       return;
     }
     setConnectingGithub(true);
     const nativeClient = isNativeApk();
-    const endpoint = nativeClient ? '/api/auth/url?platform=native' : '/api/auth/url';
-    const res = await getApiJson<{ url: string }>(endpoint);
+    const res = await getApiJson<{ url: string }>(nativeClient ? '/api/auth/url?platform=native' : '/api/auth/url');
     if (!res.ok) {
       setConnectingGithub(false);
-      setActiveModule('settings');
-      setToast(
-        res.fallbackToLocal
-          ? 'Open Settings to configure your Cloud Build Server URL and GitHub setup.'
-          : res.error
-      );
+      setActiveView('settings');
+      setToast(res.fallbackToLocal ? 'Open Settings to configure your Cloud Build Server URL.' : res.error);
       return;
     }
     if (nativeClient) {
@@ -244,7 +315,7 @@ export default function App() {
         await Browser.open({ url: res.data.url, presentationStyle: 'fullscreen' });
       } catch (err) {
         setConnectingGithub(false);
-        setToast(err instanceof Error ? err.message : 'Could not open the secure browser for GitHub.');
+        setToast(err instanceof Error ? err.message : 'Could not open browser for GitHub sign-in.');
       }
       return;
     }
@@ -265,44 +336,42 @@ export default function App() {
     }, 500);
   };
 
-  useEffect(() => {
-    const root = document.documentElement;
-    if (theme === 'dark') {
-      root.classList.add('dark');
-    } else {
-      root.classList.remove('dark');
-    }
-    try {
-      localStorage.setItem(STORAGE_KEY_THEME, theme);
-    } catch {
-      // Ignore storage write errors
-    }
-  }, [theme]);
+  // Conversation actions
+  const handleNewChat = () => {
+    const fresh = createConversation(activeProject?.id || null, 'New chat');
+    setConversations((prev) => [fresh, ...prev]);
+    setActiveChatId(fresh.id);
+    setActiveView('chat');
+    setSidebarOpenMobile(false);
+  };
 
-  useEffect(() => {
-    try {
-      localStorage.setItem(STORAGE_KEY_PROJECTS, JSON.stringify(projects));
-    } catch {
-      // Ignore storage write errors
-    }
-  }, [projects]);
+  const handleUpdateConversation = (updated: ChatConversation) => {
+    setConversations((prev) => prev.map((c) => (c.id === updated.id ? updated : c)));
+  };
 
-  useEffect(() => {
-    try {
-      localStorage.setItem(STORAGE_KEY_ACTIVE, activeProjectId);
-    } catch {
-      // Ignore storage write errors
-    }
-  }, [activeProjectId]);
+  const handleDeleteConversation = (id: string) => {
+    setConversations((prev) => {
+      const rest = prev.filter((c) => c.id !== id);
+      if (rest.length === 0) {
+        const fresh = createConversation(activeProject?.id || null, 'New chat');
+        setActiveChatId(fresh.id);
+        return [fresh];
+      }
+      if (activeChatId === id) setActiveChatId(rest[0].id);
+      return rest;
+    });
+    setConfirmDeleteChatId(null);
+    notify('Conversation deleted.');
+  };
 
-  useEffect(() => {
-    if (!toast) return;
-    const t = setTimeout(() => setToast(null), 3500);
-    return () => clearTimeout(t);
-  }, [toast]);
+  const handleClearAllChats = () => {
+    const fresh = createConversation(activeProject?.id || null, 'New chat');
+    setConversations([fresh]);
+    setActiveChatId(fresh.id);
+    notify('Cleared all chat history.');
+  };
 
-  const notify = (msg: string) => setToast(msg);
-
+  // Project actions
   const handleUpdateProject = (updated: AndroidProject) => {
     setProjects((prev) => prev.map((p) => (p.id === updated.id ? updated : p)));
   };
@@ -318,14 +387,15 @@ export default function App() {
       id: `proj-${Date.now()}`,
       name,
       packageName: `com.nicefactory.${slug}`,
-      summary: `Fresh standalone native Android workspace for ${name}.`,
+      summary: `Standalone native Android workspace for ${name}.`,
+      description: `Standalone native Android workspace for ${name}.`,
       language: 'kotlin',
       minSdk: 24,
       targetSdk: 35,
       primaryColor: '#0D9488',
       planApproved: true,
       features: [`Native Android UI for ${name}`],
-      architectureNotes: ['Created blank from scratch (no merged templates)'],
+      architectureNotes: ['Created blank from scratch'],
       plugins: [],
       screens: [
         {
@@ -358,8 +428,8 @@ export default function App() {
     };
     setProjects((prev) => [created, ...prev]);
     setActiveProjectId(created.id);
-    setActiveModule('designer');
-    notify(`Created blank project: ${name}`);
+    setActiveView('designer');
+    notify(`Created project: ${name}`);
   };
 
   const handleDeleteProject = (id: string) => {
@@ -373,15 +443,15 @@ export default function App() {
 
   const handleExportAndroidZip = async (proj: AndroidProject | null = activeProject) => {
     if (!proj) {
-      notify('Pehle AI Agent ko command dekar naya app banayein.');
-      setActiveModule('agent');
+      notify('Create a project first before exporting.');
+      setActiveView('agent');
       return;
     }
     try {
       const fileName = await exportAndroidProjectZip(proj);
       notify(`Exported ${fileName}`);
     } catch (err) {
-      notify(err instanceof Error ? err.message : 'Failed to export Android project ZIP.');
+      notify(err instanceof Error ? err.message : 'Failed to export ZIP.');
     }
   };
 
@@ -392,328 +462,677 @@ export default function App() {
     document.body.appendChild(link);
     link.click();
     link.remove();
-    notify('Downloading Nice-App-Factory-GitHub-Repo.zip...');
+    notify('Downloading Nice-App-Factory-GitHub-Repo.zip…');
   };
 
-  const activeNavLabel = NAV_ITEMS.find((n) => n.id === activeModule)?.label || 'AI Agent';
+  const handleLaunchTool = (tool: FactoryToolDefinition) => {
+    if (tool.action === 'github-panel') {
+      setActiveView('github-hub');
+      return;
+    }
+    if (tool.action === 'navigate' && tool.targetModule) {
+      setActiveView(tool.targetModule);
+      return;
+    }
+    if (tool.chatMode) {
+      setSettings((s) => ({ ...s, defaultAiMode: tool.chatMode! }));
+    }
+    setActiveView('chat');
+  };
+
+  const cycleTheme = () => {
+    const order: ThemePreference[] = ['light', 'dark', 'system'];
+    const next = order[(order.indexOf(settings.theme) + 1) % order.length];
+    setSettings((s) => ({ ...s, theme: next }));
+    notify(`Theme: ${next}`);
+  };
+
+  const filteredChats = useMemo(
+    () => searchConversations(conversations, chatSearch, showArchivedChats),
+    [conversations, chatSearch, showArchivedChats]
+  );
+
+  const groupedChats = useMemo(
+    () => groupConversationsByDate(filteredChats),
+    [filteredChats]
+  );
+
+  const archivedChats = useMemo(
+    () => conversations.filter((c) => c.archived),
+    [conversations]
+  );
+
+  const navItems: Array<{ id: ShellView; label: string; icon: ActionIconName; matchActive?: (v: ShellView) => boolean }> = [
+    { id: 'projects', label: 'Projects', icon: 'projects' },
+    { id: 'all-tools', label: 'AI Tools', icon: 'tools' },
+    { id: 'workspace', label: 'Programming Workspace', icon: 'codeFile' },
+    {
+      id: 'agent',
+      label: 'APK Generator',
+      icon: 'android',
+      matchActive: (v) => APK_MODULE_IDS.has(v),
+    },
+    { id: 'repair', label: 'Build & Repair', icon: 'repair' },
+    { id: 'github-hub', label: 'GitHub Integration', icon: 'github' },
+    { id: 'settings', label: 'Settings', icon: 'settings' },
+  ];
+
+  const pageTitle = (() => {
+    if (activeView === 'chat') return activeConversation.title || 'New chat';
+    if (activeView === 'all-tools') return 'AI Tools';
+    if (activeView === 'github-hub') return 'GitHub Integration';
+    if (activeView === 'workspace') return 'Programming Workspace';
+    if (activeView === 'repair') return 'Build & Repair';
+    if (activeView === 'projects') return 'Projects';
+    if (activeView === 'settings') return 'Settings';
+    const sub = APK_SUBTABS.find((t) => t.id === activeView);
+    return sub ? `APK Generator · ${sub.label}` : 'Nice App Factory';
+  })();
 
   const renderNeedsProject = () => (
-    <div className="max-w-lg mx-auto mt-12 p-8 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-center space-y-4">
-      <Bot className="w-8 h-8 mx-auto text-teal-600 dark:text-teal-400" />
-      <h2 className="text-lg font-semibold text-slate-900 dark:text-slate-100">
-        Abhi koi app generate nahi hua hai
+    <div className={`max-w-lg mx-auto mt-10 p-7 rounded-2xl text-center space-y-4 ${UI_TOKENS.surface}`}>
+      <h2 className="text-base font-semibold text-slate-900 dark:text-[#eceef2]">
+        No active project selected
       </h2>
-      <p className="text-sm text-slate-600 dark:text-slate-400">
-        AI Agent ko apna command dein taaki wo bilkul naya standalone Native Android project bana sake.
+      <p className="text-xs text-slate-500 dark:text-[#848d9e]">
+        Create a blank Android project or ask the AI Agent to generate one first.
       </p>
-      <button
-        type="button"
-        onClick={() => setActiveModule('agent')}
-        className="inline-flex items-center gap-2 px-4 py-2 text-sm font-medium text-white bg-teal-600 hover:bg-teal-500 rounded-lg cursor-pointer"
-      >
-        Open AI Agent
-      </button>
+      <div className="flex items-center justify-center gap-2">
+        <button type="button" onClick={() => setActiveView('agent')} className={UI_TOKENS.btnPrimary}>
+          Open APK Generator
+        </button>
+        <button type="button" onClick={() => setActiveView('projects')} className={UI_TOKENS.btnSecondary}>
+          View Projects
+        </button>
+      </div>
     </div>
   );
 
+  const MenuIcon = ACTION_ICONS.menu;
+  const CloseIcon = ACTION_ICONS.close;
+  const NewChatIcon = ACTION_ICONS.newChat;
+  const SearchIcon = ACTION_ICONS.search;
+  const ZipIcon = ACTION_ICONS.zip;
+  const DownloadIcon = ACTION_ICONS.download;
+  const ThemeIcon =
+    settings.theme === 'light'
+      ? ACTION_ICONS.themeLight
+      : settings.theme === 'dark'
+        ? ACTION_ICONS.themeDark
+        : ACTION_ICONS.themeSystem;
+  const SuccessIcon = ACTION_ICONS.success;
+
+  const isApkArea = APK_MODULE_IDS.has(activeView);
+
   return (
-    <div className="min-h-screen flex bg-slate-50 text-slate-900 dark:bg-[#0B1120] dark:text-slate-100">
+    <div className={`min-h-[100dvh] flex ${UI_TOKENS.canvas}`}>
       {/* Mobile Sidebar Backdrop */}
-      {sidebarOpen && (
+      {sidebarOpenMobile && (
         <div
-          onClick={() => setSidebarOpen(false)}
-          className="fixed inset-0 z-30 bg-slate-950/60 lg:hidden"
+          onClick={() => setSidebarOpenMobile(false)}
+          className="fixed inset-0 z-30 bg-black/50 backdrop-blur-[1px] lg:hidden"
         />
       )}
 
-      {/* Sidebar Navigation */}
+      {/* ChatGPT-Style Sidebar */}
       <aside
-        className={`fixed lg:sticky top-0 left-0 z-40 h-screen w-[252px] shrink-0 flex flex-col border-r border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0F172A] transition-transform duration-200 ${
-          sidebarOpen ? 'translate-x-0' : '-translate-x-full lg:translate-x-0'
+        className={`fixed lg:sticky top-0 left-0 z-40 h-[100dvh] shrink-0 flex flex-col transition-transform duration-200 ${UI_TOKENS.sidebar} ${
+          sidebarCollapsed ? 'lg:hidden' : 'w-[272px]'
+        } ${
+          sidebarOpenMobile ? 'translate-x-0 w-[280px]' : '-translate-x-full lg:translate-x-0'
         }`}
       >
-        <div className="h-14 px-5 flex items-center justify-between border-b border-slate-200 dark:border-slate-800">
+        {/* Sidebar Header */}
+        <div className="h-14 px-3.5 flex items-center justify-between gap-2 shrink-0">
           <button
             type="button"
-            onClick={() => setActiveModule('agent')}
-            className="text-base font-semibold tracking-tight text-slate-900 dark:text-slate-50 whitespace-nowrap shrink-0 cursor-pointer"
+            onClick={() => {
+              setActiveView('chat');
+              setSidebarOpenMobile(false);
+            }}
+            className="text-sm font-semibold tracking-tight text-slate-900 dark:text-[#eceef2] whitespace-nowrap truncate cursor-pointer pl-1"
           >
             Nice App Factory
           </button>
-          <button
-            type="button"
-            onClick={() => setSidebarOpen(false)}
-            className="lg:hidden p-1 text-slate-500 hover:text-slate-900 dark:hover:text-white"
-            aria-label="Close menu"
-          >
-            <X className="w-4 h-4" />
-          </button>
+          <div className="flex items-center gap-0.5 shrink-0">
+            <button
+              type="button"
+              onClick={handleNewChat}
+              title="New chat"
+              aria-label="New chat"
+              className={UI_TOKENS.iconBtn}
+            >
+              <NewChatIcon className={ICON_SIZES.sm} />
+            </button>
+            <button
+              type="button"
+              onClick={() => setSidebarCollapsed(true)}
+              title="Collapse sidebar"
+              aria-label="Collapse sidebar"
+              className={`${UI_TOKENS.iconBtn} hidden lg:inline-flex`}
+            >
+              <MenuIcon className={ICON_SIZES.sm} />
+            </button>
+            <button
+              type="button"
+              onClick={() => setSidebarOpenMobile(false)}
+              aria-label="Close sidebar"
+              className={`${UI_TOKENS.iconBtn} lg:hidden`}
+            >
+              <CloseIcon className={ICON_SIZES.sm} />
+            </button>
+          </div>
         </div>
 
-        <nav className="flex-1 overflow-y-auto p-3 space-y-1">
-          {NAV_ITEMS.map((item) => {
-            const Icon = item.icon;
-            const active = activeModule === item.id;
-            return (
-              <button
-                key={item.id}
-                type="button"
-                onClick={() => {
-                  setActiveModule(item.id);
-                  setSidebarOpen(false);
-                }}
-                className={`w-full flex items-center gap-2.5 px-3 py-2 text-sm font-medium rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                  active
-                    ? 'bg-teal-500/10 text-teal-700 dark:text-teal-300'
-                    : 'text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800/70 hover:text-slate-900 dark:hover:text-slate-100'
-                }`}
-              >
-                <Icon className="w-4 h-4 shrink-0" />
-                <span>{item.label}</span>
-              </button>
-            );
-          })}
-        </nav>
+        {/* New Chat + Search Chats */}
+        <div className="px-3 pb-2 space-y-2 shrink-0">
+          <button
+            type="button"
+            onClick={handleNewChat}
+            className={`w-full flex items-center gap-2 px-3 py-2 text-xs font-medium rounded-lg border border-slate-200 dark:border-[#2a2f3b] bg-white dark:bg-[#181b22] text-slate-900 dark:text-[#eceef2] hover:bg-slate-100 dark:hover:bg-[#232833] cursor-pointer`}
+          >
+            <NewChatIcon className={ICON_SIZES.xs} />
+            <span>New chat</span>
+          </button>
+          <div className="relative">
+            <SearchIcon className="w-3.5 h-3.5 absolute left-2.5 top-1/2 -translate-y-1/2 text-slate-400" />
+            <input
+              type="text"
+              value={chatSearch}
+              onChange={(e) => setChatSearch(e.target.value)}
+              placeholder="Search chats…"
+              className={`w-full pl-8 pr-2.5 py-1.5 text-xs ${UI_TOKENS.input}`}
+            />
+          </div>
+        </div>
 
-        <div className="p-3 border-t border-slate-200 dark:border-slate-800 space-y-2">
+        {/* Main Navigation + Grouped Chat History */}
+        <div className="flex-1 overflow-y-auto px-2.5 pb-3 space-y-4">
+          <nav className="space-y-0.5" aria-label="Main navigation">
+            {navItems.map((item) => {
+              const Icon = ACTION_ICONS[item.icon];
+              const isActive = item.matchActive ? item.matchActive(activeView) : activeView === item.id;
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => {
+                    setActiveView(item.id);
+                    setSidebarOpenMobile(false);
+                  }}
+                  className={`w-full flex items-center gap-2.5 px-2.5 py-2 text-[13px] font-medium rounded-lg transition-colors whitespace-nowrap cursor-pointer ${
+                    isActive
+                      ? 'bg-slate-200/90 dark:bg-[#20242d] text-slate-900 dark:text-white'
+                      : 'text-slate-600 dark:text-[#9ca3af] hover:bg-slate-200/50 dark:hover:bg-[#1a1d25] hover:text-slate-900 dark:hover:text-[#eceef2]'
+                  }`}
+                >
+                  <Icon className={`${ICON_SIZES.sm} shrink-0`} />
+                  <span className="truncate">{item.label}</span>
+                </button>
+              );
+            })}
+          </nav>
+
+          {/* Chat History */}
+          <div className="space-y-3 pt-2 border-t border-slate-200 dark:border-[#20242e]">
+            <div className="px-2.5 flex items-center justify-between text-[11px] text-slate-500 dark:text-[#848d9e]">
+              <span className="font-medium">
+                {showArchivedChats ? `Archived (${archivedChats.length})` : 'Chat history'}
+              </span>
+              {archivedChats.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => setShowArchivedChats((v) => !v)}
+                  className="hover:text-teal-700 dark:hover:text-teal-400 cursor-pointer"
+                >
+                  {showArchivedChats ? 'Active' : 'Archived'}
+                </button>
+              )}
+            </div>
+
+            {showArchivedChats ? (
+              <div className="space-y-0.5">
+                {archivedChats.map((c) => (
+                  <div key={c.id} className="flex items-center justify-between gap-1 px-2.5 py-1.5 rounded-lg hover:bg-slate-200/60 dark:hover:bg-[#1a1d25] text-xs">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setActiveChatId(c.id);
+                        setActiveView('chat');
+                        setSidebarOpenMobile(false);
+                      }}
+                      className="flex-1 text-left truncate text-slate-700 dark:text-[#b4bac6] cursor-pointer"
+                    >
+                      {c.title}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleUpdateConversation({ ...c, archived: false })}
+                      className="text-[10.5px] text-teal-600 dark:text-teal-400 cursor-pointer"
+                    >
+                      Restore
+                    </button>
+                  </div>
+                ))}
+              </div>
+            ) : (
+              groupedChats.map(({ group, items }) => (
+                <div key={group} className="space-y-0.5">
+                  <div className="px-2.5 text-[11px] text-slate-400 dark:text-[#6b7280]">
+                    {group}
+                  </div>
+                  {items.map((c) => {
+                    const selected = activeView === 'chat' && activeConversation.id === c.id;
+                    return (
+                      <div key={c.id} className="space-y-1">
+                        {renamingChatId === c.id ? (
+                          <form
+                            onSubmit={(e) => {
+                              e.preventDefault();
+                              if (renameText.trim()) {
+                                handleUpdateConversation({ ...c, title: renameText.trim() });
+                              }
+                              setRenamingChatId(null);
+                            }}
+                            className="px-2 flex gap-1"
+                          >
+                            <input
+                              type="text"
+                              value={renameText}
+                              onChange={(e) => setRenameText(e.target.value)}
+                              className={`flex-1 px-2 py-1 text-xs ${UI_TOKENS.input}`}
+                              autoFocus
+                            />
+                            <button type="submit" className="text-[11px] px-2 text-teal-600 cursor-pointer">
+                              Save
+                            </button>
+                          </form>
+                        ) : (
+                          <div
+                            className={`group flex items-center gap-1 px-2 py-1.5 rounded-lg transition-colors ${
+                              selected
+                                ? 'bg-slate-200/90 dark:bg-[#20242d] text-slate-900 dark:text-white'
+                                : 'text-slate-700 dark:text-[#b4bac6] hover:bg-slate-200/50 dark:hover:bg-[#1a1d25]'
+                            }`}
+                          >
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setActiveChatId(c.id);
+                                if (c.projectId && projects.some((p) => p.id === c.projectId)) {
+                                  setActiveProjectId(c.projectId);
+                                }
+                                setActiveView('chat');
+                                setSidebarOpenMobile(false);
+                              }}
+                              className="flex-1 text-left text-[12.5px] truncate cursor-pointer"
+                            >
+                              {c.title}
+                            </button>
+                            <UnifiedContextMenu
+                              triggerLabel={`Actions for ${c.title}`}
+                              items={[
+                                {
+                                  id: 'rename',
+                                  label: 'Rename',
+                                  icon: 'rename',
+                                  onClick: () => {
+                                    setRenamingChatId(c.id);
+                                    setRenameText(c.title);
+                                  },
+                                },
+                                {
+                                  id: 'pin',
+                                  label: c.pinned ? 'Unpin' : 'Pin',
+                                  icon: 'pin',
+                                  onClick: () => handleUpdateConversation({ ...c, pinned: !c.pinned }),
+                                },
+                                {
+                                  id: 'archive',
+                                  label: 'Archive',
+                                  icon: 'archive',
+                                  onClick: () => handleUpdateConversation({ ...c, archived: true }),
+                                },
+                                {
+                                  id: 'delete',
+                                  label: 'Delete',
+                                  icon: 'delete',
+                                  danger: true,
+                                  dividerBefore: true,
+                                  onClick: () => setConfirmDeleteChatId(c.id),
+                                },
+                              ]}
+                            />
+                          </div>
+                        )}
+                        {confirmDeleteChatId === c.id && (
+                          <div className="mx-2 px-2.5 py-2 rounded-lg bg-red-500/10 border border-red-500/25 flex items-center justify-between gap-2 text-[11px]">
+                            <span className="text-red-700 dark:text-red-300">Delete chat?</span>
+                            <div className="flex gap-1.5">
+                              <button
+                                type="button"
+                                onClick={() => setConfirmDeleteChatId(null)}
+                                className="text-slate-600 dark:text-slate-300 cursor-pointer"
+                              >
+                                Cancel
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => handleDeleteConversation(c.id)}
+                                className="font-semibold text-red-600 dark:text-red-400 cursor-pointer"
+                              >
+                                Delete
+                              </button>
+                            </div>
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              ))
+            )}
+          </div>
+        </div>
+
+        {/* Sidebar Footer */}
+        <div className="p-3 border-t border-slate-200 dark:border-[#20242e] space-y-2 shrink-0">
           <button
             type="button"
             onClick={handleDownloadRepoZip}
-            className="w-full flex items-center justify-center gap-2 px-3 py-2 text-xs font-medium text-white bg-teal-600 hover:bg-teal-500 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            className="w-full flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-medium rounded-lg border border-slate-200 dark:border-[#2a2f3b] bg-white dark:bg-[#181b22] text-slate-700 dark:text-[#d1d5db] hover:bg-slate-100 dark:hover:bg-[#232833] cursor-pointer"
           >
-            <FolderArchive className="w-3.5 h-3.5" />
-            Download GitHub ZIP
+            <ZipIcon className={ICON_SIZES.xs} />
+            <span>Download Repo ZIP</span>
           </button>
-          <p className="text-[11px] text-slate-400 dark:text-slate-500 px-1 text-center truncate">
-            {activeProject ? `Active: ${activeProject.name}` : 'No app built yet'}
-          </p>
+          <div className="text-[11px] text-slate-500 dark:text-[#848d9e] px-1 truncate text-center">
+            {activeProject ? `Project: ${activeProject.name}` : 'No active project'}
+          </div>
         </div>
       </aside>
 
       {/* Main Content Shell */}
       <div className="flex-1 min-w-0 flex flex-col">
-        {/* Top Bar Contract */}
-        <header className="sticky top-0 z-20 h-14 px-4 sm:px-6 flex items-center justify-between gap-4 border-b border-slate-200 dark:border-slate-800 bg-white/95 dark:bg-[#0B1120]/95 backdrop-blur">
-          <div className="flex items-center gap-3 min-w-0">
+        {/* Clean Minimal Top Bar */}
+        <header className={`sticky top-0 z-20 h-14 px-3 sm:px-5 flex items-center justify-between gap-3 ${UI_TOKENS.header}`}>
+          <div className="flex items-center gap-2 min-w-0">
             <button
               type="button"
-              onClick={() => setSidebarOpen(true)}
-              className="lg:hidden p-1.5 rounded-md text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800"
-              aria-label="Open menu"
+              onClick={() => {
+                if (window.innerWidth >= 1024) setSidebarCollapsed((v) => !v);
+                else setSidebarOpenMobile(true);
+              }}
+              className={UI_TOKENS.iconBtn}
+              aria-label="Toggle sidebar"
             >
-              <Menu className="w-5 h-5" />
+              <MenuIcon className={ICON_SIZES.sm} />
             </button>
-            <div className="flex items-center gap-2 text-xs sm:text-sm min-w-0">
-              <button
-                type="button"
-                onClick={() => setActiveModule('projects')}
-                className="text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200 whitespace-nowrap shrink-0 cursor-pointer hidden sm:inline"
-              >
-                Projects
-              </button>
-              {activeProject && (
+            <div className="flex items-center gap-2 min-w-0">
+              <span className="text-sm font-semibold text-slate-900 dark:text-[#eceef2] truncate">
+                {pageTitle}
+              </span>
+              {activeProject && activeView === 'chat' && (
                 <>
-                  <span className="text-slate-400 hidden sm:inline">/</span>
-                  <span className="text-slate-600 dark:text-slate-300 truncate max-w-[160px] sm:max-w-[240px]">
+                  <span aria-hidden="true" className="text-slate-400 hidden sm:inline">·</span>
+                  <span className="hidden sm:inline text-xs text-slate-500 dark:text-[#848d9e] truncate max-w-[160px]">
                     {activeProject.name}
                   </span>
                 </>
               )}
-              <span className="text-slate-400">/</span>
-              <span className="font-semibold text-slate-900 dark:text-slate-50 whitespace-nowrap shrink-0">
-                {activeNavLabel}
-              </span>
             </div>
           </div>
 
-          <div className="flex items-center gap-2 shrink-0">
+          <div className="flex items-center gap-1.5 shrink-0">
             <button
               type="button"
-              onClick={() => setTheme(theme === 'dark' ? 'light' : 'dark')}
-              aria-label="Toggle theme"
-              className="min-h-[40px] min-w-[40px] inline-flex items-center justify-center rounded-lg text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer"
+              onClick={handleNewChat}
+              className={UI_TOKENS.iconBtn}
+              title="New chat"
+              aria-label="New chat"
             >
-              {theme === 'dark' ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
+              <NewChatIcon className={ICON_SIZES.sm} />
             </button>
-            {activeModule !== 'agent' && activeModule !== 'settings' && activeProject ? (
+            <button
+              type="button"
+              onClick={cycleTheme}
+              className={UI_TOKENS.iconBtn}
+              title={`Theme: ${settings.theme} (click to switch)`}
+              aria-label="Switch theme"
+            >
+              <ThemeIcon className={ICON_SIZES.sm} />
+            </button>
+            {isApkArea && activeProject ? (
               <button
                 type="button"
-                onClick={() => handleExportAndroidZip(activeProject)}
-                className="min-h-[40px] inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-medium text-white bg-slate-900 dark:bg-teal-600 hover:bg-slate-800 dark:hover:bg-teal-500 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                onClick={() => void handleExportAndroidZip(activeProject)}
+                className={UI_TOKENS.btnPrimary}
               >
-                <Download className="w-3.5 h-3.5" />
-                Export ZIP
+                <DownloadIcon className={ICON_SIZES.xs} />
+                <span className="hidden sm:inline">Export ZIP</span>
               </button>
             ) : (
               <button
                 type="button"
-                onClick={() => void handleHeaderGithubClick()}
+                onClick={() => void handleConnectGithub()}
                 disabled={connectingGithub}
-                className="min-h-[40px] inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold text-white bg-slate-900 dark:bg-teal-600 hover:bg-slate-800 dark:hover:bg-teal-500 rounded-lg transition-colors whitespace-nowrap shrink-0 disabled:opacity-50 cursor-pointer"
+                className={UI_TOKENS.btnSecondary}
               >
-                {connectingGithub ? (
-                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                ) : (
-                  <Github className="w-3.5 h-3.5" />
-                )}
-                <span>{githubUser ? `@${githubUser}` : 'Connect GitHub'}</span>
+                <span className="truncate max-w-[110px]">
+                  {githubUser ? `@${githubUser}` : 'GitHub'}
+                </span>
               </button>
             )}
           </div>
         </header>
 
-        {/* Active Module Viewport */}
-        <main className="flex-1 p-3.5 sm:p-6 lg:p-8 max-w-[1400px] w-full mx-auto">
-          {activeModule === 'agent' && (
-            <AgentView
-              activeProject={activeProject}
-              onCreateProjectFromAgent={handleCreateProjectFromAgent}
-              onUpdateProjectFromAgent={handleUpdateProject}
-              onNavigate={setActiveModule}
-              onExportAndroidZip={handleExportAndroidZip}
-              onNotify={notify}
-            />
-          )}
-          {activeModule === 'workspace' && (
-            <ProgrammingWorkspaceView onNotify={notify} />
-          )}
-          {activeModule === 'architect' &&
-            (activeProject ? (
-              <ArchitectView
-                project={activeProject}
-                onUpdateProject={handleUpdateProject}
-                onNavigate={setActiveModule}
-                onExportAndroidZip={() => handleExportAndroidZip(activeProject)}
-                onDownloadRepoZip={handleDownloadRepoZip}
+        {/* APK Generator Sub-navigation (keeps all existing specialized modules intact) */}
+        {isApkArea && (
+          <div className="px-3 sm:px-5 py-2 border-b border-slate-200 dark:border-[#2a2f3b] bg-white dark:bg-[#14171d] flex items-center gap-1 overflow-x-auto">
+            {APK_SUBTABS.map((tab) => (
+              <button
+                key={tab.id}
+                type="button"
+                onClick={() => setActiveView(tab.id)}
+                className={`px-3 py-1.5 text-xs font-medium rounded-lg whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
+                  activeView === tab.id
+                    ? 'bg-teal-500/12 text-teal-800 dark:text-teal-300'
+                    : 'text-slate-600 dark:text-[#9ca3af] hover:bg-slate-100 dark:hover:bg-[#232833]'
+                }`}
+              >
+                {tab.label}
+              </button>
+            ))}
+          </div>
+        )}
+
+        {/* Active Viewport */}
+        {activeView === 'chat' ? (
+          <ChatWorkspaceView
+            conversation={activeConversation}
+            activeProject={activeProject}
+            defaultAiMode={settings.defaultAiMode}
+            selectedModelId={settings.selectedModelId}
+            sendOnEnter={settings.sendOnEnter}
+            onChangeMode={(m) => setSettings((s) => ({ ...s, defaultAiMode: m }))}
+            onChangeModel={(id) => setSettings((s) => ({ ...s, selectedModelId: id }))}
+            onUpdateConversation={handleUpdateConversation}
+            onCreateProjectFromAgent={handleCreateProjectFromAgent}
+            onUpdateProject={handleUpdateProject}
+            onNavigate={(m) => setActiveView(m)}
+            onLaunchTool={handleLaunchTool}
+            onNotify={notify}
+          />
+        ) : (
+          <main className="flex-1 p-3.5 sm:p-6 max-w-[1400px] w-full mx-auto">
+            {activeView === 'all-tools' && (
+              <ToolsDirectoryView
+                hasActiveProject={Boolean(activeProject)}
+                onLaunchTool={handleLaunchTool}
+              />
+            )}
+            {activeView === 'github-hub' && (
+              <GitHubIntegrationView
+                activeRepo={activeProject?.githubRepo}
+                onConnectGithub={() => void handleConnectGithub()}
                 onNotify={notify}
               />
-            ) : (
-              renderNeedsProject()
-            ))}
-          {activeModule === 'changes' &&
-            (activeProject ? (
-              <ChangesRebuildView
-                project={activeProject}
-                onUpdateProject={handleUpdateProject}
-                onExportAndroidZip={() => handleExportAndroidZip(activeProject)}
-                onDownloadRepoZip={handleDownloadRepoZip}
+            )}
+            {activeView === 'agent' && (
+              <AgentView
+                activeProject={activeProject}
+                onCreateProjectFromAgent={handleCreateProjectFromAgent}
+                onUpdateProjectFromAgent={handleUpdateProject}
+                onNavigate={(m) => setActiveView(m)}
+                onExportAndroidZip={handleExportAndroidZip}
                 onNotify={notify}
               />
-            ) : (
-              renderNeedsProject()
-            ))}
-          {activeModule === 'designer' &&
-            (activeProject ? (
-              <DesignerView
-                project={activeProject}
+            )}
+            {activeView === 'workspace' && <ProgrammingWorkspaceView onNotify={notify} />}
+            {activeView === 'architect' &&
+              (activeProject ? (
+                <ArchitectView
+                  project={activeProject}
+                  onUpdateProject={handleUpdateProject}
+                  onNavigate={(m) => setActiveView(m)}
+                  onExportAndroidZip={() => handleExportAndroidZip(activeProject)}
+                  onDownloadRepoZip={handleDownloadRepoZip}
+                  onNotify={notify}
+                />
+              ) : (
+                renderNeedsProject()
+              ))}
+            {activeView === 'changes' &&
+              (activeProject ? (
+                <ChangesRebuildView
+                  project={activeProject}
+                  onUpdateProject={handleUpdateProject}
+                  onExportAndroidZip={() => handleExportAndroidZip(activeProject)}
+                  onDownloadRepoZip={handleDownloadRepoZip}
+                  onNotify={notify}
+                />
+              ) : (
+                renderNeedsProject()
+              ))}
+            {activeView === 'designer' &&
+              (activeProject ? (
+                <DesignerView
+                  project={activeProject}
+                  onUpdateProject={handleUpdateProject}
+                  onNotify={notify}
+                />
+              ) : (
+                renderNeedsProject()
+              ))}
+            {activeView === 'code' &&
+              (activeProject ? (
+                <CodeStudioView
+                  project={activeProject}
+                  onUpdateProject={handleUpdateProject}
+                  onNotify={notify}
+                />
+              ) : (
+                renderNeedsProject()
+              ))}
+            {activeView === 'database' &&
+              (activeProject ? (
+                <DatabaseView
+                  project={activeProject}
+                  onUpdateProject={handleUpdateProject}
+                  onNotify={notify}
+                />
+              ) : (
+                renderNeedsProject()
+              ))}
+            {activeView === 'logic' &&
+              (activeProject ? (
+                <LogicPluginsView
+                  project={activeProject}
+                  onUpdateProject={handleUpdateProject}
+                  onNotify={notify}
+                />
+              ) : (
+                renderNeedsProject()
+              ))}
+            {activeView === 'build' &&
+              (activeProject ? (
+                <BuildEngineView
+                  project={activeProject}
+                  onUpdateProject={handleUpdateProject}
+                  onExportAndroidZip={() => handleExportAndroidZip(activeProject)}
+                  onDownloadRepoZip={handleDownloadRepoZip}
+                />
+              ) : (
+                renderNeedsProject()
+              ))}
+            {activeView === 'repair' &&
+              (activeProject ? (
+                <RepairView
+                  project={activeProject}
+                  onUpdateProject={handleUpdateProject}
+                  onNotify={notify}
+                />
+              ) : (
+                renderNeedsProject()
+              ))}
+            {activeView === 'tools' &&
+              (activeProject ? (
+                <ToolboxView
+                  project={activeProject}
+                  onUpdateProject={handleUpdateProject}
+                  onNavigate={(m) => setActiveView(m)}
+                  onNotify={notify}
+                />
+              ) : (
+                renderNeedsProject()
+              ))}
+            {activeView === 'engine' &&
+              (activeProject ? (
+                <ProEngineView
+                  project={activeProject}
+                  onUpdateProject={handleUpdateProject}
+                  onNavigate={(m) => setActiveView(m)}
+                  onNotify={notify}
+                />
+              ) : (
+                renderNeedsProject()
+              ))}
+            {activeView === 'security' &&
+              (activeProject ? <SecurityView project={activeProject} /> : renderNeedsProject())}
+            {activeView === 'projects' && (
+              <ProjectsManagerView
+                projects={projects}
+                activeProjectId={activeProject?.id || ''}
+                conversationCounts={conversationCounts}
+                onSelectProject={(id) => {
+                  setActiveProjectId(id);
+                  setActiveView('chat');
+                }}
+                onCreateProject={handleCreateBlankProject}
                 onUpdateProject={handleUpdateProject}
+                onDeleteProject={handleDeleteProject}
+                onImportProjects={(imported) => {
+                  setProjects(imported);
+                  setActiveProjectId(imported[0]?.id || '');
+                }}
                 onNotify={notify}
               />
-            ) : (
-              renderNeedsProject()
-            ))}
-          {activeModule === 'code' &&
-            (activeProject ? (
-              <CodeStudioView
-                project={activeProject}
-                onUpdateProject={handleUpdateProject}
+            )}
+            {activeView === 'settings' && (
+              <SettingsView
+                settings={settings}
+                onUpdateSettings={(patch) => setSettings((s) => ({ ...s, ...patch }))}
+                onClearChats={handleClearAllChats}
                 onNotify={notify}
               />
-            ) : (
-              renderNeedsProject()
-            ))}
-          {activeModule === 'database' &&
-            (activeProject ? (
-              <DatabaseView
-                project={activeProject}
-                onUpdateProject={handleUpdateProject}
-                onNotify={notify}
-              />
-            ) : (
-              renderNeedsProject()
-            ))}
-          {activeModule === 'logic' &&
-            (activeProject ? (
-              <LogicPluginsView
-                project={activeProject}
-                onUpdateProject={handleUpdateProject}
-                onNotify={notify}
-              />
-            ) : (
-              renderNeedsProject()
-            ))}
-          {activeModule === 'build' &&
-            (activeProject ? (
-              <BuildEngineView
-                project={activeProject}
-                onUpdateProject={handleUpdateProject}
-                onExportAndroidZip={() => handleExportAndroidZip(activeProject)}
-                onDownloadRepoZip={handleDownloadRepoZip}
-              />
-            ) : (
-              renderNeedsProject()
-            ))}
-          {activeModule === 'repair' &&
-            (activeProject ? (
-              <RepairView
-                project={activeProject}
-                onUpdateProject={handleUpdateProject}
-                onNotify={notify}
-              />
-            ) : (
-              renderNeedsProject()
-            ))}
-          {activeModule === 'tools' &&
-            (activeProject ? (
-              <ToolboxView
-                project={activeProject}
-                onUpdateProject={handleUpdateProject}
-                onNavigate={setActiveModule}
-                onNotify={notify}
-              />
-            ) : (
-              renderNeedsProject()
-            ))}
-          {activeModule === 'engine' &&
-            (activeProject ? (
-              <ProEngineView
-                project={activeProject}
-                onUpdateProject={handleUpdateProject}
-                onNavigate={setActiveModule}
-                onNotify={notify}
-              />
-            ) : (
-              renderNeedsProject()
-            ))}
-          {activeModule === 'security' &&
-            (activeProject ? <SecurityView project={activeProject} /> : renderNeedsProject())}
-          {activeModule === 'projects' && (
-            <ProjectsManagerView
-              projects={projects}
-              activeProjectId={activeProject?.id || ''}
-              onSelectProject={(id) => {
-                setActiveProjectId(id);
-                setActiveModule('agent');
-              }}
-              onCreateProject={handleCreateBlankProject}
-              onDeleteProject={handleDeleteProject}
-              onImportProjects={(imported) => {
-                setProjects(imported);
-                setActiveProjectId(imported[0]?.id || '');
-              }}
-              onNotify={notify}
-            />
-          )}
-          {activeModule === 'settings' && (
-            <SettingsView theme={theme} onSetTheme={setTheme} onNotify={notify} />
-          )}
-        </main>
+            )}
+          </main>
+        )}
       </div>
 
       {/* Toast Feedback */}
       {toast && (
-        <div className="fixed bottom-5 right-5 z-50 flex items-center gap-2 px-4 py-2.5 rounded-lg bg-slate-900 dark:bg-slate-800 border border-slate-700 text-white text-xs font-medium shadow-lg">
-          <CheckCircle2 className="w-4 h-4 text-teal-400 shrink-0" />
+        <div className="fixed bottom-5 right-5 z-50 flex items-center gap-2 px-4 py-2.5 rounded-xl bg-slate-900 dark:bg-[#232833] border border-slate-700 text-white text-xs font-medium shadow-lg">
+          <SuccessIcon className="w-4 h-4 text-teal-400 shrink-0" />
           <span>{toast}</span>
         </div>
       )}

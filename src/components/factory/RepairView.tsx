@@ -35,6 +35,7 @@ import {
   TempSessionClearReport,
 } from '../../services/tempAttachmentService';
 import { TempAttachmentsBar } from './TempAttachmentsBar';
+import { UniversalEditor } from '../universal';
 
 interface RepairViewProps {
   project: AndroidProject;
@@ -925,12 +926,15 @@ export const RepairView: React.FC<RepairViewProps> = ({
                 )}
               </div>
 
-              <textarea
-                value={errorLog}
-                onChange={(e) => setErrorLog(e.target.value)}
-                rows={5}
-                placeholder="Paste build error log here (e.g. Execution failed for task ':app:compileDebugKotlin', Unresolved reference, Resource not found, Manifest merger failed)..."
-                className="w-full px-3.5 py-2.5 font-mono text-xs rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-slate-900 dark:text-slate-100 focus:outline-none focus:border-teal-500"
+              <UniversalEditor
+                filePath="build-error.log"
+                locationLabel={fetchedLogSource ? `Log source: ${fetchedLogSource}` : 'Build / diagnostic log'}
+                content={errorLog}
+                initialMode="edit"
+                minHeightClass="min-h-[150px]"
+                maxHeightClass="max-h-[280px]"
+                onChange={(val) => setErrorLog(val)}
+                onCopyNotify={onNotify}
               />
 
               {parsedLog.hasError && (
@@ -951,13 +955,22 @@ export const RepairView: React.FC<RepairViewProps> = ({
               )}
 
               {parsedLog.hasError && surroundingCode && (
-                <details className="rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#080D1A]">
-                  <summary className="px-3 py-1.5 text-[11px] font-medium text-slate-700 dark:text-slate-300 cursor-pointer">
+                <details className="rounded-xl border border-slate-200 dark:border-[#2a2f3b] bg-white dark:bg-[#181b22] overflow-hidden">
+                  <summary className="px-3 py-2 text-[11px] font-medium text-slate-700 dark:text-slate-300 cursor-pointer">
                     Inspect Surrounding Code ({selectedFilePath} lines {surroundingCode.startLine}-{surroundingCode.endLine})
                   </summary>
-                  <pre className="p-2.5 text-[10px] font-mono overflow-x-auto text-slate-700 dark:text-slate-300 border-t border-slate-200 dark:border-slate-800">
-                    {surroundingCode.text}
-                  </pre>
+                  <div className="p-2 border-t border-slate-200 dark:border-[#2a2f3b]">
+                    <UniversalEditor
+                      filePath={selectedFilePath}
+                      locationLabel={`Lines ${surroundingCode.startLine}-${surroundingCode.endLine}`}
+                      content={surroundingCode.text}
+                      readOnly
+                      initialMode="read"
+                      minHeightClass="min-h-[140px]"
+                      maxHeightClass="max-h-[260px]"
+                      onCopyNotify={onNotify}
+                    />
+                  </div>
                 </details>
               )}
             </div>

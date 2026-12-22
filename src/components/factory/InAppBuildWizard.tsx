@@ -16,6 +16,7 @@ import {
   Upload,
 } from 'lucide-react';
 import { AndroidProject, GeneratedFile } from '../../types/factory';
+import { UniversalEditor } from '../universal';
 import { toProjectSlug } from '../../services/localAgentBridge';
 import {
   BuildProgressEvent,
@@ -725,9 +726,16 @@ export const InAppBuildWizard: React.FC<InAppBuildWizardProps> = ({
               </div>
             )}
 
-            <pre className="p-3 rounded-lg bg-slate-950 text-slate-200 font-mono text-[11px] overflow-x-auto max-h-60 whitespace-pre-wrap">
-              {buildLogs}
-            </pre>
+            <UniversalEditor
+              filePath="build-output.log"
+              locationLabel="In-app Android build log"
+              content={buildLogs}
+              readOnly
+              initialMode="read"
+              minHeightClass="min-h-[180px]"
+              maxHeightClass="max-h-[280px]"
+              onCopyNotify={onNotify}
+            />
           </div>
         )}
 

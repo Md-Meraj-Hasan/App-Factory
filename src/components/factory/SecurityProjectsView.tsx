@@ -173,8 +173,10 @@ export const SecurityView: React.FC<SecurityViewProps> = ({ project }) => {
 interface ProjectsManagerViewProps {
   projects: AndroidProject[];
   activeProjectId: string;
+  conversationCounts?: Record<string, number>;
   onSelectProject: (id: string) => void;
   onCreateProject: (name: string) => void;
+  onUpdateProject?: (updated: AndroidProject) => void;
   onDeleteProject: (id: string) => void;
   onImportProjects: (imported: AndroidProject[]) => void;
   onNotify: (msg: string) => void;
@@ -183,13 +185,23 @@ interface ProjectsManagerViewProps {
 export const ProjectsManagerView: React.FC<ProjectsManagerViewProps> = ({
   projects,
   activeProjectId,
+  conversationCounts = {},
   onSelectProject,
   onCreateProject,
+  onUpdateProject,
   onDeleteProject,
   onImportProjects,
   onNotify,
 }) => {
   const [newName, setNewName] = useState('');
+  const [showArchived, setShowArchived] = useState(false);
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const [editForm, setEditForm] = useState<{ name: string; description: string; instructions: string; githubRepo: string }>({
+    name: '',
+    description: '',
+    instructions: '',
+    githubRepo: '',
+  });
   const fileRef = useRef<HTMLInputElement | null>(null);
 
   const handleCreate = (e: React.FormEvent) => {
@@ -198,6 +210,32 @@ export const ProjectsManagerView: React.FC<ProjectsManagerViewProps> = ({
     if (!trimmed) return;
     onCreateProject(trimmed);
     setNewName('');
+  };
+
+  const handleStartEdit = (p: AndroidProject, e: React.MouseEvent) => {
+    e.stopPropagation();
+    setEditingId(p.id);
+    setEditForm({
+      name: p.name,
+      description: p.description || p.summary || '',
+      instructions: p.instructions || '',
+      githubRepo: p.githubRepo || '',
+    });
+  };
+
+  const handleSaveEdit = (p: AndroidProject) => {
+    if (!onUpdateProject || !editForm.name.trim()) return;
+    onUpdateProject({
+      ...p,
+      name: editForm.name.trim(),
+      description: editForm.description.trim(),
+      summary: editForm.description.trim() || p.summary,
+      instructions: editForm.instructions.trim(),
+      githubRepo: editForm.githubRepo.trim() || undefined,
+      updatedAt: new Date().toISOString(),
+    });
+    setEditingId(null);
+    onNotify(`Updated project "${editForm.name.trim()}".`);
   };
 
   const handleBackupAll = () => {
@@ -227,22 +265,31 @@ export const ProjectsManagerView: React.FC<ProjectsManagerViewProps> = ({
     e.target.value = '';
   };
 
+  const visibleProjects = projects.filter((p) => (showArchived ? Boolean(p.archived) : !p.archived));
+
   return (
-    <div className="space-y-6">
-      <div className="flex flex-wrap items-center justify-between gap-4 pb-4 border-b border-slate-200 dark:border-slate-800">
+    <div className="max-w-5xl mx-auto space-y-6">
+      <div className="flex flex-wrap items-center justify-between gap-4 pb-4 border-b border-slate-200 dark:border-[#2a2f3b]">
         <div>
-          <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100">
-            Isolated Project Workspaces
+          <h2 className="text-lg font-semibold text-slate-900 dark:text-[#eceef2]">
+            Projects
           </h2>
-          <p className="text-xs text-slate-500 dark:text-slate-400">
-            Keep multiple Android apps isolated. Changes in one project never affect another.
+          <p className="text-xs text-slate-500 dark:text-[#848d9e]">
+            Isolated workspaces with dedicated conversations, AI instructions, source files, and GitHub repo links.
           </p>
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={() => setShowArchived((v) => !v)}
+            className="px-3 py-1.5 text-xs font-medium rounded-lg border border-slate-200 dark:border-[#2a2f3b] bg-white dark:bg-[#181b22] text-slate-700 dark:text-[#d1d5db] cursor-pointer"
+          >
+            {showArchived ? 'Show active' : `Archived (${projects.filter((p) => p.archived).length})`}
+          </button>
           <button
             type="button"
             onClick={handleBackupAll}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg border border-slate-200 dark:border-[#2a2f3b] bg-white dark:bg-[#181b22] text-slate-700 dark:text-[#d1d5db] hover:bg-slate-100 dark:hover:bg-[#232833] cursor-pointer"
           >
             <Download className="w-3.5 h-3.5" />
             Backup JSON
@@ -250,7 +297,7 @@ export const ProjectsManagerView: React.FC<ProjectsManagerViewProps> = ({
           <button
             type="button"
             onClick={() => fileRef.current?.click()}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg border border-slate-200 dark:border-[#2a2f3b] bg-white dark:bg-[#181b22] text-slate-700 dark:text-[#d1d5db] hover:bg-slate-100 dark:hover:bg-[#232833] cursor-pointer"
           >
             <Upload className="w-3.5 h-3.5" />
             Restore
@@ -264,8 +311,8 @@ export const ProjectsManagerView: React.FC<ProjectsManagerViewProps> = ({
           type="text"
           value={newName}
           onChange={(e) => setNewName(e.target.value)}
-          placeholder="New Android project name..."
-          className="flex-1 px-3.5 py-2 text-sm rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-slate-900 dark:text-slate-100"
+          placeholder="New Android project name…"
+          className="flex-1 px-3.5 py-2 text-sm rounded-lg bg-white dark:bg-[#181b22] border border-slate-200 dark:border-[#2a2f3b] text-slate-900 dark:text-[#eceef2] focus:outline-none focus:ring-2 focus:ring-teal-500/40"
         />
         <button
           type="submit"
@@ -277,53 +324,143 @@ export const ProjectsManagerView: React.FC<ProjectsManagerViewProps> = ({
         </button>
       </form>
 
-      <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-        {projects.map((p) => {
-          const isActive = p.id === activeProjectId;
-          return (
-            <div
-              key={p.id}
-              onClick={() => onSelectProject(p.id)}
-              className={`p-5 rounded-xl border transition-colors cursor-pointer ${
-                isActive
-                  ? 'bg-teal-500/5 border-teal-600/50 dark:border-teal-400/50'
-                  : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-800 hover:border-slate-300 dark:hover:border-slate-700'
-              }`}
-            >
-              <div className="flex items-start justify-between gap-2">
-                <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
-                  {p.name}
-                </h3>
-                {projects.length > 1 && (
-                  <button
-                    type="button"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      onDeleteProject(p.id);
-                    }}
-                    title="Delete project"
-                    className="p-1 text-slate-400 hover:text-rose-500 cursor-pointer"
-                  >
-                    <Trash2 className="w-3.5 h-3.5" />
-                  </button>
+      {visibleProjects.length === 0 ? (
+        <div className="p-8 rounded-xl border border-slate-200 dark:border-[#2a2f3b] bg-white dark:bg-[#181b22] text-center text-xs text-slate-500 dark:text-[#848d9e]">
+          {showArchived ? 'No archived projects.' : 'No projects yet. Create a blank project above or ask the AI Agent in chat.'}
+        </div>
+      ) : (
+        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+          {visibleProjects.map((p) => {
+            const isActive = p.id === activeProjectId;
+            const isEditing = editingId === p.id;
+            const overrideCount = Object.keys(p.fileOverrides || {}).length;
+            const chatCount = conversationCounts[p.id] || 0;
+
+            return (
+              <div
+                key={p.id}
+                onClick={() => !isEditing && onSelectProject(p.id)}
+                className={`p-5 rounded-xl border transition-colors ${isEditing ? '' : 'cursor-pointer'} ${
+                  isActive
+                    ? 'bg-teal-500/5 border-teal-600/50 dark:border-teal-400/50'
+                    : 'bg-white dark:bg-[#181b22] border-slate-200 dark:border-[#2a2f3b] hover:border-slate-300 dark:hover:border-slate-600'
+                }`}
+              >
+                {isEditing ? (
+                  <div className="space-y-2.5 text-xs" onClick={(e) => e.stopPropagation()}>
+                    <input
+                      type="text"
+                      value={editForm.name}
+                      onChange={(e) => setEditForm((f) => ({ ...f, name: e.target.value }))}
+                      placeholder="Project name"
+                      className="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-[#2a2f3b] bg-slate-50 dark:bg-[#111318]"
+                    />
+                    <input
+                      type="text"
+                      value={editForm.description}
+                      onChange={(e) => setEditForm((f) => ({ ...f, description: e.target.value }))}
+                      placeholder="Description"
+                      className="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-[#2a2f3b] bg-slate-50 dark:bg-[#111318]"
+                    />
+                    <textarea
+                      value={editForm.instructions}
+                      onChange={(e) => setEditForm((f) => ({ ...f, instructions: e.target.value }))}
+                      rows={2}
+                      placeholder="Project-specific AI instructions…"
+                      className="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-[#2a2f3b] bg-slate-50 dark:bg-[#111318] resize-none"
+                    />
+                    <input
+                      type="text"
+                      value={editForm.githubRepo}
+                      onChange={(e) => setEditForm((f) => ({ ...f, githubRepo: e.target.value }))}
+                      placeholder="GitHub repo (owner/repo)"
+                      className="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-[#2a2f3b] bg-slate-50 dark:bg-[#111318] font-mono"
+                    />
+                    <div className="flex justify-end gap-2 pt-1">
+                      <button
+                        type="button"
+                        onClick={() => setEditingId(null)}
+                        className="px-2.5 py-1 rounded-md border border-slate-200 dark:border-[#2a2f3b] cursor-pointer"
+                      >
+                        Cancel
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleSaveEdit(p)}
+                        className="px-3 py-1 rounded-md bg-teal-600 text-white font-medium cursor-pointer"
+                      >
+                        Save
+                      </button>
+                    </div>
+                  </div>
+                ) : (
+                  <>
+                    <div className="flex items-start justify-between gap-2">
+                      <h3 className="text-sm font-semibold text-slate-900 dark:text-[#eceef2] truncate">
+                        {p.name}
+                      </h3>
+                      <div className="flex items-center gap-1 shrink-0">
+                        {onUpdateProject && (
+                          <>
+                            <button
+                              type="button"
+                              onClick={(e) => handleStartEdit(p, e)}
+                              className="px-1.5 py-0.5 text-[11px] text-slate-500 hover:text-slate-900 dark:hover:text-white cursor-pointer"
+                            >
+                              Edit
+                            </button>
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                onUpdateProject({ ...p, archived: !p.archived, updatedAt: new Date().toISOString() });
+                                onNotify(p.archived ? `Restored "${p.name}".` : `Archived "${p.name}".`);
+                              }}
+                              className="px-1.5 py-0.5 text-[11px] text-slate-500 hover:text-amber-600 cursor-pointer"
+                            >
+                              {p.archived ? 'Restore' : 'Archive'}
+                            </button>
+                          </>
+                        )}
+                        {projects.length > 1 && (
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              onDeleteProject(p.id);
+                            }}
+                            title="Delete project"
+                            className="p-1 text-slate-400 hover:text-red-500 cursor-pointer"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                    <p className="font-mono text-[11px] text-slate-500 mt-1 truncate">
+                      {p.packageName}
+                    </p>
+                    <p className="text-xs text-slate-600 dark:text-[#9ca3af] mt-2 line-clamp-2">
+                      {p.description || p.summary}
+                    </p>
+                    {p.githubRepo && (
+                      <p className="font-mono text-[11px] text-teal-700 dark:text-teal-400 mt-1.5 truncate">
+                        {p.githubRepo}
+                      </p>
+                    )}
+                    <div className="mt-4 pt-3 border-t border-slate-200 dark:border-[#2a2f3b] flex items-center justify-between text-[11px] text-slate-500 font-mono tabular-nums">
+                      <span>
+                        {p.screens.length} scr · {overrideCount} edits · {chatCount} chats
+                      </span>
+                      <span>{isActive ? 'Active' : p.language}</span>
+                    </div>
+                  </>
                 )}
               </div>
-              <p className="font-mono text-[11px] text-slate-500 mt-1 truncate">
-                {p.packageName}
-              </p>
-              <p className="text-xs text-slate-600 dark:text-slate-400 mt-2 line-clamp-2">
-                {p.summary}
-              </p>
-              <div className="mt-4 pt-3 border-t border-slate-200 dark:border-slate-800 flex items-center justify-between text-[11px] text-slate-500 font-mono tabular-nums">
-                <span>
-                  {p.screens.length} screens · {p.tables.length} tables
-                </span>
-                <span>{isActive ? 'Active' : p.language}</span>
-              </div>
-            </div>
-          );
-        })}
-      </div>
+            );
+          })}
+        </div>
+      )}
     </div>
   );
 };

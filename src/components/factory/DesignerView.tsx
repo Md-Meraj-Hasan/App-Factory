@@ -17,6 +17,7 @@ import { AndroidProject, ComponentType, ScreenSpec, UiComponent } from '../../ty
 import { generateComposePreviewForScreen, generateLayoutXml } from '../../services/androidGenerator';
 import { postAiJson } from '../../services/aiClient';
 import { buildLocalDesignResponse } from '../../services/localAgentEngine';
+import { UniversalEditor } from '../universal';
 
 interface DesignerViewProps {
   project: AndroidProject;
@@ -873,13 +874,28 @@ export const DesignerView: React.FC<DesignerViewProps> = ({
               ))}
             </div>
           </div>
-          <pre className="p-4 text-xs leading-relaxed font-mono overflow-auto max-h-[540px] bg-slate-50 dark:bg-[#080D1A] text-slate-800 dark:text-slate-200">
-            <code>
-              {previewCodeFormat === 'xml'
-                ? liveXml
-                : generateComposePreviewForScreen(activeScreen, project)}
-            </code>
-          </pre>
+          <div className="p-2">
+            <UniversalEditor
+              filePath={
+                previewCodeFormat === 'xml'
+                  ? `res/layout/${activeScreen.layoutName}.xml`
+                  : `${activeScreen.name.replace(/\s+/g, '')}Screen.kt`
+              }
+              locationLabel={`${project.name} · live ${previewCodeFormat.toUpperCase()} preview`}
+              content={
+                previewCodeFormat === 'xml'
+                  ? liveXml
+                  : generateComposePreviewForScreen(activeScreen, project)
+              }
+              readOnly
+              initialMode="read"
+              saveStatus="saved-memory"
+              saveStatusDetail="Live preview"
+              minHeightClass="min-h-[360px]"
+              maxHeightClass="max-h-[540px]"
+              onCopyNotify={onNotify}
+            />
+          </div>
         </div>
       </div>
     </div>

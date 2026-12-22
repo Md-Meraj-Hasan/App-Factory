@@ -1,18 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
-  AlertCircle,
-  Check,
-  Copy,
-  Github,
-  Loader2,
-  LogOut,
-  Moon,
-  RefreshCw,
-  Server,
-  ShieldCheck,
-  Sun,
-} from 'lucide-react';
-import {
   getApiJson,
   getSavedServerUrl,
   isNativeApk,
@@ -20,10 +7,16 @@ import {
   postAiJson,
   setSavedServerUrl,
 } from '../../services/aiClient';
+import { AI_MODE_OPTIONS, AppSettings, ChatAiMode } from '../../services/chatStore';
+import { probeLocalInferenceServer } from '../../services/programmingWorkspaceService';
+import { fetchGitHubPermissionsStatus, GitHubPermissionsStatus } from '../../services/fileAccessAdapters';
+import { ThemePreference, UI_TOKENS, ICON_SIZES } from '../../ui/designTokens';
+import { ACTION_ICONS } from '../../ui/iconRegistry';
 
 interface SettingsViewProps {
-  theme: 'dark' | 'light';
-  onSetTheme: (theme: 'dark' | 'light') => void;
+  settings: AppSettings;
+  onUpdateSettings: (patch: Partial<AppSettings>) => void;
+  onClearChats: () => void;
   onNotify: (msg: string) => void;
 }
 
@@ -36,12 +29,42 @@ interface AuthStatusPayload {
   callbackUrl?: string;
 }
 
-const DEFAULT_DEV_CALLBACK =
-  'https://app-factory-c7il.onrender.com/auth/callback';
-const DEFAULT_SHARED_CALLBACK =
-  'https://app-factory-c7il.onrender.com/auth/callback';
+type SettingsSection =
+  | 'general'
+  | 'appearance'
+  | 'models'
+  | 'online'
+  | 'offline'
+  | 'github'
+  | 'permissions'
+  | 'build'
+  | 'notifications'
+  | 'privacy'
+  | 'about';
 
-export const SettingsView: React.FC<SettingsViewProps> = ({ theme, onSetTheme, onNotify }) => {
+const SECTIONS: Array<{ id: SettingsSection; label: string }> = [
+  { id: 'general', label: 'General' },
+  { id: 'appearance', label: 'Appearance' },
+  { id: 'models', label: 'AI Models' },
+  { id: 'online', label: 'Online AI Providers' },
+  { id: 'offline', label: 'Offline AI' },
+  { id: 'github', label: 'GitHub' },
+  { id: 'permissions', label: 'File Permissions' },
+  { id: 'build', label: 'Build Settings' },
+  { id: 'notifications', label: 'Notifications' },
+  { id: 'privacy', label: 'Data & Privacy' },
+  { id: 'about', label: 'About' },
+];
+
+const DEFAULT_CALLBACK = 'https://app-factory-c7il.onrender.com/auth/callback';
+
+export const SettingsView: React.FC<SettingsViewProps> = ({
+  settings,
+  onUpdateSettings,
+  onClearChats,
+  onNotify,
+}) => {
+  const [section, setSection] = useState<SettingsSection>('general');
   const [serverUrl, setServerUrl] = useState<string>(() => getSavedServerUrl());
   const [serverError, setServerError] = useState<string | null>(null);
   const [status, setStatus] = useState<AuthStatusPayload | null>(null);
@@ -50,6 +73,17 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ theme, onSetTheme, o
   const [connecting, setConnecting] = useState(false);
   const [oauthError, setOauthError] = useState<string | null>(null);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
+  const [localUrl, setLocalUrl] = useState<string>(() => {
+    try {
+      return localStorage.getItem('naf_offline_server_url') || 'http://127.0.0.1:11434';
+    } catch {
+      return 'http://127.0.0.1:11434';
+    }
+  });
+  const [localProbeResult, setLocalProbeResult] = useState<string | null>(null);
+  const [probingLocal, setProbingLocal] = useState(false);
+  const [ghPerms, setGhPerms] = useState<GitHubPermissionsStatus | null>(null);
+  const [confirmClearChats, setConfirmClearChats] = useState(false);
   const popupRef = useRef<Window | null>(null);
   const pollTimerRef = useRef<number | null>(null);
 
@@ -77,6 +111,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ theme, onSetTheme, o
       setBackendReachable(false);
       setOauthError(res.error);
     }
+    const perms = await fetchGitHubPermissionsStatus();
+    setGhPerms(perms);
   }, []);
 
   useEffect(() => {
@@ -112,7 +148,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ theme, onSetTheme, o
     e.preventDefault();
     const trimmed = serverUrl.trim();
     if (trimmed && !isValidBackendUrl(trimmed)) {
-      setServerError('Enter a valid HTTPS URL (for example https://your-app.run.app).');
+      setServerError('Enter a valid HTTPS URL (or localhost for local development).');
       return;
     }
     setServerError(null);
@@ -161,6 +197,23 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ theme, onSetTheme, o
     }
   };
 
+  const handleProbeLocal = async () => {
+    setProbingLocal(true);
+    setLocalProbeResult(null);
+    try {
+      localStorage.setItem('naf_offline_server_url', localUrl.trim());
+    } catch {
+      // Ignore
+    }
+    const res = await probeLocalInferenceServer(localUrl.trim());
+    setProbingLocal(false);
+    setLocalProbeResult(
+      res.reachable
+        ? `Connected (${res.provider}) · ${res.models.length} model(s): ${res.models.join(', ') || 'none'} · ${res.latencyMs ?? 0}ms`
+        : `Offline: ${res.error || 'Server unreachable'}`
+    );
+  };
+
   const copyText = async (key: string, value: string) => {
     try {
       await navigator.clipboard.writeText(value);
@@ -168,213 +221,393 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ theme, onSetTheme, o
       onNotify('Copied to clipboard.');
       setTimeout(() => setCopiedKey(null), 2000);
     } catch {
-      onNotify('Could not copy automatically. Select and copy manually.');
+      onNotify('Could not copy automatically.');
     }
   };
 
-  const devCallbackUrl = status?.callbackUrl || DEFAULT_DEV_CALLBACK;
+  const RefreshIcon = ACTION_ICONS.regenerate;
+  const LoadingIcon = ACTION_ICONS.loading;
+  const GitHubIcon = ACTION_ICONS.github;
+  const CopyIcon = ACTION_ICONS.copy;
+  const CheckIcon = ACTION_ICONS.check;
+  const DarkIcon = ACTION_ICONS.themeDark;
+  const LightIcon = ACTION_ICONS.themeLight;
+  const SystemIcon = ACTION_ICONS.themeSystem;
+  const LogoutIcon = ACTION_ICONS.logout;
+  const TrashIcon = ACTION_ICONS.delete;
+
+  const devCallbackUrl = status?.callbackUrl || DEFAULT_CALLBACK;
 
   return (
-    <div className="max-w-3xl mx-auto space-y-6">
-      {/* Backend Server URL (for installed APK connecting to deployed server) */}
-      <section className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-5 sm:p-6 space-y-4">
-        <div className="flex items-start justify-between gap-3">
-          <div className="space-y-1">
-            <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100 flex items-center gap-2">
-              <Server className="w-4 h-4 text-teal-600 dark:text-teal-400" />
-              Cloud Build Server
-            </h2>
-            <p className="text-xs text-slate-500 dark:text-slate-400">
-              {runningInApk
-                ? 'Installed APK detected. Enter your deployed HTTPS app URL to connect GitHub OAuth and Cloud APK Builds.'
-                : 'Optional custom HTTPS server URL (leave blank to use the current web server).'}
-            </p>
-          </div>
+    <div className="max-w-5xl mx-auto grid grid-cols-1 md:grid-cols-12 gap-5">
+      {/* Settings Navigation */}
+      <nav className={`md:col-span-3 rounded-xl p-2 flex md:flex-col gap-1 overflow-x-auto md:overflow-visible h-fit ${UI_TOKENS.surface}`}>
+        {SECTIONS.map((s) => (
           <button
+            key={s.id}
             type="button"
-            onClick={() => void checkBackend()}
-            disabled={statusLoading}
-            className="min-h-[38px] inline-flex items-center gap-1.5 px-3 text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 whitespace-nowrap shrink-0 cursor-pointer"
+            onClick={() => setSection(s.id)}
+            className={`px-3 py-2 text-left text-xs font-medium rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+              section === s.id
+                ? 'bg-teal-500/12 text-teal-800 dark:text-teal-300'
+                : 'text-slate-600 dark:text-[#9ca3af] hover:bg-slate-100 dark:hover:bg-[#232833]'
+            }`}
           >
-            {statusLoading ? (
-              <Loader2 className="w-3.5 h-3.5 animate-spin" />
-            ) : (
-              <RefreshCw className="w-3.5 h-3.5" />
-            )}
-            Test
+            {s.label}
           </button>
-        </div>
+        ))}
+      </nav>
 
-        <form onSubmit={handleSaveServerUrl} className="flex flex-col sm:flex-row gap-2.5">
-          <input
-            type="url"
-            value={serverUrl}
-            onChange={(e) => setServerUrl(e.target.value)}
-            placeholder="https://app-factory-c7il.onrender.com"
-            className="flex-1 min-h-[44px] px-3.5 text-sm rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-teal-500/40"
-          />
-          <button
-            type="submit"
-            className="min-h-[44px] px-5 text-xs font-semibold text-white bg-teal-600 hover:bg-teal-500 rounded-xl whitespace-nowrap shrink-0 cursor-pointer"
-          >
-            Save URL
-          </button>
-        </form>
-
-        {serverError && (
-          <p className="text-xs text-rose-600 dark:text-rose-400 flex items-center gap-1.5">
-            <AlertCircle className="w-3.5 h-3.5 shrink-0" />
-            {serverError}
-          </p>
+      {/* Active Section */}
+      <div className="md:col-span-9 space-y-5">
+        {section === 'general' && (
+          <section className={`rounded-xl p-5 space-y-4 ${UI_TOKENS.surface}`}>
+            <h2 className="text-base font-semibold">General</h2>
+            <label className="flex items-center justify-between gap-4 text-sm cursor-pointer">
+              <div>
+                <div className="font-medium">Send message on Enter</div>
+                <div className="text-xs text-slate-500 dark:text-[#848d9e]">
+                  Use Shift+Enter to insert a new line.
+                </div>
+              </div>
+              <input
+                type="checkbox"
+                checked={settings.sendOnEnter}
+                onChange={(e) => onUpdateSettings({ sendOnEnter: e.target.checked })}
+                className="w-4 h-4 accent-teal-600"
+              />
+            </label>
+            <div className="space-y-1.5 pt-3 border-t border-slate-200 dark:border-[#2a2f3b]">
+              <div className="text-xs font-medium">Default AI Mode</div>
+              <select
+                value={settings.defaultAiMode}
+                onChange={(e) => onUpdateSettings({ defaultAiMode: e.target.value as ChatAiMode })}
+                className={`w-full sm:w-64 px-3 py-2 text-xs ${UI_TOKENS.input}`}
+              >
+                {AI_MODE_OPTIONS.map((m) => (
+                  <option key={m.id} value={m.id}>{m.label} — {m.description}</option>
+                ))}
+              </select>
+            </div>
+          </section>
         )}
 
-        <div className="pt-3 border-t border-slate-200 dark:border-slate-800 text-xs text-slate-500 dark:text-slate-400 flex flex-wrap gap-x-4 gap-y-1 font-mono tabular-nums">
-          <span>
-            Server: {backendReachable === null ? 'Checking...' : backendReachable ? 'Reachable' : 'Offline'}
-          </span>
-          <span>
-            OAuth config: {status ? (status.oauthConfigured ? 'Ready' : 'Pending secrets') : 'Unavailable'}
-          </span>
-          <span>
-            Fallback token: {status ? (status.serverSecretConfigured ? 'Configured' : 'Not set') : 'Unavailable'}
-          </span>
-        </div>
-      </section>
+        {section === 'appearance' && (
+          <section className={`rounded-xl p-5 space-y-5 ${UI_TOKENS.surface}`}>
+            <h2 className="text-base font-semibold">Appearance</h2>
+            <div className="space-y-2">
+              <div className="text-xs font-medium">Theme</div>
+              <div className="inline-flex items-center gap-1 p-1 rounded-xl bg-slate-100 dark:bg-[#20242d]">
+                {(
+                  [
+                    { id: 'light', label: 'Light', icon: LightIcon },
+                    { id: 'dark', label: 'Dark', icon: DarkIcon },
+                    { id: 'system', label: 'System', icon: SystemIcon },
+                  ] as Array<{ id: ThemePreference; label: string; icon: React.ComponentType<{ className?: string }> }>
+                ).map((t) => {
+                  const Icon = t.icon;
+                  return (
+                    <button
+                      key={t.id}
+                      type="button"
+                      onClick={() => onUpdateSettings({ theme: t.id })}
+                      className={`inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium rounded-lg cursor-pointer ${
+                        settings.theme === t.id
+                          ? 'bg-white dark:bg-[#111318] text-slate-900 dark:text-white shadow-sm'
+                          : 'text-slate-600 dark:text-[#9ca3af]'
+                      }`}
+                    >
+                      <Icon className={ICON_SIZES.xs} />
+                      <span>{t.label}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+            <label className="flex items-center justify-between gap-4 pt-3 border-t border-slate-200 dark:border-[#2a2f3b] text-sm cursor-pointer">
+              <div>
+                <div className="font-medium">Compact mode</div>
+                <div className="text-xs text-slate-500 dark:text-[#848d9e]">
+                  Slightly tighter typography and padding for smaller screens.
+                </div>
+              </div>
+              <input
+                type="checkbox"
+                checked={settings.compactMode}
+                onChange={(e) => onUpdateSettings({ compactMode: e.target.checked })}
+                className="w-4 h-4 accent-teal-600"
+              />
+            </label>
+          </section>
+        )}
 
-      {/* GitHub Account Connection (OAuth 2.0) */}
-      <section className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-5 sm:p-6 space-y-4">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="space-y-1">
-            <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100 flex items-center gap-2">
-              <Github className="w-4 h-4 text-teal-600 dark:text-teal-400" />
-              GitHub Account Connection
-            </h2>
-            <p className="text-xs text-slate-500 dark:text-slate-400">
-              {status?.connected && status.user
-                ? `Connected as @${status.user.login}${status.defaultRepo ? ` · ${status.defaultRepo}` : ''}`
-                : 'Sign in with GitHub once so builds automatically push, compile APKs, and return downloads here.'}
+        {section === 'models' && (
+          <section className={`rounded-xl p-5 space-y-3 ${UI_TOKENS.surface}`}>
+            <h2 className="text-base font-semibold">AI Models</h2>
+            <p className="text-xs text-slate-500 dark:text-[#848d9e]">
+              Only genuinely configured or live-probed models are enabled in the chat composer.
             </p>
-          </div>
-
-          {status?.connected ? (
-            <button
-              type="button"
-              onClick={() => void handleDisconnect()}
-              className="min-h-[40px] inline-flex items-center gap-1.5 px-4 text-xs font-medium rounded-xl border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 whitespace-nowrap shrink-0 cursor-pointer"
-            >
-              <LogOut className="w-3.5 h-3.5" />
-              Disconnect
-            </button>
-          ) : (
-            <button
-              type="button"
-              onClick={() => void handleConnectGithub()}
-              disabled={connecting}
-              className="min-h-[40px] inline-flex items-center gap-1.5 px-4 text-xs font-semibold text-white bg-slate-900 dark:bg-teal-600 hover:bg-slate-800 dark:hover:bg-teal-500 rounded-xl disabled:opacity-45 whitespace-nowrap shrink-0 cursor-pointer"
-            >
-              {connecting ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Github className="w-3.5 h-3.5" />}
-              {connecting ? 'Connecting...' : 'Connect GitHub'}
-            </button>
-          )}
-        </div>
-
-        {oauthError && (
-          <div className="px-3.5 py-2.5 rounded-xl bg-amber-500/10 border border-amber-500/30 text-xs text-amber-800 dark:text-amber-200 flex items-start gap-2">
-            <AlertCircle className="w-4 h-4 mt-0.5 shrink-0" />
-            <span>{oauthError}</span>
-          </div>
-        )}
-      </section>
-
-      {/* Server Environment Setup Reference (No Secrets Entered in Client UI) */}
-      <section className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-5 sm:p-6 space-y-4">
-        <div className="space-y-1">
-          <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100 flex items-center gap-2">
-            <ShieldCheck className="w-4 h-4 text-teal-600 dark:text-teal-400" />
-            GitHub OAuth Setup Guide
-          </h2>
-          <p className="text-xs text-slate-500 dark:text-slate-400">
-            For security, client secrets and tokens stay strictly on the server (never typed or saved inside the mobile APK). Add them once in your server environment or AI Studio Settings &gt; Secrets.
-          </p>
-        </div>
-
-        <div className="space-y-3 text-xs">
-          {[
-            { key: 'dev', label: 'Development Callback URL', value: devCallbackUrl },
-            { key: 'shared', label: 'Shared / Deployed Callback URL', value: DEFAULT_SHARED_CALLBACK },
-          ].map((item) => (
-            <div key={item.key} className="space-y-1">
-              <div className="font-medium text-slate-700 dark:text-slate-300">{item.label}</div>
-              <div className="flex items-center gap-2">
-                <code className="flex-1 px-3 py-2 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 font-mono text-[11px] text-slate-700 dark:text-slate-300 truncate">
-                  {item.value}
-                </code>
-                <button
-                  type="button"
-                  onClick={() => void copyText(item.key, item.value)}
-                  className="min-h-[36px] min-w-[36px] inline-flex items-center justify-center rounded-lg border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer shrink-0"
-                  aria-label={`Copy ${item.label}`}
-                >
-                  {copiedKey === item.key ? <Check className="w-3.5 h-3.5 text-teal-500" /> : <Copy className="w-3.5 h-3.5" />}
+            <div className="divide-y divide-slate-200 dark:divide-[#2a2f3b] text-xs">
+              <div className="py-3 flex items-center justify-between gap-2">
+                <div>
+                  <div className="font-medium">Gemini Online (gemini-helium)</div>
+                  <div className="text-slate-500 dark:text-[#848d9e]">Routed securely through backend /api/ai/*</div>
+                </div>
+                <span className={`font-mono ${backendReachable ? UI_TOKENS.stateSuccess : UI_TOKENS.stateWarning}`}>
+                  {backendReachable === null ? 'CHECKING' : backendReachable ? 'REACHABLE' : 'OFFLINE'}
+                </span>
+              </div>
+              <div className="py-3 flex items-center justify-between gap-2">
+                <div>
+                  <div className="font-medium">Offline Developer Engine</div>
+                  <div className="text-slate-500 dark:text-[#848d9e]">Built-in deterministic Android generator &amp; log parser</div>
+                </div>
+                <span className={`font-mono ${UI_TOKENS.stateSuccess}`}>READY</span>
+              </div>
+              <div className="py-3 flex items-center justify-between gap-2">
+                <div>
+                  <div className="font-medium">Local Ollama / llama.cpp Server</div>
+                  <div className="text-slate-500 dark:text-[#848d9e] font-mono">{localUrl}</div>
+                </div>
+                <button type="button" onClick={() => setSection('offline')} className={UI_TOKENS.btnSecondary}>
+                  Configure
                 </button>
               </div>
             </div>
-          ))}
-        </div>
+          </section>
+        )}
 
-        <div className="pt-3 border-t border-slate-200 dark:border-slate-800 text-xs text-slate-600 dark:text-slate-400 space-y-1.5">
-          <div className="font-medium text-slate-800 dark:text-slate-200">
-            Required server environment variables:
-          </div>
-          <div className="font-mono text-[11px] space-y-1">
-            <div>GITHUB_CLIENT_ID — OAuth app Client ID</div>
-            <div>GITHUB_CLIENT_SECRET — OAuth app Client Secret</div>
-          </div>
-          <div className="font-medium text-slate-800 dark:text-slate-200 pt-2">
-            Optional fallback (without OAuth sign-in):
-          </div>
-          <div className="font-mono text-[11px] space-y-1">
-            <div>GITHUB_TOKEN — Personal access token (repo + workflow)</div>
-            <div>GITHUB_REPO — owner/repository</div>
-          </div>
-        </div>
-      </section>
+        {section === 'online' && (
+          <section className={`rounded-xl p-5 space-y-4 ${UI_TOKENS.surface}`}>
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <h2 className="text-base font-semibold">Online AI Providers &amp; Server</h2>
+                <p className="text-xs text-slate-500 dark:text-[#848d9e] mt-0.5">
+                  {runningInApk
+                    ? 'Installed APK detected. Enter your deployed HTTPS backend URL.'
+                    : 'API keys stay strictly on the server (never stored in client UI).'}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => void checkBackend()}
+                disabled={statusLoading}
+                className={UI_TOKENS.btnSecondary}
+              >
+                {statusLoading ? <LoadingIcon className={`${ICON_SIZES.xs} animate-spin`} /> : <RefreshIcon className={ICON_SIZES.xs} />}
+                <span>Test</span>
+              </button>
+            </div>
+            <form onSubmit={handleSaveServerUrl} className="flex flex-col sm:flex-row gap-2">
+              <input
+                type="url"
+                value={serverUrl}
+                onChange={(e) => setServerUrl(e.target.value)}
+                placeholder="https://app-factory-c7il.onrender.com"
+                className={`flex-1 px-3 py-2 text-xs ${UI_TOKENS.input}`}
+              />
+              <button type="submit" className={UI_TOKENS.btnPrimary}>Save URL</button>
+            </form>
+            {serverError && <p className="text-xs text-red-600 dark:text-red-400">{serverError}</p>}
+            <div className="pt-3 border-t border-slate-200 dark:border-[#2a2f3b] text-xs font-mono text-slate-500 dark:text-[#848d9e] flex flex-wrap gap-4 tabular-nums">
+              <span>Server: {backendReachable === null ? 'Checking…' : backendReachable ? 'Reachable' : 'Offline'}</span>
+              <span>OAuth config: {status ? (status.oauthConfigured ? 'Ready' : 'Pending secrets') : 'Unavailable'}</span>
+            </div>
+          </section>
+        )}
 
-      {/* Appearance */}
-      <section className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-5 sm:p-6 flex items-center justify-between gap-4">
-        <div className="space-y-0.5">
-          <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">Appearance</h2>
-          <p className="text-xs text-slate-500 dark:text-slate-400">
-            Switch between dark and light workspace themes.
-          </p>
-        </div>
-        <div className="flex items-center gap-1 p-1 rounded-xl bg-slate-100 dark:bg-slate-800 shrink-0">
-          <button
-            type="button"
-            onClick={() => onSetTheme('dark')}
-            className={`min-h-[36px] inline-flex items-center gap-1.5 px-3 text-xs font-medium rounded-lg cursor-pointer ${
-              theme === 'dark'
-                ? 'bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 shadow-sm'
-                : 'text-slate-600 dark:text-slate-400'
-            }`}
-          >
-            <Moon className="w-3.5 h-3.5" />
-            Dark
-          </button>
-          <button
-            type="button"
-            onClick={() => onSetTheme('light')}
-            className={`min-h-[36px] inline-flex items-center gap-1.5 px-3 text-xs font-medium rounded-lg cursor-pointer ${
-              theme === 'light'
-                ? 'bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 shadow-sm'
-                : 'text-slate-600 dark:text-slate-400'
-            }`}
-          >
-            <Sun className="w-3.5 h-3.5" />
-            Light
-          </button>
-        </div>
-      </section>
+        {section === 'offline' && (
+          <section className={`rounded-xl p-5 space-y-4 ${UI_TOKENS.surface}`}>
+            <div>
+              <h2 className="text-base font-semibold">Offline AI</h2>
+              <p className="text-xs text-slate-500 dark:text-[#848d9e] mt-0.5">
+                Connect a local Ollama or llama.cpp server (loopback, emulator host, or LAN). Offline mode never falls back to cloud AI.
+              </p>
+            </div>
+            <div className="flex flex-col sm:flex-row gap-2">
+              <input
+                type="text"
+                value={localUrl}
+                onChange={(e) => setLocalUrl(e.target.value)}
+                placeholder="http://127.0.0.1:11434"
+                className={`flex-1 px-3 py-2 text-xs font-mono ${UI_TOKENS.input}`}
+              />
+              <button
+                type="button"
+                onClick={() => void handleProbeLocal()}
+                disabled={probingLocal}
+                className={UI_TOKENS.btnPrimary}
+              >
+                {probingLocal ? 'Checking…' : 'Test connection'}
+              </button>
+            </div>
+            {localProbeResult && (
+              <div className="p-3 rounded-lg bg-slate-100 dark:bg-[#111318] border border-slate-200 dark:border-[#2a2f3b] font-mono text-xs">
+                {localProbeResult}
+              </div>
+            )}
+          </section>
+        )}
+
+        {section === 'github' && (
+          <section className={`rounded-xl p-5 space-y-4 ${UI_TOKENS.surface}`}>
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h2 className="text-base font-semibold flex items-center gap-2">
+                  <GitHubIcon className={ICON_SIZES.sm} />
+                  <span>GitHub Account</span>
+                </h2>
+                <p className="text-xs text-slate-500 dark:text-[#848d9e] mt-0.5">
+                  {status?.connected && status.user
+                    ? `Connected as @${status.user.login}${status.defaultRepo ? ` · ${status.defaultRepo}` : ''}`
+                    : 'Sign in with GitHub OAuth for cloud APK builds, Actions logs, and verified commits.'}
+                </p>
+              </div>
+              {status?.connected ? (
+                <button type="button" onClick={() => void handleDisconnect()} className={UI_TOKENS.btnSecondary}>
+                  <LogoutIcon className={ICON_SIZES.xs} />
+                  <span>Disconnect</span>
+                </button>
+              ) : (
+                <button type="button" onClick={() => void handleConnectGithub()} disabled={connecting} className={UI_TOKENS.btnPrimary}>
+                  {connecting ? <LoadingIcon className={`${ICON_SIZES.xs} animate-spin`} /> : <GitHubIcon className={ICON_SIZES.xs} />}
+                  <span>{connecting ? 'Connecting…' : 'Connect GitHub'}</span>
+                </button>
+              )}
+            </div>
+            {oauthError && <p className="text-xs text-amber-700 dark:text-amber-300">{oauthError}</p>}
+            <div className="pt-3 border-t border-slate-200 dark:border-[#2a2f3b] space-y-2 text-xs">
+              <div className="font-medium">OAuth Callback URL</div>
+              <div className="flex items-center gap-2">
+                <code className="flex-1 px-3 py-2 rounded-lg bg-slate-50 dark:bg-[#111318] border border-slate-200 dark:border-[#2a2f3b] font-mono text-[11px] truncate">
+                  {devCallbackUrl}
+                </code>
+                <button
+                  type="button"
+                  onClick={() => void copyText('cb', devCallbackUrl)}
+                  className={UI_TOKENS.iconBtn}
+                  aria-label="Copy callback URL"
+                >
+                  {copiedKey === 'cb' ? <CheckIcon className={`${ICON_SIZES.xs} text-emerald-500`} /> : <CopyIcon className={ICON_SIZES.xs} />}
+                </button>
+              </div>
+            </div>
+          </section>
+        )}
+
+        {section === 'permissions' && (
+          <section className={`rounded-xl p-5 space-y-4 ${UI_TOKENS.surface}`}>
+            <h2 className="text-base font-semibold">File &amp; Repository Permissions</h2>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+              {[
+                { label: 'GitHub Read', value: ghPerms?.readAccess || 'UNKNOWN' },
+                { label: 'GitHub Write', value: ghPerms?.writeAccess || 'UNKNOWN' },
+                { label: 'Actions Log Read', value: ghPerms?.actionsLogRead || 'UNAVAILABLE' },
+                { label: 'Android SAF Storage', value: runningInApk ? 'AVAILABLE (per-folder grant)' : 'UNAVAILABLE (browser sandbox)' },
+              ].map((item) => (
+                <div key={item.label} className="p-3 rounded-lg bg-slate-50 dark:bg-[#111318] border border-slate-200 dark:border-[#2a2f3b]">
+                  <div className="text-slate-500 dark:text-[#848d9e]">{item.label}</div>
+                  <div className="font-mono font-semibold mt-1">{item.value}</div>
+                </div>
+              ))}
+            </div>
+          </section>
+        )}
+
+        {section === 'build' && (
+          <section className={`rounded-xl p-5 space-y-3 text-xs ${UI_TOKENS.surface}`}>
+            <h2 className="text-base font-semibold text-slate-900 dark:text-[#eceef2]">Build Settings</h2>
+            <p className="text-slate-500 dark:text-[#848d9e]">
+              Automatic repair attempts are capped at <strong>3 attempts per build session</strong> to prevent repeated ineffective patches. Configure per-project Gradle, RAM profile, variant, and signing options in the Build Engine module.
+            </p>
+          </section>
+        )}
+
+        {section === 'notifications' && (
+          <section className={`rounded-xl p-5 space-y-3 ${UI_TOKENS.surface}`}>
+            <h2 className="text-base font-semibold">Notifications</h2>
+            <label className="flex items-center justify-between gap-4 text-sm cursor-pointer">
+              <div>
+                <div className="font-medium">Show in-app toast notices</div>
+                <div className="text-xs text-slate-500 dark:text-[#848d9e]">
+                  Displays save confirmations, build status alerts, and permission warnings.
+                </div>
+              </div>
+              <input
+                type="checkbox"
+                checked={settings.notificationsEnabled}
+                onChange={(e) => onUpdateSettings({ notificationsEnabled: e.target.checked })}
+                className="w-4 h-4 accent-teal-600"
+              />
+            </label>
+          </section>
+        )}
+
+        {section === 'privacy' && (
+          <section className={`rounded-xl p-5 space-y-4 ${UI_TOKENS.surface}`}>
+            <h2 className="text-base font-semibold">Data &amp; Privacy</h2>
+            <label className="flex items-center justify-between gap-4 text-sm cursor-pointer">
+              <div>
+                <div className="font-medium">Auto-delete temporary attachments</div>
+                <div className="text-xs text-slate-500 dark:text-[#848d9e]">
+                  Removes temporary screenshots and uploads when sessions end or expire.
+                </div>
+              </div>
+              <input
+                type="checkbox"
+                checked={settings.autoCleanupTempFiles}
+                onChange={(e) => onUpdateSettings({ autoCleanupTempFiles: e.target.checked })}
+                className="w-4 h-4 accent-teal-600"
+              />
+            </label>
+            <div className="pt-3 border-t border-slate-200 dark:border-[#2a2f3b] space-y-2">
+              {!confirmClearChats ? (
+                <button
+                  type="button"
+                  onClick={() => setConfirmClearChats(true)}
+                  className={UI_TOKENS.btnDanger}
+                >
+                  <TrashIcon className={ICON_SIZES.xs} />
+                  <span>Clear all chat history</span>
+                </button>
+              ) : (
+                <div className="flex items-center gap-2 text-xs">
+                  <span className="text-red-600 dark:text-red-400">Delete all saved conversations?</span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onClearChats();
+                      setConfirmClearChats(false);
+                    }}
+                    className={UI_TOKENS.btnDanger}
+                  >
+                    Confirm delete
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setConfirmClearChats(false)}
+                    className={UI_TOKENS.btnSecondary}
+                  >
+                    Cancel
+                  </button>
+                </div>
+              )}
+            </div>
+          </section>
+        )}
+
+        {section === 'about' && (
+          <section className={`rounded-xl p-5 space-y-2 text-xs ${UI_TOKENS.surface}`}>
+            <h2 className="text-base font-semibold text-slate-900 dark:text-[#eceef2]">About Nice App Factory</h2>
+            <p className="text-slate-600 dark:text-[#9ca3af]">
+              Android APK Generator &amp; AI Development Platform powered by a unified Universal Editor, permission-checked file adapters, real build log repair, and GitHub Actions cloud builds.
+            </p>
+            <div className="font-mono text-[11px] text-slate-500 dark:text-[#848d9e] pt-2">
+              Package ID: com.niceappfactory.studio · Web &amp; Capacitor 8 Android
+            </div>
+          </section>
+        )}
+      </div>
     </div>
   );
 };

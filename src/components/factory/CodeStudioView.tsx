@@ -2,6 +2,7 @@ import React, { useMemo, useState } from 'react';
 import { FileCode, RotateCcw, Save, Search } from 'lucide-react';
 import { AndroidProject } from '../../types/factory';
 import { generateProjectFiles } from '../../services/androidGenerator';
+import { UniversalEditor } from '../universal';
 
 interface CodeStudioViewProps {
   project: AndroidProject;
@@ -280,64 +281,32 @@ export const CodeStudioView: React.FC<CodeStudioViewProps> = ({
           </div>
         </aside>
 
-        {/* Code Editor Pane */}
-        <div className="lg:col-span-9 flex flex-col">
-          {/* Find / Replace Toolbar */}
-          <div className="px-3 py-2 border-b border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2 bg-slate-50 dark:bg-slate-900/60">
-            <div className="text-xs font-mono text-slate-600 dark:text-slate-400 truncate">
-              {activeFile?.path}
-              {draft !== null ? ' (unsaved)' : ''}
-            </div>
-            <div className="flex flex-wrap items-center gap-1.5">
-              <input
-                type="text"
-                value={findTerm}
-                onChange={(e) => setFindTerm(e.target.value)}
-                placeholder="Find..."
-                className="w-28 px-2 py-1 text-xs rounded bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-slate-900 dark:text-slate-100"
-              />
-              <input
-                type="text"
-                value={replaceTerm}
-                onChange={(e) => setReplaceTerm(e.target.value)}
-                placeholder="Replace..."
-                className="w-28 px-2 py-1 text-xs rounded bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-slate-900 dark:text-slate-100"
-              />
-              <button
-                type="button"
-                onClick={handleReplaceAll}
-                disabled={!findTerm}
-                className="px-2.5 py-1 text-xs font-medium rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 disabled:opacity-40 cursor-pointer"
-              >
-                Replace{findTerm ? ` (${matchCount})` : ''}
-              </button>
-            </div>
-          </div>
-
-          {/* Live Syntax Warning Bar */}
-          {syntaxIssue && (
-            <div className="px-3 py-1.5 text-[11px] font-medium bg-amber-500/10 border-b border-amber-500/30 text-amber-700 dark:text-amber-300">
-              Warning: {syntaxIssue}
-            </div>
-          )}
-
-          {/* Line-Numbered Editor */}
-          <div className="flex flex-1 max-h-[540px] overflow-auto bg-slate-50 dark:bg-[#080D1A]">
-            <div
-              aria-hidden="true"
-              className="select-none py-3 px-3 text-right font-mono text-xs leading-6 text-slate-400 dark:text-slate-600 border-r border-slate-200 dark:border-slate-800/80 tabular-nums"
-            >
-              {Array.from({ length: lineCount }).map((_, idx) => (
-                <div key={idx}>{idx + 1}</div>
-              ))}
-            </div>
-            <textarea
-              value={currentContent}
-              onChange={(e) => applyDraftChange(e.target.value)}
-              spellCheck={false}
-              className="flex-1 min-h-[480px] p-3 font-mono text-xs leading-6 bg-transparent text-slate-900 dark:text-slate-100 focus:outline-none resize-none whitespace-pre overflow-x-auto"
+        {/* Unified Code Editor Pane */}
+        <div className="lg:col-span-9 p-2 sm:p-3 bg-slate-50 dark:bg-[#111318]">
+          {activeFile && (
+            <UniversalEditor
+              filePath={activeFile.path}
+              locationLabel={`${project.name} / ${activeFile.path}`}
+              content={currentContent}
+              modified={draft !== null}
+              saveStatus={draft !== null ? 'unsaved' : 'saved-memory'}
+              canUndo={undoStack.length > 0}
+              canRedo={redoStack.length > 0}
+              minHeightClass="min-h-[460px]"
+              maxHeightClass="max-h-[600px]"
+              errorMarkers={
+                syntaxIssue
+                  ? [{ filePath: activeFile.path, line: 1, severity: 'warning', title: syntaxIssue, cause: syntaxIssue, suggestion: 'Review syntax before saving.' }]
+                  : []
+              }
+              onChange={applyDraftChange}
+              onUndo={handleUndo}
+              onRedo={handleRedo}
+              onSave={handleSaveOverride}
+              onRevert={activeFile.modified || draft !== null ? handleRevertToGenerated : undefined}
+              onCopyNotify={onNotify}
             />
-          </div>
+          )}
         </div>
       </div>
     </div>

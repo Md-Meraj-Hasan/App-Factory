@@ -281,6 +281,10 @@ export interface AndroidProject {
   snapshots: FileSnapshot[];
   revisions: RevisionEntry[];
   memory?: MemoryEntry[];
+  description?: string;
+  instructions?: string;
+  archived?: boolean;
+  githubRepo?: string;
   updatedAt: string;
 }
 
