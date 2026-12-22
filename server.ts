@@ -38,8 +38,9 @@ import {
   isValidProviderId,
   recordProviderUsage,
   saveProviderPreferences,
-  ServerAiProviderId,
 } from './server/aiProviders.ts';
+
+import type { ServerAiProviderId } from './server/aiProviders.ts';
 
 const PORT = Number(process.env.PORT) || 3000;
 const ROOT_DIR = process.cwd();
