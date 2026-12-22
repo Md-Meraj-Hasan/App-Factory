@@ -22,6 +22,9 @@ export interface WorkspaceFile {
   eol?: 'LF' | 'CRLF';
   sizeBytes?: number;
   truncated?: boolean;
+  /** Android SAF content:// document URI when opened via ACTION_OPEN_DOCUMENT or saved via ACTION_CREATE_DOCUMENT */
+  contentUri?: string;
+  mimeType?: string;
   /** File System Access API handle when opened via showDirectoryPicker() */
   fsHandle?: FileSystemFileHandle;
 }

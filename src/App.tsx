@@ -627,18 +627,20 @@ export default function App() {
         ? ACTION_ICONS.themeDark
         : ACTION_ICONS.themeSystem;
   const SuccessIcon = ACTION_ICONS.success;
+  const mobileNavScrollRef = useRef<HTMLElement | null>(null);
 
-  const mobileBottomItems: Array<{ id: TopSection | 'more'; label: string; icon: ActionIconName }> = [
-    { id: 'chat', label: 'Chat', icon: 'chat' },
-    { id: 'builder', label: 'Builder', icon: 'android' },
-    { id: 'workspace', label: 'Code', icon: 'codeFile' },
-    { id: 'dev-tools', label: 'Tools', icon: 'tools' },
-    { id: 'more', label: 'Menu', icon: 'menu' },
-  ];
+  useEffect(() => {
+    const strip = mobileNavScrollRef.current;
+    if (!strip) return;
+    const activeBtn = strip.querySelector<HTMLElement>('[aria-current="page"]');
+    if (activeBtn) {
+      activeBtn.scrollIntoView({ behavior: 'smooth', inline: 'center', block: 'nearest' });
+    }
+  }, [section]);
 
   return (
     <WorkspaceProvider onNotify={notify}>
-      <div className={`min-h-[100dvh] flex ${UI_TOKENS.canvas}`}>
+      <div className={`h-[100dvh] flex overflow-x-hidden ${UI_TOKENS.canvas}`}>
         {/* Mobile Drawer Backdrop */}
         {sidebarOpenMobile && (
           <div
@@ -901,91 +903,122 @@ export default function App() {
         </aside>
 
         {/* Main Content Shell */}
-        <div className="flex-1 min-w-0 flex flex-col">
-          {/* Clean Top Header */}
-          <header className={`sticky top-0 z-20 h-14 px-3 sm:px-5 flex items-center justify-between gap-3 ${UI_TOKENS.header}`}>
-            <div className="flex items-center gap-2 min-w-0">
-              <button
-                type="button"
-                onClick={() => {
-                  if (window.innerWidth >= 1024) setSidebarCollapsed((v) => !v);
-                  else setSidebarOpenMobile(true);
-                }}
-                className={UI_TOKENS.iconBtn}
-                aria-label="Toggle navigation menu"
-              >
-                <MenuIcon className={ICON_SIZES.sm} />
-              </button>
-              {section !== 'chat' && (
+        <div className="flex-1 min-w-0 h-[100dvh] flex flex-col overflow-hidden">
+          {/* Compact Top Header + Scrollable Mobile Top Section Nav */}
+          <div className={`sticky top-0 z-20 shrink-0 ${UI_TOKENS.header}`}>
+            <header className="h-12 sm:h-14 px-2 sm:px-5 flex items-center justify-between gap-2 min-w-0">
+              <div className="flex items-center gap-1.5 sm:gap-2 min-w-0 flex-1">
                 <button
                   type="button"
                   onClick={() => {
-                    if (section === 'dev-tools' && activeDevTool) {
-                      setActiveDevTool(null);
-                    } else {
-                      navigateToSection('chat');
-                    }
+                    if (window.innerWidth >= 1024) setSidebarCollapsed((v) => !v);
+                    else setSidebarOpenMobile(true);
                   }}
-                  className={`${UI_TOKENS.iconBtn} hidden sm:inline-flex`}
-                  title={section === 'dev-tools' && activeDevTool ? 'Back to Developer Tools' : 'Back to AI Chat'}
-                  aria-label="Go back"
+                  className={`${UI_TOKENS.iconBtn} shrink-0`}
+                  aria-label="Toggle navigation menu"
                 >
-                  <BackIcon className={ICON_SIZES.sm} />
+                  <MenuIcon className={ICON_SIZES.sm} />
                 </button>
-              )}
-              <h1 className="text-sm font-semibold text-slate-900 dark:text-[#eceef2] truncate">
-                {pageTitle}
-              </h1>
-            </div>
+                {section !== 'chat' && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (section === 'dev-tools' && activeDevTool) {
+                        setActiveDevTool(null);
+                      } else {
+                        navigateToSection('chat');
+                      }
+                    }}
+                    className={`${UI_TOKENS.iconBtn} hidden sm:inline-flex shrink-0`}
+                    title={section === 'dev-tools' && activeDevTool ? 'Back to Developer Tools' : 'Back to AI Chat'}
+                    aria-label="Go back"
+                  >
+                    <BackIcon className={ICON_SIZES.sm} />
+                  </button>
+                )}
+                <h1 className="text-[13px] sm:text-sm font-semibold text-slate-900 dark:text-[#eceef2] truncate min-w-0">
+                  {pageTitle}
+                </h1>
+              </div>
 
-            <div className="flex items-center gap-1.5 shrink-0">
-              {section === 'chat' && (
+              <div className="flex items-center gap-1 sm:gap-1.5 shrink-0">
+                {section === 'chat' && (
+                  <button
+                    type="button"
+                    onClick={handleNewChat}
+                    className={UI_TOKENS.iconBtn}
+                    title="New chat"
+                    aria-label="New chat"
+                  >
+                    <NewChatIcon className={ICON_SIZES.sm} />
+                  </button>
+                )}
                 <button
                   type="button"
-                  onClick={handleNewChat}
+                  onClick={cycleTheme}
                   className={UI_TOKENS.iconBtn}
-                  title="New chat"
-                  aria-label="New chat"
+                  title={`Theme: ${settings.theme} (click to switch)`}
+                  aria-label="Switch theme"
                 >
-                  <NewChatIcon className={ICON_SIZES.sm} />
+                  <ThemeIcon className={ICON_SIZES.sm} />
                 </button>
-              )}
-              <button
-                type="button"
-                onClick={cycleTheme}
-                className={UI_TOKENS.iconBtn}
-                title={`Theme: ${settings.theme} (click to switch)`}
-                aria-label="Switch theme"
-              >
-                <ThemeIcon className={ICON_SIZES.sm} />
-              </button>
-              {section === 'builder' && activeProject ? (
-                <button
-                  type="button"
-                  onClick={() => void handleExportAndroidZip(activeProject)}
-                  className={UI_TOKENS.btnPrimary}
-                >
-                  <DownloadIcon className={ICON_SIZES.xs} />
-                  <span className="hidden sm:inline">Export ZIP</span>
-                </button>
-              ) : (
-                <button
-                  type="button"
-                  onClick={() => void handleConnectGithub()}
-                  disabled={connectingGithub}
-                  className={UI_TOKENS.btnSecondary}
-                >
-                  <span className="truncate max-w-[110px]">
-                    {githubUser ? `@${githubUser}` : 'GitHub'}
-                  </span>
-                </button>
-              )}
-            </div>
-          </header>
+                {section === 'builder' && activeProject ? (
+                  <button
+                    type="button"
+                    onClick={() => void handleExportAndroidZip(activeProject)}
+                    className="inline-flex items-center justify-center gap-1.5 px-2.5 sm:px-3.5 py-1.5 sm:py-2 text-xs font-semibold text-white bg-teal-600 hover:bg-teal-700 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                    aria-label="Export ZIP"
+                  >
+                    <DownloadIcon className={ICON_SIZES.xs} />
+                    <span className="hidden sm:inline">Export ZIP</span>
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => void handleConnectGithub()}
+                    disabled={connectingGithub}
+                    className="inline-flex items-center justify-center gap-1 px-2.5 sm:px-3 py-1.5 text-xs font-medium rounded-lg border border-slate-200 dark:border-[#2a2f3b] bg-white dark:bg-[#181b22] text-slate-700 dark:text-[#d1d5db] hover:bg-slate-100 dark:hover:bg-[#232833] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                  >
+                    <span className="truncate max-w-[78px] sm:max-w-[110px]">
+                      {githubUser ? `@${githubUser}` : 'GitHub'}
+                    </span>
+                  </button>
+                )}
+              </div>
+            </header>
+
+            {/* Primary 8-Section Top Navigation Strip (Mobile / Tablet — replaces fixed bottom bar) */}
+            <nav
+              ref={mobileNavScrollRef}
+              aria-label="Primary sections"
+              className="lg:hidden flex items-center gap-1 px-2 pb-1.5 pt-0.5 overflow-x-auto no-scrollbar border-t border-slate-200/60 dark:border-[#20242e]"
+            >
+              {NAV_ITEMS.map((item) => {
+                const Icon = ACTION_ICONS[item.icon];
+                const isActive = section === item.id;
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    aria-current={isActive ? 'page' : undefined}
+                    onClick={() => navigateToSection(item.id)}
+                    className={`min-h-[34px] inline-flex items-center gap-1.5 px-2.5 py-1.5 text-[11.5px] font-medium rounded-lg whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
+                      isActive
+                        ? 'bg-teal-500/15 text-teal-800 dark:text-teal-300 ring-1 ring-inset ring-teal-500/30'
+                        : 'text-slate-600 dark:text-[#9ca3af] hover:bg-slate-200/60 dark:hover:bg-[#1a1d25]'
+                    }`}
+                  >
+                    <Icon className="w-3.5 h-3.5 shrink-0" />
+                    <span>{item.shortLabel}</span>
+                  </button>
+                );
+              })}
+            </nav>
+          </div>
 
           {/* App Builder Sub-Tabs */}
           {section === 'builder' && (
-            <div className="px-3 sm:px-5 py-2 border-b border-slate-200 dark:border-[#2a2f3b] bg-white dark:bg-[#14171d] flex items-center gap-1 overflow-x-auto">
+            <div className="px-2 sm:px-5 py-1.5 border-b border-slate-200 dark:border-[#2a2f3b] bg-white dark:bg-[#14171d] flex items-center gap-1 overflow-x-auto no-scrollbar shrink-0">
               {BUILDER_TABS.map((tab) => (
                 <button
                   key={tab.id}
@@ -1005,23 +1038,36 @@ export default function App() {
 
           {/* Active Page Viewport */}
           {section === 'chat' ? (
-            <ChatWorkspaceView
-              conversation={activeConversation}
-              activeProject={activeProject}
-              defaultAiMode={settings.defaultAiMode}
-              selectedModelId={settings.selectedModelId}
-              sendOnEnter={settings.sendOnEnter}
-              onChangeMode={(m) => setSettings((s) => ({ ...s, defaultAiMode: m }))}
-              onChangeModel={(id) => setSettings((s) => ({ ...s, selectedModelId: id }))}
-              onUpdateConversation={handleUpdateConversation}
-              onCreateProjectFromAgent={handleCreateProjectFromAgent}
-              onUpdateProject={handleUpdateProject}
-              onNavigate={navigateToModule}
-              onLaunchTool={handleLaunchTool}
-              onNotify={notify}
-            />
+            <div className="flex-1 min-h-0 flex flex-col overflow-hidden">
+              <ChatWorkspaceView
+                conversation={activeConversation}
+                activeProject={activeProject}
+                defaultAiMode={settings.defaultAiMode}
+                selectedModelId={settings.selectedModelId}
+                sendOnEnter={settings.sendOnEnter}
+                onChangeMode={(m) => setSettings((s) => ({ ...s, defaultAiMode: m }))}
+                onChangeModel={(id) => setSettings((s) => ({ ...s, selectedModelId: id }))}
+                onUpdateConversation={handleUpdateConversation}
+                onCreateProjectFromAgent={handleCreateProjectFromAgent}
+                onUpdateProject={handleUpdateProject}
+                onNavigate={navigateToModule}
+                onLaunchTool={handleLaunchTool}
+                onNotify={notify}
+              />
+            </div>
+          ) : section === 'workspace' ? (
+            <main className="flex-1 min-h-0 min-w-0 flex flex-col p-1.5 sm:p-3 lg:p-4 overflow-hidden">
+              <ProgrammingWorkspaceView
+                projects={projects}
+                activeProjectId={activeProject?.id || ''}
+                onSelectProject={(id) => setActiveProjectId(id)}
+                onOpenAiProviders={() => navigateToSection('ai-providers')}
+                onOpenFileManager={() => navigateToSection('file-manager')}
+                onNotify={notify}
+              />
+            </main>
           ) : (
-            <main className="flex-1 p-3.5 sm:p-6 pb-20 lg:pb-6 max-w-[1440px] w-full mx-auto">
+            <main className="flex-1 min-h-0 min-w-0 overflow-y-auto overflow-x-hidden p-3 sm:p-5 lg:p-6 pb-safe max-w-[1440px] w-full mx-auto">
               {section === 'builder' && (
                 <>
                   {builderTab === 'agent' && (
@@ -1123,16 +1169,7 @@ export default function App() {
                 </>
               )}
 
-              {section === 'workspace' && (
-                <ProgrammingWorkspaceView
-                  projects={projects}
-                  activeProjectId={activeProject?.id || ''}
-                  onSelectProject={(id) => setActiveProjectId(id)}
-                  onOpenAiProviders={() => navigateToSection('ai-providers')}
-                  onOpenFileManager={() => navigateToSection('file-manager')}
-                  onNotify={notify}
-                />
-              )}
+              {/* workspace renders directly in its dedicated full-height main viewport above */}
 
               {section === 'dev-tools' && (
                 <DeveloperToolsView
@@ -1184,38 +1221,11 @@ export default function App() {
           )}
         </div>
 
-        {/* Compact Mobile Bottom Navigation Bar */}
-        <nav
-          aria-label="Mobile quick navigation"
-          className="fixed bottom-0 inset-x-0 z-20 lg:hidden bg-white/95 dark:bg-[#14171d]/95 backdrop-blur border-t border-slate-200 dark:border-[#2a2f3b] grid grid-cols-5 pb-safe"
-        >
-          {mobileBottomItems.map((item) => {
-            const Icon = ACTION_ICONS[item.icon];
-            const active = item.id !== 'more' && section === item.id;
-            return (
-              <button
-                key={item.id}
-                type="button"
-                onClick={() => {
-                  if (item.id === 'more') setSidebarOpenMobile(true);
-                  else navigateToSection(item.id);
-                }}
-                className={`py-2 flex flex-col items-center justify-center gap-0.5 text-[10.5px] font-medium cursor-pointer ${
-                  active ? 'text-teal-600 dark:text-teal-400' : 'text-slate-500 dark:text-[#848d9e]'
-                }`}
-              >
-                <Icon className="w-4 h-4" />
-                <span>{item.label}</span>
-              </button>
-            );
-          })}
-        </nav>
-
-        {/* Toast Feedback */}
+        {/* Toast Feedback (no bottom bar offset needed) */}
         {toast && (
-          <div className="fixed bottom-16 lg:bottom-5 right-4 z-50 flex items-center gap-2 px-4 py-2.5 rounded-xl bg-slate-900 dark:bg-[#232833] border border-slate-700 text-white text-xs font-medium shadow-lg">
+          <div className="fixed bottom-4 right-3 sm:right-5 left-3 sm:left-auto max-w-sm z-50 flex items-center gap-2 px-3.5 py-2.5 rounded-xl bg-slate-900 dark:bg-[#232833] border border-slate-700 text-white text-xs font-medium shadow-lg">
             <SuccessIcon className="w-4 h-4 text-teal-400 shrink-0" />
-            <span>{toast}</span>
+            <span className="break-words">{toast}</span>
           </div>
         )}
       </div>

@@ -210,6 +210,31 @@ interface MobileBuilderNative {
     base64: string;
     append?: boolean;
   }): Promise<{ ok: boolean; bytesWritten: number }>;
+  readSafDocumentUri(params: {
+    uri: string;
+    maxBytes?: number;
+  }): Promise<{
+    ok: boolean;
+    uri: string;
+    name: string;
+    content: string;
+    sizeBytes?: number;
+    readBytes?: number;
+    truncated?: boolean;
+    hasBom?: boolean;
+    eol?: 'LF' | 'CRLF';
+  }>;
+  writeSafDocumentUri(params: {
+    uri: string;
+    content: string;
+    hasBom?: boolean;
+  }): Promise<{
+    ok: boolean;
+    uri: string;
+    writtenBytes?: number;
+    sha256?: string;
+    verified?: boolean;
+  }>;
   createSafEntry(params: {
     treeUri: string;
     relativePath: string;
@@ -758,6 +783,53 @@ export async function createPhoneSafDocument(params: {
     return { ok: true, uri: res.uri, name: res.name };
   } catch (err) {
     return { ok: false, error: err instanceof Error ? err.message : 'Create document failed.' };
+  }
+}
+
+export async function readSafDocumentUri(
+  uri: string,
+  maxBytes = 8 * 1024 * 1024
+): Promise<{ ok: true; data: SafFileReadResult & { name: string } } | { ok: false; error: string }> {
+  if (!isNativeApk()) {
+    return { ok: false, error: 'SAF content:// document reading runs inside the installed Android APK.' };
+  }
+  try {
+    const res = await MobileBuilder.readSafDocumentUri({ uri, maxBytes });
+    return {
+      ok: true,
+      data: {
+        name: res.name || 'document.txt',
+        content: res.content,
+        sizeBytes: res.sizeBytes ?? res.content.length,
+        readBytes: res.readBytes ?? res.content.length,
+        truncated: Boolean(res.truncated),
+        hasBom: Boolean(res.hasBom),
+        eol: res.eol === 'CRLF' ? 'CRLF' : 'LF',
+      },
+    };
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : 'Could not read selected document.' };
+  }
+}
+
+export async function writeSafDocumentUri(
+  uri: string,
+  content: string,
+  hasBom = false
+): Promise<{ ok: true; writtenBytes: number; verified: boolean; sha256?: string } | { ok: false; error: string }> {
+  if (!isNativeApk()) {
+    return { ok: false, error: 'SAF content:// document saving runs inside the installed Android APK.' };
+  }
+  try {
+    const res = await MobileBuilder.writeSafDocumentUri({ uri, content, hasBom });
+    return {
+      ok: true,
+      writtenBytes: res.writtenBytes ?? content.length,
+      verified: Boolean(res.verified),
+      sha256: res.sha256,
+    };
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : 'Could not write to selected document.' };
   }
 }
 

@@ -43,7 +43,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   return (
     <div className="max-w-5xl mx-auto grid grid-cols-1 md:grid-cols-12 gap-5">
       {/* Settings Navigation */}
-      <nav className={`md:col-span-3 rounded-xl p-2 flex md:flex-col gap-1 overflow-x-auto md:overflow-visible h-fit ${UI_TOKENS.surface}`}>
+      <nav className={`md:col-span-3 rounded-xl p-2 flex md:flex-col gap-1 overflow-x-auto no-scrollbar md:overflow-visible h-fit ${UI_TOKENS.surface}`}>
         {SECTIONS.map((s) => (
           <button
             key={s.id}
@@ -101,7 +101,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             <h2 className="text-base font-semibold">Appearance</h2>
             <div className="space-y-2">
               <div className="text-xs font-medium">Theme</div>
-              <div className="inline-flex items-center gap-1 p-1 rounded-xl bg-slate-100 dark:bg-[#20242d]">
+              <div className="inline-flex flex-wrap items-center gap-1 p-1 rounded-xl bg-slate-100 dark:bg-[#20242d] max-w-full">
                 {(
                   [
                     { id: 'light', label: 'Light', icon: LightIcon },

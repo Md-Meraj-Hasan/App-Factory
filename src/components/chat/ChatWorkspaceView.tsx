@@ -993,7 +993,7 @@ export const ChatWorkspaceView: React.FC<ChatWorkspaceViewProps> = ({
 
   return (
     <div
-      className="flex flex-col h-[calc(100dvh-3.5rem)] min-h-0 relative"
+      className="flex flex-col flex-1 min-h-0 relative"
       onDragOver={(e) => {
         e.preventDefault();
         setDragging(true);

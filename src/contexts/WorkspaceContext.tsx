@@ -21,14 +21,18 @@ import { createAndroidSafAdapter } from '../services/fileAccessAdapters';
 import { evaluateWorkspaceAccessStatus } from '../services/agentRepairService';
 import {
   checkPhoneSafAvailability,
+  createPhoneSafDocument,
   createSafWorkspaceEntry,
   deleteSafWorkspaceEntry,
   getPersistedPhoneSafFolders,
   listSafWorkspaceFiles,
   PersistedSafFolder,
+  pickPhoneSafDocuments,
   pickPhoneSafFolder,
+  readSafDocumentUri,
   readSafWorkspaceFile,
   renameSafWorkspaceEntry,
+  writeSafDocumentUri,
 } from '../services/mobileDeviceBridge';
 
 export interface UndoSnapshot {
@@ -75,6 +79,7 @@ interface WorkspaceContextValue {
   redoFile: (path: string) => void;
   toggleEol: (path: string) => void;
   saveActiveFile: () => Promise<void>;
+  saveFileAs: (file?: WorkspaceFile | null) => Promise<void>;
   saveAllFiles: () => Promise<void>;
   revertFile: (path: string) => void;
   exportZip: () => Promise<void>;
@@ -84,6 +89,7 @@ interface WorkspaceContextValue {
   rejectProposedChange: (id: string) => void;
   undoLastApply: () => void;
   clearWorkspace: () => void;
+  importFiles: () => Promise<void>;
   triggerBrowserFolderPicker: () => void;
   triggerBrowserFilePicker: () => void;
 }
@@ -124,7 +130,8 @@ export const WorkspaceProvider: React.FC<{
 
   const accessStatus = useMemo(() => {
     const hasFsHandle = files.some((f) => Boolean(f.fsHandle));
-    const storageMode = safTreeUri
+    const hasContentUri = files.some((f) => Boolean(f.contentUri));
+    const storageMode = safTreeUri || hasContentUri
       ? 'saf'
       : hasFsHandle
         ? 'fs-handle'
@@ -134,7 +141,7 @@ export const WorkspaceProvider: React.FC<{
     return evaluateWorkspaceAccessStatus({
       storageMode,
       hasFiles: files.length > 0,
-      canWrite: Boolean(safTreeUri || hasFsHandle),
+      canWrite: Boolean(safTreeUri || hasFsHandle || hasContentUri),
       safRevoked,
       hasLogSource: false,
     });
@@ -223,7 +230,11 @@ export const WorkspaceProvider: React.FC<{
       try {
         const picked = await pickPhoneSafFolder();
         if (!picked.ok) {
-          setErrorMsg(picked.error);
+          if (/cancelled/i.test(picked.error)) {
+            onNotify('Folder selection cancelled.');
+          } else {
+            setErrorMsg(picked.error);
+          }
           return;
         }
         await loadSafTree(picked.uri, picked.name || 'Android SAF Folder');
@@ -317,6 +328,62 @@ export const WorkspaceProvider: React.FC<{
       setBusy(null);
     }
   }, [workspaceName, onNotify]);
+
+  const importFiles = useCallback(async () => {
+    setErrorMsg(null);
+    if (!inApk) {
+      filesInputRef.current?.click();
+      return;
+    }
+    setBusy('import-files');
+    try {
+      const picked = await pickPhoneSafDocuments({ mimeType: '*/*', multiple: true });
+      if (!picked.ok) {
+        if (/cancelled/i.test(picked.error)) {
+          onNotify('File selection cancelled.');
+        } else {
+          setErrorMsg(picked.error);
+        }
+        return;
+      }
+      const loaded: WorkspaceFile[] = [];
+      const failed: string[] = [];
+      for (const doc of picked.documents.slice(0, 120)) {
+        const readRes = await readSafDocumentUri(doc.uri);
+        if (readRes.ok) {
+          const safeName = normalizeRelativePath(readRes.data.name || doc.name || 'imported-file.txt');
+          const display = readRes.data.content.replace(/\r\n/g, '\n');
+          loaded.push({
+            path: safeName,
+            content: display,
+            originalContent: display,
+            source: 'saf',
+            contentUri: doc.uri,
+            hasBom: readRes.data.hasBom,
+            eol: readRes.data.eol,
+            sizeBytes: readRes.data.sizeBytes,
+            truncated: readRes.data.truncated,
+          });
+        } else {
+          failed.push(`${doc.name}: ${readRes.error}`);
+        }
+      }
+      if (loaded.length > 0) {
+        setFiles((prev) => {
+          const map = new Map(prev.map((f) => [f.path, f]));
+          for (const item of loaded) map.set(item.path, item);
+          return Array.from(map.values()).sort((a, b) => a.path.localeCompare(b.path));
+        });
+        setActivePath(loaded[0].path);
+        onNotify(`Imported ${loaded.length} file(s) via Android Storage Access Framework.`);
+      }
+      if (failed.length > 0) {
+        setErrorMsg(`Could not read: ${failed.join('; ')}`);
+      }
+    } finally {
+      setBusy(null);
+    }
+  }, [inApk, onNotify]);
 
   const loadAndroidProject = useCallback((project: AndroidProject) => {
     const generated = generateProjectFiles(project);
@@ -536,6 +603,16 @@ export const WorkspaceProvider: React.FC<{
 
   const persistFileToDiskIfSupported = useCallback(async (file: WorkspaceFile): Promise<boolean> => {
     const formattedContent = applyLineEnding(file.content, file.eol || 'LF');
+    if (file.contentUri && inApk) {
+      const writeRes = await writeSafDocumentUri(file.contentUri, formattedContent, Boolean(file.hasBom));
+      if (!writeRes.ok) {
+        if (/permission|revoked|security|denied/i.test(writeRes.error)) setSafRevoked(true);
+        setLastSaveVerification('FAIL');
+        throw new Error(writeRes.error);
+      }
+      setLastSaveVerification(writeRes.verified ? 'PASS' : 'FAIL');
+      return writeRes.verified;
+    }
     if (safTreeUri && file.source === 'saf') {
       const safAdapter = createAndroidSafAdapter(safTreeUri, workspaceName);
       const writeRes = await safAdapter.writeFile(file.path, formattedContent);
@@ -559,7 +636,75 @@ export const WorkspaceProvider: React.FC<{
     }
     setLastSaveVerification('NOT RUN');
     return false;
-  }, [safTreeUri, workspaceName]);
+  }, [inApk, safTreeUri, workspaceName]);
+
+  const saveFileAs = useCallback(async (target?: WorkspaceFile | null) => {
+    const file = target ?? activeFile;
+    if (!file) return;
+    const suggestedName = file.path.split('/').pop() || 'untitled.txt';
+    const formattedContent = applyLineEnding(file.content, file.eol || 'LF');
+    setErrorMsg(null);
+
+    if (inApk) {
+      setBusy('save-as');
+      try {
+        const created = await createPhoneSafDocument({
+          suggestedName,
+          mimeType: file.mimeType,
+        });
+        if (!created.ok) {
+          if (/cancelled/i.test(created.error)) {
+            onNotify('Save As cancelled.');
+          } else {
+            setErrorMsg(created.error);
+          }
+          return;
+        }
+        const writeRes = await writeSafDocumentUri(created.uri, formattedContent, Boolean(file.hasBom));
+        if (!writeRes.ok) {
+          setLastSaveVerification('FAIL');
+          setErrorMsg(writeRes.error);
+          return;
+        }
+        setLastSaveVerification(writeRes.verified ? 'PASS' : 'FAIL');
+        setFiles((prev) =>
+          prev.map((f) =>
+            f.path === file.path
+              ? {
+                  ...f,
+                  contentUri: created.uri,
+                  source: 'saf',
+                  originalContent: f.content,
+                  modified: false,
+                  isNew: false,
+                }
+              : f
+          )
+        );
+        onNotify(
+          writeRes.verified
+            ? `Saved & verified "${created.name || suggestedName}" via Android SAF.`
+            : `Saved "${created.name || suggestedName}" (read-back verification incomplete).`
+        );
+      } finally {
+        setBusy(null);
+      }
+      return;
+    }
+
+    // Browser download fallback
+    const payload = file.hasBom ? `\uFEFF${formattedContent}` : formattedContent;
+    const blob = new Blob([payload], { type: 'text/plain;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = suggestedName;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+    onNotify(`Downloaded ${suggestedName}.`);
+  }, [activeFile, inApk, onNotify]);
 
   const saveActiveFile = useCallback(async () => {
     if (!activeFile) return;
@@ -786,6 +931,7 @@ export const WorkspaceProvider: React.FC<{
     redoFile,
     toggleEol,
     saveActiveFile,
+    saveFileAs,
     saveAllFiles,
     revertFile,
     exportZip,
@@ -795,8 +941,15 @@ export const WorkspaceProvider: React.FC<{
     rejectProposedChange,
     undoLastApply,
     clearWorkspace,
+    importFiles,
     triggerBrowserFolderPicker: () => folderInputRef.current?.click(),
-    triggerBrowserFilePicker: () => filesInputRef.current?.click(),
+    triggerBrowserFilePicker: () => {
+      if (inApk) {
+        void importFiles();
+      } else {
+        filesInputRef.current?.click();
+      }
+    },
   };
 
   return (

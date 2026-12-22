@@ -23,6 +23,8 @@ interface UniversalToolbarProps {
   canFormat?: boolean;
   canRevert?: boolean;
   canStaticCheck?: boolean;
+  isFullscreen?: boolean;
+  onToggleFullscreen?: () => void;
   onBack?: () => void;
   onModeChange: (mode: EditorViewMode) => void;
   onOpenFile?: () => void;
@@ -65,6 +67,8 @@ export const UniversalToolbar: React.FC<UniversalToolbarProps> = ({
   canFormat = false,
   canRevert = false,
   canStaticCheck = false,
+  isFullscreen = false,
+  onToggleFullscreen,
   onBack,
   onModeChange,
   onOpenFile,
@@ -95,6 +99,7 @@ export const UniversalToolbar: React.FC<UniversalToolbarProps> = ({
   const CopyIcon = ACTION_ICONS.copy;
   const OpenIcon = ACTION_ICONS.open;
   const NewIcon = ACTION_ICONS.newFile;
+  const FullscreenIcon = isFullscreen ? ACTION_ICONS.exitFullscreen : ACTION_ICONS.fullscreen;
 
   const menuItems: ContextMenuItem[] = [];
   if (canOpenFile && onOpenFile) {
@@ -104,7 +109,15 @@ export const UniversalToolbar: React.FC<UniversalToolbarProps> = ({
     menuItems.push({ id: 'new', label: 'New file', icon: 'newFile', onClick: onNewFile });
   }
   if (onSaveAs) {
-    menuItems.push({ id: 'save-as', label: 'Save As (download)', icon: 'saveAs', onClick: onSaveAs });
+    menuItems.push({ id: 'save-as', label: 'Save As…', icon: 'saveAs', onClick: onSaveAs });
+  }
+  if (onToggleFullscreen) {
+    menuItems.push({
+      id: 'fullscreen',
+      label: isFullscreen ? 'Exit full screen' : 'Full screen editor',
+      icon: isFullscreen ? 'exitFullscreen' : 'fullscreen',
+      onClick: onToggleFullscreen,
+    });
   }
   menuItems.push({
     id: 'select-all',
@@ -191,9 +204,9 @@ export const UniversalToolbar: React.FC<UniversalToolbarProps> = ({
   }
 
   return (
-    <div className="px-2.5 sm:px-3 py-1.5 border-b border-slate-200 dark:border-[#2a2f3b] bg-slate-50/90 dark:bg-[#14171d] flex items-center justify-between gap-2 overflow-hidden">
+    <div className="px-2 sm:px-3 py-1 border-b border-slate-200 dark:border-[#2a2f3b] bg-slate-50/90 dark:bg-[#14171d] flex items-center justify-between gap-1.5 overflow-x-auto no-scrollbar shrink-0">
       {/* Left group */}
-      <div className="flex items-center gap-1 min-w-0">
+      <div className="flex items-center gap-1 shrink-0">
         {canBack && onBack && (
           <button
             type="button"
@@ -279,13 +292,25 @@ export const UniversalToolbar: React.FC<UniversalToolbarProps> = ({
         >
           <CopyIcon className={ICON_SIZES.xs} />
         </button>
+        {onToggleFullscreen && (
+          <button
+            type="button"
+            onClick={onToggleFullscreen}
+            className={`${UI_TOKENS.iconBtn} ${isFullscreen ? UI_TOKENS.iconBtnActive : ''}`}
+            title={isFullscreen ? 'Exit full screen (Esc)' : 'Full screen editor'}
+            aria-label={isFullscreen ? 'Exit full screen' : 'Full screen editor'}
+          >
+            <FullscreenIcon className={ICON_SIZES.xs} />
+          </button>
+        )}
         {canSave && onSave && (
           <button
             type="button"
             onClick={onSave}
             disabled={busy}
-            className="inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 text-xs font-semibold text-white bg-teal-600 hover:bg-teal-700 dark:hover:bg-teal-500 rounded-lg transition-colors disabled:opacity-45 cursor-pointer whitespace-nowrap shrink-0"
+            className="inline-flex items-center gap-1.5 min-h-[34px] px-2.5 sm:px-3 py-1.5 text-xs font-semibold text-white bg-teal-600 hover:bg-teal-700 dark:hover:bg-teal-500 rounded-lg transition-colors disabled:opacity-45 cursor-pointer whitespace-nowrap shrink-0"
             title="Save file (Ctrl+S)"
+            aria-label="Save file"
           >
             <SaveIcon className={ICON_SIZES.xs} />
             <span className="hidden sm:inline">Save</span>

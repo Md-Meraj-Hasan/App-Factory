@@ -38,6 +38,8 @@ export interface UniversalEditorProps {
   busy?: boolean;
   minHeightClass?: string;
   maxHeightClass?: string;
+  fillHeight?: boolean;
+  allowFullscreen?: boolean;
   hideHeader?: boolean;
   imageUrl?: string | null;
   errorMarkers?: StaticIssueFinding[];
@@ -82,6 +84,8 @@ export const UniversalEditor: React.FC<UniversalEditorProps> = ({
   busy = false,
   minHeightClass = 'min-h-[300px]',
   maxHeightClass = 'max-h-[600px]',
+  fillHeight = false,
+  allowFullscreen = true,
   hideHeader = false,
   imageUrl = null,
   errorMarkers = [],
@@ -107,7 +111,12 @@ export const UniversalEditor: React.FC<UniversalEditorProps> = ({
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const preRef = useRef<HTMLPreElement | null>(null);
   const gutterRef = useRef<HTMLDivElement | null>(null);
-  const scrollPosRef = useRef<number>(0);
+  const viewStateMapRef = useRef<
+    Map<string, { selectionStart: number; selectionEnd: number; scrollTop: number; scrollLeft: number }>
+  >(new Map());
+  const prevFilePathRef = useRef<string>(filePath);
+  const [isFullscreen, setIsFullscreen] = useState(false);
+  const [viewportStyle, setViewportStyle] = useState<React.CSSProperties | undefined>(undefined);
 
   const lang = useMemo(
     () => languageOverride || detectFileLanguage(filePath),
@@ -172,10 +181,21 @@ export const UniversalEditor: React.FC<UniversalEditorProps> = ({
     if (activeMatchIdx >= matches.length) setActiveMatchIdx(0);
   }, [matches.length, activeMatchIdx]);
 
+  const saveCurrentViewState = useCallback((targetPath: string) => {
+    const ta = textareaRef.current;
+    if (!ta || !targetPath) return;
+    viewStateMapRef.current.set(targetPath, {
+      selectionStart: ta.selectionStart ?? 0,
+      selectionEnd: ta.selectionEnd ?? 0,
+      scrollTop: ta.scrollTop,
+      scrollLeft: ta.scrollLeft,
+    });
+  }, []);
+
   const syncScroll = useCallback(() => {
     const ta = textareaRef.current;
     if (!ta) return;
-    scrollPosRef.current = ta.scrollTop;
+    saveCurrentViewState(filePath);
     if (preRef.current) {
       preRef.current.scrollTop = ta.scrollTop;
       preRef.current.scrollLeft = ta.scrollLeft;
@@ -183,17 +203,107 @@ export const UniversalEditor: React.FC<UniversalEditorProps> = ({
     if (gutterRef.current) {
       gutterRef.current.scrollTop = ta.scrollTop;
     }
-  }, []);
+  }, [filePath, saveCurrentViewState]);
+
+  // Restore cursor, selection, and scroll position when switching between files
+  useEffect(() => {
+    const prevPath = prevFilePathRef.current;
+    if (prevPath === filePath) return;
+    prevFilePathRef.current = filePath;
+    const saved = viewStateMapRef.current.get(filePath);
+    requestAnimationFrame(() => {
+      const ta = textareaRef.current;
+      if (!ta) return;
+      if (saved) {
+        const maxLen = ta.value.length;
+        const start = Math.min(saved.selectionStart, maxLen);
+        const end = Math.min(saved.selectionEnd, maxLen);
+        try {
+          ta.setSelectionRange(start, end);
+        } catch {
+          // Ignore if textarea not focusable
+        }
+        ta.scrollTop = saved.scrollTop;
+        ta.scrollLeft = saved.scrollLeft;
+        const before = ta.value.slice(0, start);
+        const lineNum = before.split('\n').length;
+        const lastNl = before.lastIndexOf('\n');
+        setCursor({ line: lineNum, col: start - lastNl });
+      } else {
+        ta.scrollTop = 0;
+        ta.scrollLeft = 0;
+        setCursor({ line: 1, col: 1 });
+      }
+      if (preRef.current) {
+        preRef.current.scrollTop = ta.scrollTop;
+        preRef.current.scrollLeft = ta.scrollLeft;
+      }
+      if (gutterRef.current) {
+        gutterRef.current.scrollTop = ta.scrollTop;
+      }
+    });
+  }, [filePath]);
+
+  // Keep fullscreen editor properly sized above Android soft keyboard and keep active line visible
+  useEffect(() => {
+    if (!isFullscreen) {
+      setViewportStyle(undefined);
+      return;
+    }
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+
+    const updateViewport = () => {
+      const vv = window.visualViewport;
+      if (!vv) {
+        setViewportStyle({ height: '100dvh', top: 0 });
+        return;
+      }
+      setViewportStyle({
+        height: `${Math.round(vv.height)}px`,
+        top: `${Math.round(vv.offsetTop)}px`,
+      });
+      // Scroll active caret line into view when keyboard shrinks viewport
+      const ta = textareaRef.current;
+      if (ta && document.activeElement === ta) {
+        const before = ta.value.slice(0, ta.selectionStart ?? 0);
+        const lineIndex = before.split('\n').length - 1;
+        const lineTop = lineIndex * 21;
+        const visibleHeight = ta.clientHeight;
+        if (lineTop < ta.scrollTop || lineTop + 42 > ta.scrollTop + visibleHeight) {
+          ta.scrollTop = Math.max(0, lineTop - Math.max(42, visibleHeight * 0.35));
+          if (preRef.current) preRef.current.scrollTop = ta.scrollTop;
+          if (gutterRef.current) gutterRef.current.scrollTop = ta.scrollTop;
+        }
+      }
+    };
+
+    const onEsc = (ev: KeyboardEvent) => {
+      if (ev.key === 'Escape') setIsFullscreen(false);
+    };
+
+    updateViewport();
+    window.visualViewport?.addEventListener('resize', updateViewport);
+    window.visualViewport?.addEventListener('scroll', updateViewport);
+    window.addEventListener('keydown', onEsc);
+    return () => {
+      document.body.style.overflow = prevOverflow;
+      window.visualViewport?.removeEventListener('resize', updateViewport);
+      window.visualViewport?.removeEventListener('scroll', updateViewport);
+      window.removeEventListener('keydown', onEsc);
+    };
+  }, [isFullscreen]);
 
   const handleModeChange = (nextMode: EditorViewMode) => {
-    if (textareaRef.current) {
-      scrollPosRef.current = textareaRef.current.scrollTop;
-    }
+    saveCurrentViewState(filePath);
     setMode(nextMode);
     if (nextMode === 'edit') {
       requestAnimationFrame(() => {
-        if (textareaRef.current) {
-          textareaRef.current.scrollTop = scrollPosRef.current;
+        const ta = textareaRef.current;
+        const saved = viewStateMapRef.current.get(filePath);
+        if (ta && saved) {
+          ta.scrollTop = saved.scrollTop;
+          ta.scrollLeft = saved.scrollLeft;
           syncScroll();
         }
       });
@@ -230,8 +340,9 @@ export const UniversalEditor: React.FC<UniversalEditorProps> = ({
     const lineNum = before.split('\n').length;
     const lastNl = before.lastIndexOf('\n');
     setCursor({ line: lineNum, col: start - lastNl });
+    saveCurrentViewState(filePath);
     onSelectionChange?.(end > start ? ta.value.slice(start, end) : '');
-  }, [onSelectionChange]);
+  }, [filePath, onSelectionChange, saveCurrentViewState]);
 
   const jumpToMatch = useCallback(
     (index: number) => {
@@ -354,11 +465,22 @@ export const UniversalEditor: React.FC<UniversalEditorProps> = ({
           ? ACTION_ICONS.image
           : ACTION_ICONS.file;
 
+  const expandHeight = isFullscreen || fillHeight;
+
   return (
-    <div className="flex flex-col w-full rounded-xl overflow-hidden border border-slate-200 dark:border-[#2a2f3b] bg-white dark:bg-[#181b22]">
+    <div
+      style={isFullscreen ? viewportStyle : undefined}
+      className={`flex flex-col w-full min-w-0 overflow-hidden bg-white dark:bg-[#181b22] ${
+        isFullscreen
+          ? 'fixed inset-x-0 z-50 border-0 rounded-none h-[100dvh]'
+          : fillHeight
+            ? 'flex-1 min-h-0 rounded-none sm:rounded-b-xl border-0'
+            : 'rounded-xl border border-slate-200 dark:border-[#2a2f3b]'
+      }`}
+    >
       {/* Unified Header */}
       {!hideHeader && (
-        <div className="px-3 py-2 border-b border-slate-200 dark:border-[#2a2f3b] flex items-center justify-between gap-2 bg-white dark:bg-[#181b22]">
+        <div className="px-2.5 sm:px-3 py-1.5 sm:py-2 border-b border-slate-200 dark:border-[#2a2f3b] flex items-center justify-between gap-2 bg-white dark:bg-[#181b22] shrink-0">
           <div className="flex items-center gap-2 min-w-0">
             <HeaderFileIcon className={`${ICON_SIZES.sm} text-slate-500 dark:text-[#9ca3af] shrink-0`} />
             <div className="min-w-0">
@@ -412,6 +534,8 @@ export const UniversalEditor: React.FC<UniversalEditorProps> = ({
         canFormat={isEditable}
         canRevert={Boolean(onRevert)}
         canStaticCheck={Boolean(onStaticCheck)}
+        isFullscreen={isFullscreen}
+        onToggleFullscreen={allowFullscreen ? () => setIsFullscreen((v) => !v) : undefined}
         onBack={onBack}
         onModeChange={handleModeChange}
         onOpenFile={onOpenFile}
@@ -482,7 +606,11 @@ export const UniversalEditor: React.FC<UniversalEditorProps> = ({
       )}
 
       {/* Body: Unified Read / Preview / Edit */}
-      <div className={`relative flex-1 min-w-0 overflow-auto ${minHeightClass} ${maxHeightClass} bg-slate-50 dark:bg-[#0e1016]`}>
+      <div
+        className={`relative flex-1 min-h-0 min-w-0 overflow-auto ${
+          expandHeight ? 'min-h-[180px]' : `${minHeightClass} ${maxHeightClass}`
+        } bg-slate-50 dark:bg-[#0e1016]`}
+      >
         {mode !== 'edit' || !isEditable ? (
           <FileTypeRenderer
             filePath={filePath}
@@ -497,7 +625,7 @@ export const UniversalEditor: React.FC<UniversalEditorProps> = ({
             onCopyCode={() => onCopyNotify?.('Code block copied.')}
           />
         ) : (
-          <div className={`relative flex w-full h-full ${minHeightClass} font-mono text-[12.5px] leading-[21px]`}>
+          <div className={`relative flex w-full h-full ${expandHeight ? 'min-h-full' : minHeightClass} font-mono text-[12.5px] leading-[21px]`}>
             {showLineNumbers && (
               <div
                 ref={gutterRef}
@@ -575,7 +703,7 @@ export const UniversalEditor: React.FC<UniversalEditorProps> = ({
                 autoComplete="off"
                 autoCorrect="off"
                 wrap={wordWrap ? 'soft' : 'off'}
-                className={`w-full h-full ${minHeightClass} p-3 bg-transparent resize-none focus:outline-none overflow-auto font-mono text-[12.5px] leading-[21px] caret-teal-600 dark:caret-teal-400 selection:bg-teal-500/30 ${
+                className={`w-full h-full ${expandHeight ? 'min-h-full' : minHeightClass} p-3 bg-transparent resize-none focus:outline-none overflow-auto font-mono text-[12.5px] leading-[21px] caret-teal-600 dark:caret-teal-400 selection:bg-teal-500/30 ${
                   wordWrap ? 'whitespace-pre-wrap break-words' : 'whitespace-pre'
                 } ${
                   highlightedLines
@@ -590,7 +718,7 @@ export const UniversalEditor: React.FC<UniversalEditorProps> = ({
       </div>
 
       {/* Unified Footer Status Bar */}
-      <div className="px-3 py-1.5 bg-slate-50 dark:bg-[#14171d] border-t border-slate-200 dark:border-[#2a2f3b] flex flex-wrap items-center justify-between gap-2 font-mono text-[10.5px] text-slate-500 dark:text-[#848d9e] tabular-nums">
+      <div className="px-2.5 sm:px-3 py-1 bg-slate-50 dark:bg-[#14171d] border-t border-slate-200 dark:border-[#2a2f3b] flex flex-wrap items-center justify-between gap-2 font-mono text-[10.5px] text-slate-500 dark:text-[#848d9e] tabular-nums shrink-0">
         <div className="flex items-center gap-3">
           {mode === 'edit' && isEditable && (
             <span>Ln {cursor.line}, Col {cursor.col}</span>

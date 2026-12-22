@@ -675,10 +675,22 @@ public class MobileBuilderPlugin extends Plugin {
     @PluginMethod
     public void pickSafDocuments(PluginCall call) {
         String mimeType = call.getString("mimeType", "*/*");
+        JSArray mimeTypesArr = call.getArray("mimeTypes");
         boolean multiple = Boolean.TRUE.equals(call.getBoolean("multiple", false));
         Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
         intent.addCategory(Intent.CATEGORY_OPENABLE);
         intent.setType(mimeType != null && !mimeType.isEmpty() ? mimeType : "*/*");
+        if (mimeTypesArr != null && mimeTypesArr.length() > 0) {
+            try {
+                String[] types = new String[mimeTypesArr.length()];
+                for (int i = 0; i < mimeTypesArr.length(); i++) {
+                    types[i] = mimeTypesArr.getString(i);
+                }
+                intent.putExtra(Intent.EXTRA_MIME_TYPES, types);
+            } catch (Exception ignored) {
+                // Fall back to base mimeType filter
+            }
+        }
         intent.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, multiple);
         intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION
                 | Intent.FLAG_GRANT_WRITE_URI_PERMISSION
@@ -715,13 +727,37 @@ public class MobileBuilderPlugin extends Plugin {
         call.resolve(ret);
     }
 
+    private String resolveCreateDocumentMime(String suggestedName, String requestedMime) {
+        String lower = suggestedName != null ? suggestedName.toLowerCase(Locale.US) : "";
+        // Using text/plain on Android causes DocumentsProvider to append ".txt" to source files like MainActivity.kt.
+        if (requestedMime != null && !requestedMime.isEmpty() && !"text/plain".equalsIgnoreCase(requestedMime)) {
+            return requestedMime;
+        }
+        if (lower.endsWith(".txt") || lower.endsWith(".log") || lower.endsWith(".md")) return "text/plain";
+        if (lower.endsWith(".json")) return "application/json";
+        if (lower.endsWith(".xml")) return "application/xml";
+        if (lower.endsWith(".html") || lower.endsWith(".htm")) return "text/html";
+        if (lower.endsWith(".csv")) return "text/csv";
+        if (lower.endsWith(".zip")) return "application/zip";
+        if (lower.endsWith(".kt") || lower.endsWith(".kts") || lower.endsWith(".java")
+                || lower.endsWith(".js") || lower.endsWith(".ts") || lower.endsWith(".tsx")
+                || lower.endsWith(".jsx") || lower.endsWith(".py") || lower.endsWith(".gradle")
+                || lower.endsWith(".yaml") || lower.endsWith(".yml") || lower.endsWith(".css")
+                || lower.endsWith(".c") || lower.endsWith(".cpp") || lower.endsWith(".h")
+                || lower.endsWith(".sql") || lower.endsWith(".sh") || lower.endsWith(".toml")
+                || lower.endsWith(".properties")) {
+            return "application/octet-stream";
+        }
+        return requestedMime != null && !requestedMime.isEmpty() ? requestedMime : "application/octet-stream";
+    }
+
     @PluginMethod
     public void createSafDocument(PluginCall call) {
         String suggestedName = call.getString("suggestedName", "untitled.txt");
-        String mimeType = call.getString("mimeType", "text/plain");
+        String mimeType = resolveCreateDocumentMime(suggestedName, call.getString("mimeType", ""));
         Intent intent = new Intent(Intent.ACTION_CREATE_DOCUMENT);
         intent.addCategory(Intent.CATEGORY_OPENABLE);
-        intent.setType(mimeType != null && !mimeType.isEmpty() ? mimeType : "text/plain");
+        intent.setType(mimeType);
         intent.putExtra(Intent.EXTRA_TITLE, suggestedName);
         intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION
                 | Intent.FLAG_GRANT_WRITE_URI_PERMISSION
@@ -1310,6 +1346,143 @@ public class MobileBuilderPlugin extends Plugin {
                 call.reject("Chunked write failed: " + e.getMessage());
             }
         }, "NiceSafChunkWrite").start();
+    }
+
+    @PluginMethod
+    public void readSafDocumentUri(PluginCall call) {
+        String uriStr = call.getString("uri", "");
+        int maxBytes = Math.max(64 * 1024, Math.min(32 * 1024 * 1024, call.getInt("maxBytes", 8 * 1024 * 1024)));
+        if (uriStr == null || !uriStr.startsWith("content://")) {
+            call.reject("Invalid content:// document URI.");
+            return;
+        }
+        Uri docUri = Uri.parse(uriStr);
+        ContentResolver cr = getContext().getContentResolver();
+        new Thread(() -> {
+            try {
+                String displayName = querySafDisplayName(cr, docUri);
+                long declaredSize = querySafDocumentSize(cr, docUri);
+                ByteArrayOutputStream bos = new ByteArrayOutputStream();
+                boolean truncated = false;
+                try (InputStream in = cr.openInputStream(docUri)) {
+                    if (in == null) {
+                        call.reject("Unable to open selected document stream (permission denied or file removed).");
+                        return;
+                    }
+                    byte[] buf = new byte[64 * 1024];
+                    int n;
+                    int total = 0;
+                    while ((n = in.read(buf)) > 0) {
+                        if (total + n > maxBytes) {
+                            int remaining = maxBytes - total;
+                            if (remaining > 0) bos.write(buf, 0, remaining);
+                            truncated = true;
+                            break;
+                        }
+                        bos.write(buf, 0, n);
+                        total += n;
+                    }
+                }
+                byte[] bytes = bos.toByteArray();
+                boolean hasBom = bytes.length >= 3
+                        && (bytes[0] & 0xFF) == 0xEF
+                        && (bytes[1] & 0xFF) == 0xBB
+                        && (bytes[2] & 0xFF) == 0xBF;
+                int startOffset = hasBom ? 3 : 0;
+                String text = new String(bytes, startOffset, bytes.length - startOffset, StandardCharsets.UTF_8);
+                String eol = text.contains("\r\n") ? "CRLF" : "LF";
+                JSObject ret = new JSObject();
+                ret.put("ok", true);
+                ret.put("uri", uriStr);
+                ret.put("name", displayName);
+                ret.put("content", text);
+                ret.put("sizeBytes", declaredSize >= 0 ? declaredSize : bytes.length);
+                ret.put("readBytes", bytes.length);
+                ret.put("truncated", truncated);
+                ret.put("hasBom", hasBom);
+                ret.put("eol", eol);
+                call.resolve(ret);
+            } catch (Exception e) {
+                call.reject("Failed reading SAF document: " + e.getMessage());
+            }
+        }, "NiceSafDocRead").start();
+    }
+
+    @PluginMethod
+    public void writeSafDocumentUri(PluginCall call) {
+        String uriStr = call.getString("uri", "");
+        String content = call.getString("content", "");
+        boolean includeBom = Boolean.TRUE.equals(call.getBoolean("hasBom", false));
+        if (uriStr == null || !uriStr.startsWith("content://")) {
+            call.reject("Invalid content:// document URI.");
+            return;
+        }
+        Uri docUri = Uri.parse(uriStr);
+        ContentResolver cr = getContext().getContentResolver();
+        new Thread(() -> {
+            try {
+                byte[] payload = (content != null ? content : "").getBytes(StandardCharsets.UTF_8);
+                long expectedBytes = payload.length + (includeBom ? 3L : 0L);
+                OutputStream out = null;
+                try {
+                    out = cr.openOutputStream(docUri, "wt");
+                } catch (Exception ignored) {
+                    out = cr.openOutputStream(docUri, "w");
+                }
+                if (out == null) {
+                    call.reject("Unable to open document for writing (read-only provider or permission revoked).");
+                    return;
+                }
+                try (OutputStream writer = out) {
+                    if (includeBom) {
+                        writer.write(new byte[]{(byte) 0xEF, (byte) 0xBB, (byte) 0xBF});
+                    }
+                    int offset = 0;
+                    int chunkSize = 64 * 1024;
+                    while (offset < payload.length) {
+                        int len = Math.min(chunkSize, payload.length - offset);
+                        writer.write(payload, offset, len);
+                        offset += len;
+                    }
+                    writer.flush();
+                }
+                MessageDigest expectedDigest = MessageDigest.getInstance("SHA-256");
+                if (includeBom) {
+                    expectedDigest.update(new byte[]{(byte) 0xEF, (byte) 0xBB, (byte) 0xBF});
+                }
+                expectedDigest.update(payload);
+                String expectedSha = bytesToHex(expectedDigest.digest());
+
+                long verifiedBytes = 0L;
+                MessageDigest readDigest = MessageDigest.getInstance("SHA-256");
+                try (InputStream verifyIn = cr.openInputStream(docUri)) {
+                    if (verifyIn == null) {
+                        call.reject("Save verification failed: could not reopen document from storage provider.");
+                        return;
+                    }
+                    byte[] buf = new byte[64 * 1024];
+                    int n;
+                    while ((n = verifyIn.read(buf)) > 0) {
+                        verifiedBytes += n;
+                        readDigest.update(buf, 0, n);
+                    }
+                }
+                String verifiedSha = bytesToHex(readDigest.digest());
+                if (verifiedBytes != expectedBytes || !expectedSha.equals(verifiedSha)) {
+                    call.reject("Save verification failed: byte count or SHA-256 mismatch on read-back.");
+                    return;
+                }
+                JSObject ret = new JSObject();
+                ret.put("ok", true);
+                ret.put("uri", uriStr);
+                ret.put("writtenBytes", verifiedBytes);
+                ret.put("sha256", verifiedSha);
+                ret.put("verified", true);
+                call.resolve(ret);
+            } catch (Exception e) {
+                call.reject("Failed writing SAF document: " + e.getMessage());
+            }
+        }, "NiceSafDocWrite").start();
     }
 
     @PluginMethod

@@ -220,16 +220,16 @@ export const FileManagerView: React.FC<FileManagerViewProps> = ({
       </section>
 
       {/* Tab Switcher */}
-      <div className="flex items-center gap-1 border-b border-slate-200 dark:border-[#2a2f3b]">
+      <div className="flex items-center gap-1 border-b border-slate-200 dark:border-[#2a2f3b] overflow-x-auto no-scrollbar">
         {[
-          { id: 'workspace' as const, label: `Local / Workspace Files (${ws.files.length})` },
-          { id: 'project' as const, label: `Android Project Files (${projectFiles.length})` },
+          { id: 'workspace' as const, label: `Workspace Files (${ws.files.length})` },
+          { id: 'project' as const, label: `Project Files (${projectFiles.length})` },
         ].map((t) => (
           <button
             key={t.id}
             type="button"
             onClick={() => setTab(t.id)}
-            className={`px-3.5 py-2.5 text-xs font-medium border-b-2 transition-colors cursor-pointer whitespace-nowrap ${
+            className={`px-3.5 py-2.5 text-xs font-medium border-b-2 transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
               tab === t.id
                 ? 'border-teal-500 text-teal-700 dark:text-teal-300'
                 : 'border-transparent text-slate-600 dark:text-[#9ca3af] hover:text-slate-900 dark:hover:text-[#eceef2]'
@@ -267,7 +267,7 @@ export const FileManagerView: React.FC<FileManagerViewProps> = ({
             </button>
             <button
               type="button"
-              onClick={ws.triggerBrowserFilePicker}
+              onClick={() => void ws.importFiles()}
               disabled={ws.busy !== null}
               className={UI_TOKENS.btnSecondary}
             >
@@ -357,26 +357,26 @@ export const FileManagerView: React.FC<FileManagerViewProps> = ({
 
           {/* Create File & Folder */}
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-            <form onSubmit={(e) => void handleCreateWsFile(e)} className="flex gap-2">
+            <form onSubmit={(e) => void handleCreateWsFile(e)} className="flex gap-2 min-w-0">
               <input
                 type="text"
                 value={newFilePath}
                 onChange={(e) => setNewFilePath(e.target.value)}
                 placeholder="New file (e.g. src/helper.kt)"
-                className={`flex-1 px-3 py-2 text-xs font-mono ${UI_TOKENS.input}`}
+                className={`flex-1 min-w-0 px-3 py-2 text-xs font-mono ${UI_TOKENS.input}`}
               />
               <button type="submit" className={UI_TOKENS.btnSecondary}>
                 <NewFileIcon className={ICON_SIZES.xs} />
                 <span>File</span>
               </button>
             </form>
-            <form onSubmit={(e) => void handleCreateWsFolder(e)} className="flex gap-2">
+            <form onSubmit={(e) => void handleCreateWsFolder(e)} className="flex gap-2 min-w-0">
               <input
                 type="text"
                 value={newFolderPath}
                 onChange={(e) => setNewFolderPath(e.target.value)}
                 placeholder="New folder (e.g. src/utils)"
-                className={`flex-1 px-3 py-2 text-xs font-mono ${UI_TOKENS.input}`}
+                className={`flex-1 min-w-0 px-3 py-2 text-xs font-mono ${UI_TOKENS.input}`}
               />
               <button type="submit" className={UI_TOKENS.btnSecondary}>
                 <OpenIcon className={ICON_SIZES.xs} />
@@ -425,7 +425,7 @@ export const FileManagerView: React.FC<FileManagerViewProps> = ({
                       )}
                       {f.modified && <span className="text-[10px] font-mono text-amber-500 shrink-0">unsaved</span>}
                     </div>
-                    <div className="flex items-center gap-1.5 shrink-0">
+                    <div className="flex flex-wrap items-center gap-1.5 shrink-0">
                       <button
                         type="button"
                         onClick={() => {
@@ -435,6 +435,14 @@ export const FileManagerView: React.FC<FileManagerViewProps> = ({
                         className={UI_TOKENS.btnSecondary}
                       >
                         Edit
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => void ws.saveFileAs(f)}
+                        className={UI_TOKENS.btnSecondary}
+                        title={ws.inApk ? 'Save As via Android SAF' : 'Download file'}
+                      >
+                        Save As
                       </button>
                       <button
                         type="button"
@@ -450,6 +458,7 @@ export const FileManagerView: React.FC<FileManagerViewProps> = ({
                         type="button"
                         onClick={() => void ws.deleteFile(f.path)}
                         className={UI_TOKENS.btnDanger}
+                        aria-label={`Delete ${fileName}`}
                       >
                         <DeleteIcon className="w-3 h-3" />
                       </button>
@@ -476,7 +485,7 @@ export const FileManagerView: React.FC<FileManagerViewProps> = ({
                   value={newFilePath}
                   onChange={(e) => setNewFilePath(e.target.value)}
                   placeholder={`app/src/main/java/${activeProject.packageName.replace(/\./g, '/')}/Helper.kt`}
-                  className={`flex-1 min-w-[220px] px-3 py-2 text-xs font-mono ${UI_TOKENS.input}`}
+                  className={`flex-1 min-w-0 sm:min-w-[220px] px-3 py-2 text-xs font-mono ${UI_TOKENS.input}`}
                 />
                 <button type="submit" className={UI_TOKENS.btnPrimary}>
                   <NewFileIcon className={ICON_SIZES.xs} />

@@ -88,12 +88,12 @@ export const GitHubBuildCenterView: React.FC<GitHubBuildCenterViewProps> = ({
         </div>
 
         {repos.length > 0 && (
-          <div className="flex items-center gap-2 text-xs">
-            <span className="text-slate-500 dark:text-[#848d9e]">Repo:</span>
+          <div className="flex items-center gap-2 text-xs min-w-0 max-w-full">
+            <span className="text-slate-500 dark:text-[#848d9e] shrink-0">Repo:</span>
             <select
               value={selectedRepo}
               onChange={(e) => handleAssignRepo(e.target.value)}
-              className={`px-2.5 py-1.5 font-mono text-xs ${UI_TOKENS.input}`}
+              className={`min-w-0 max-w-[230px] sm:max-w-[280px] px-2.5 py-1.5 font-mono text-xs ${UI_TOKENS.input}`}
             >
               <option value="">Default repository</option>
               {repos.map((r) => (
@@ -107,7 +107,7 @@ export const GitHubBuildCenterView: React.FC<GitHubBuildCenterViewProps> = ({
       </div>
 
       {/* Focused Sub-tabs */}
-      <div className="flex items-center gap-1 border-b border-slate-200 dark:border-[#2a2f3b] overflow-x-auto">
+      <div className="flex items-center gap-1 border-b border-slate-200 dark:border-[#2a2f3b] overflow-x-auto no-scrollbar">
         {(
           [
             { id: 'overview', label: 'Overview & Actions' },

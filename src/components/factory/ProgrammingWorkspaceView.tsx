@@ -10,6 +10,10 @@ import {
   FolderOpen,
   GitCompare,
   Loader2,
+  PanelLeftClose,
+  PanelLeftOpen,
+  PanelRightClose,
+  PanelRightOpen,
   Pencil,
   RotateCcw,
   Save,
@@ -69,6 +73,8 @@ export const ProgrammingWorkspaceView: React.FC<ProgrammingWorkspaceViewProps> =
 }) => {
   const ws = useWorkspace();
   const [mobileTab, setMobileTab] = useState<MobileTab>(ws.files.length > 0 ? 'editor' : 'files');
+  const [desktopShowFiles, setDesktopShowFiles] = useState(true);
+  const [desktopShowAssistant, setDesktopShowAssistant] = useState(true);
   const [fileFilter, setFileFilter] = useState('');
   const [showNewFile, setShowNewFile] = useState(false);
   const [newFilePath, setNewFilePath] = useState('');
@@ -223,17 +229,26 @@ export const ProgrammingWorkspaceView: React.FC<ProgrammingWorkspaceViewProps> =
   };
 
   return (
-    <div className="flex flex-col gap-4 max-w-[1400px] mx-auto">
-      {/* Focused Workspace Action Bar */}
-      <div className={`rounded-2xl p-3.5 sm:p-4 flex flex-col gap-3 ${UI_TOKENS.surface}`}>
-        <div className="flex flex-wrap items-center justify-between gap-2.5">
-          {/* Project Selector */}
-          <div className="flex flex-wrap items-center gap-2 min-w-0">
+    <div className="flex flex-col flex-1 min-h-0 min-w-0 w-full max-w-[1600px] mx-auto gap-1.5 sm:gap-2.5 overflow-hidden">
+      {/* Ultra-compact Workspace Action Bar */}
+      <div className={`rounded-xl px-2 py-1.5 sm:px-3 sm:py-2 flex flex-col gap-1.5 sm:gap-2 shrink-0 ${UI_TOKENS.surface}`}>
+        <div className="flex items-center justify-between gap-1.5 overflow-x-auto no-scrollbar">
+          {/* Project Selector & Essential Actions */}
+          <div className="flex items-center gap-1.5 shrink-0">
+            <button
+              type="button"
+              onClick={() => setDesktopShowFiles((v) => !v)}
+              className={`${UI_TOKENS.iconBtn} hidden lg:inline-flex`}
+              title={desktopShowFiles ? 'Collapse File Explorer' : 'Expand File Explorer'}
+              aria-label={desktopShowFiles ? 'Collapse File Explorer' : 'Expand File Explorer'}
+            >
+              {desktopShowFiles ? <PanelLeftClose className="w-4 h-4" /> : <PanelLeftOpen className="w-4 h-4" />}
+            </button>
             <select
               value={ws.linkedProjectId || (projects.some((p) => p.id === activeProjectId) ? activeProjectId : '')}
               onChange={(e) => handleSelectProject(e.target.value)}
               aria-label="Select project"
-              className={`px-3 py-2 text-xs font-medium min-w-[180px] max-w-[260px] ${UI_TOKENS.input}`}
+              className={`px-2 py-1.5 text-xs font-medium min-w-[120px] max-w-[165px] sm:max-w-[230px] ${UI_TOKENS.input}`}
             >
               <option value="">
                 {ws.files.length > 0 && !ws.linkedProjectId ? `Folder: ${ws.workspaceName}` : 'Select project…'}
@@ -248,70 +263,87 @@ export const ProgrammingWorkspaceView: React.FC<ProgrammingWorkspaceViewProps> =
               type="button"
               onClick={() => void ws.openFolder()}
               disabled={ws.busy !== null}
-              className={UI_TOKENS.btnPrimary}
+              className="inline-flex items-center justify-center gap-1 min-h-[34px] px-2.5 py-1.5 text-xs font-semibold text-white bg-teal-600 hover:bg-teal-700 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-45"
+              title="Open project folder"
+              aria-label="Open project folder"
             >
               <FolderOpen className="w-3.5 h-3.5" />
-              <span>Open Project</span>
+              <span className="hidden sm:inline">Open</span>
             </button>
             <button
               type="button"
-              onClick={ws.triggerBrowserFilePicker}
+              onClick={() => void ws.importFiles()}
               disabled={ws.busy !== null}
-              className={UI_TOKENS.btnSecondary}
+              className="inline-flex items-center justify-center gap-1 min-h-[34px] px-2.5 py-1.5 text-xs font-medium rounded-lg border border-slate-200 dark:border-[#2a2f3b] bg-white dark:bg-[#181b22] text-slate-700 dark:text-[#d1d5db] hover:bg-slate-100 dark:hover:bg-[#232833] whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-45"
+              title="Import files"
+              aria-label="Import files"
             >
               <Upload className="w-3.5 h-3.5" />
-              <span className="hidden sm:inline">Import Files</span>
+              <span className="hidden sm:inline">Import</span>
             </button>
             <button
               type="button"
               onClick={() => {
                 setShowNewFile(true);
+                setDesktopShowFiles(true);
                 setMobileTab('files');
               }}
-              className={UI_TOKENS.btnSecondary}
+              className="inline-flex items-center justify-center gap-1 min-h-[34px] px-2.5 py-1.5 text-xs font-medium rounded-lg border border-slate-200 dark:border-[#2a2f3b] bg-white dark:bg-[#181b22] text-slate-700 dark:text-[#d1d5db] hover:bg-slate-100 dark:hover:bg-[#232833] whitespace-nowrap shrink-0 cursor-pointer"
+              title="New file"
+              aria-label="New file"
             >
               <FilePlus2 className="w-3.5 h-3.5" />
-              <span className="hidden sm:inline">New File</span>
+              <span className="hidden sm:inline">New</span>
             </button>
             {ws.dirtyFiles.length > 0 && (
               <button
                 type="button"
                 onClick={() => void ws.saveAllFiles()}
                 disabled={ws.busy !== null}
-                className={UI_TOKENS.btnSecondary}
+                className="inline-flex items-center justify-center gap-1 min-h-[34px] px-2.5 py-1.5 text-xs font-medium rounded-lg border border-emerald-500/40 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-45"
+                title="Save all modified files"
               >
-                <Save className="w-3.5 h-3.5 text-emerald-500" />
+                <Save className="w-3.5 h-3.5" />
                 <span>Save ({ws.dirtyFiles.length})</span>
               </button>
             )}
           </div>
 
-          <div className="flex items-center gap-2 shrink-0">
+          <div className="flex items-center gap-1.5 shrink-0">
             {ws.undoStack.length > 0 && (
               <button
                 type="button"
                 onClick={ws.undoLastApply}
-                className={UI_TOKENS.btnSecondary}
+                className="inline-flex items-center justify-center gap-1 min-h-[34px] px-2.5 py-1.5 text-xs font-medium rounded-lg border border-slate-200 dark:border-[#2a2f3b] whitespace-nowrap shrink-0 cursor-pointer"
               >
                 <RotateCcw className="w-3.5 h-3.5" />
-                <span>Undo Apply</span>
+                <span className="hidden sm:inline">Undo</span>
               </button>
             )}
             <button
               type="button"
               onClick={onOpenFileManager}
-              className="text-xs text-slate-500 hover:text-teal-600 dark:hover:text-teal-400 cursor-pointer whitespace-nowrap"
+              className="hidden sm:inline text-xs text-slate-500 hover:text-teal-600 dark:hover:text-teal-400 cursor-pointer whitespace-nowrap px-1"
             >
               File Manager →
+            </button>
+            <button
+              type="button"
+              onClick={() => setDesktopShowAssistant((v) => !v)}
+              className={`${UI_TOKENS.iconBtn} hidden lg:inline-flex`}
+              title={desktopShowAssistant ? 'Collapse AI Assistant' : 'Expand AI Assistant'}
+              aria-label={desktopShowAssistant ? 'Collapse AI Assistant' : 'Expand AI Assistant'}
+            >
+              {desktopShowAssistant ? <PanelRightClose className="w-4 h-4" /> : <PanelRightOpen className="w-4 h-4" />}
             </button>
           </div>
         </div>
 
-        {/* Mobile Tab Switcher */}
-        <div className="grid grid-cols-4 gap-1 lg:hidden text-xs">
+        {/* Mobile Exclusive Panel Switcher */}
+        <div className="grid grid-cols-4 gap-1 lg:hidden text-[11px]">
           {(
             [
-              { id: 'files', label: `Explorer (${ws.files.length})` },
+              { id: 'files', label: `Files (${ws.files.length})` },
               { id: 'editor', label: 'Editor' },
               { id: 'assistant', label: 'AI Assist' },
               { id: 'changes', label: `Diff (${pendingOnly.length})` },
@@ -321,9 +353,9 @@ export const ProgrammingWorkspaceView: React.FC<ProgrammingWorkspaceViewProps> =
               key={tab.id}
               type="button"
               onClick={() => setMobileTab(tab.id)}
-              className={`py-2 px-1 rounded-lg font-medium border cursor-pointer truncate ${
+              className={`min-h-[32px] py-1 px-1 rounded-lg font-medium border cursor-pointer truncate transition-colors ${
                 mobileTab === tab.id
-                  ? 'border-teal-500 bg-teal-500/10 text-teal-700 dark:text-teal-300'
+                  ? 'border-teal-500 bg-teal-500/12 text-teal-800 dark:text-teal-300'
                   : 'border-slate-200 dark:border-[#2a2f3b] text-slate-600 dark:text-[#9ca3af]'
               }`}
             >
@@ -333,25 +365,29 @@ export const ProgrammingWorkspaceView: React.FC<ProgrammingWorkspaceViewProps> =
         </div>
 
         {ws.errorMsg && (
-          <div className="p-2.5 rounded-lg bg-rose-500/10 border border-rose-500/30 text-xs text-rose-700 dark:text-rose-300 flex items-start justify-between gap-2">
-            <div className="flex items-start gap-2">
-              <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
-              <span>{ws.errorMsg}</span>
+          <div className="p-2 rounded-lg bg-rose-500/10 border border-rose-500/30 text-[11px] text-rose-700 dark:text-rose-300 flex items-start justify-between gap-2">
+            <div className="flex items-start gap-1.5 min-w-0">
+              <AlertCircle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+              <span className="break-words min-w-0">{ws.errorMsg}</span>
             </div>
-            <button type="button" onClick={() => ws.setErrorMsg(null)} aria-label="Dismiss" className="cursor-pointer">
+            <button type="button" onClick={() => ws.setErrorMsg(null)} aria-label="Dismiss" className="cursor-pointer shrink-0 p-0.5">
               <X className="w-3.5 h-3.5" />
             </button>
           </div>
         )}
       </div>
 
-      {/* Main 3-Column Workspace Grid */}
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
+      {/* Main Viewport-Filling Workspace Area (exclusive panel switching on mobile, collapsible 3-col on desktop) */}
+      <div
+        className={`min-h-0 min-w-0 flex-col lg:flex-row gap-2 overflow-hidden ${
+          mobileTab === 'changes' ? 'hidden lg:flex lg:flex-1' : 'flex flex-1'
+        }`}
+      >
         {/* FILE EXPLORER */}
         <section
-          className={`lg:col-span-3 rounded-2xl overflow-hidden ${UI_TOKENS.surface} ${
-            mobileTab === 'files' ? 'block' : 'hidden lg:block'
-          }`}
+          className={`rounded-xl overflow-hidden flex-col min-h-0 min-w-0 ${UI_TOKENS.surface} ${
+            mobileTab === 'files' ? 'flex flex-1' : 'hidden'
+          } ${desktopShowFiles ? 'lg:flex lg:w-[240px] xl:w-[265px] lg:shrink-0 lg:flex-none' : 'lg:hidden'}`}
         >
           <div className="p-3 border-b border-slate-200 dark:border-[#2a2f3b] space-y-2">
             <div className="flex items-center justify-between text-xs font-semibold text-slate-900 dark:text-[#eceef2]">
@@ -390,7 +426,7 @@ export const ProgrammingWorkspaceView: React.FC<ProgrammingWorkspaceViewProps> =
             )}
           </div>
 
-          <div className="max-h-[540px] overflow-y-auto divide-y divide-slate-100 dark:divide-[#20242e]">
+          <div className="flex-1 min-h-0 overflow-y-auto divide-y divide-slate-100 dark:divide-[#20242e]">
             {filteredFiles.length === 0 ? (
               <div className="p-6 text-center text-xs text-slate-500 dark:text-[#848d9e] space-y-2">
                 <FileCode2 className="w-6 h-6 mx-auto opacity-50" />
@@ -499,7 +535,7 @@ export const ProgrammingWorkspaceView: React.FC<ProgrammingWorkspaceViewProps> =
                             {hasPending && <span className="text-amber-500 font-mono text-[9px] shrink-0">DIFF</span>}
                             {f.modified && <span className="text-teal-500 font-mono text-[10px] shrink-0">●</span>}
                           </button>
-                          <div className="flex items-center gap-0.5 opacity-60 group-hover:opacity-100 shrink-0">
+                          <div className="flex items-center gap-0.5 shrink-0">
                             <button
                               type="button"
                               onClick={() => {
@@ -507,10 +543,11 @@ export const ProgrammingWorkspaceView: React.FC<ProgrammingWorkspaceViewProps> =
                                 setRenameValue(fileName);
                                 setConfirmDeletePath(null);
                               }}
-                              className="p-1 rounded hover:bg-slate-200/60 dark:hover:bg-slate-700/60 cursor-pointer"
+                              className="min-h-[30px] min-w-[30px] inline-flex items-center justify-center rounded text-slate-500 hover:bg-slate-200/60 dark:hover:bg-slate-700/60 cursor-pointer"
                               title="Rename file"
+                              aria-label={`Rename ${fileName}`}
                             >
-                              <Pencil className="w-3 h-3" />
+                              <Pencil className="w-3.5 h-3.5" />
                             </button>
                             <button
                               type="button"
@@ -518,10 +555,11 @@ export const ProgrammingWorkspaceView: React.FC<ProgrammingWorkspaceViewProps> =
                                 setConfirmDeletePath(f.path);
                                 setRenamingPath(null);
                               }}
-                              className="p-1 rounded text-rose-500 hover:bg-rose-500/10 cursor-pointer"
+                              className="min-h-[30px] min-w-[30px] inline-flex items-center justify-center rounded text-rose-500 hover:bg-rose-500/10 cursor-pointer"
                               title="Delete file"
+                              aria-label={`Delete ${fileName}`}
                             >
-                              <Trash2 className="w-3 h-3" />
+                              <Trash2 className="w-3.5 h-3.5" />
                             </button>
                           </div>
                         </>
@@ -535,15 +573,15 @@ export const ProgrammingWorkspaceView: React.FC<ProgrammingWorkspaceViewProps> =
           </div>
         </section>
 
-        {/* CODE EDITOR */}
+        {/* CODE EDITOR (Maximum Available Viewport Height) */}
         <section
-          className={`lg:col-span-5 rounded-2xl overflow-hidden flex flex-col ${UI_TOKENS.surface} ${
+          className={`rounded-xl overflow-hidden flex-col flex-1 min-h-0 min-w-0 ${UI_TOKENS.surface} ${
             mobileTab === 'editor' ? 'flex' : 'hidden lg:flex'
           }`}
         >
           {ws.activeFile ? (
             <>
-              <div className="flex items-center gap-0.5 px-2 py-1 border-b border-slate-200 dark:border-[#2a2f3b] bg-slate-100/80 dark:bg-[#111318] overflow-x-auto">
+              <div className="flex items-center gap-0.5 px-1.5 py-1 border-b border-slate-200 dark:border-[#2a2f3b] bg-slate-100/80 dark:bg-[#111318] overflow-x-auto no-scrollbar shrink-0">
                 {(ws.openTabs.length > 0 ? ws.openTabs : [ws.activeFile.path]).map((tabPath) => {
                   const tf = ws.files.find((f) => f.path === tabPath);
                   if (!tf) return null;
@@ -552,7 +590,7 @@ export const ProgrammingWorkspaceView: React.FC<ProgrammingWorkspaceViewProps> =
                   return (
                     <div
                       key={tabPath}
-                      className={`group flex items-center gap-1.5 pl-2.5 pr-1.5 py-1 rounded-t-md text-[11px] font-mono shrink-0 border-b-2 transition-colors ${
+                      className={`flex items-center gap-1 pl-2.5 pr-1 py-1 rounded-t-md text-[11px] font-mono shrink-0 border-b-2 transition-colors ${
                         isAct
                           ? 'bg-white dark:bg-[#181b22] border-teal-500 text-slate-900 dark:text-[#eceef2] font-medium'
                           : 'border-transparent text-slate-500 hover:bg-white/60 dark:hover:bg-[#181b22]/60'
@@ -561,7 +599,7 @@ export const ProgrammingWorkspaceView: React.FC<ProgrammingWorkspaceViewProps> =
                       <button
                         type="button"
                         onClick={() => ws.setActivePath(tabPath)}
-                        className="cursor-pointer whitespace-nowrap"
+                        className="cursor-pointer whitespace-nowrap min-h-[26px]"
                         title={tabPath}
                       >
                         {tf.modified && <span className="text-amber-500 mr-1">●</span>}
@@ -571,7 +609,7 @@ export const ProgrammingWorkspaceView: React.FC<ProgrammingWorkspaceViewProps> =
                         type="button"
                         aria-label={`Close ${shortName}`}
                         onClick={() => ws.closeTab(tabPath)}
-                        className="p-0.5 text-slate-400 hover:text-rose-500 cursor-pointer"
+                        className="p-1 text-slate-400 hover:text-rose-500 cursor-pointer"
                       >
                         <X className="w-3 h-3" />
                       </button>
@@ -583,6 +621,15 @@ export const ProgrammingWorkspaceView: React.FC<ProgrammingWorkspaceViewProps> =
                 filePath={ws.activeFile.path}
                 content={ws.activeFile.content}
                 modified={Boolean(ws.activeFile.modified)}
+                saveStatus={
+                  ws.busy !== null
+                    ? 'saving'
+                    : ws.activeFile.modified
+                      ? 'unsaved'
+                      : ws.lastSaveVerification === 'PASS' && (ws.activeFile.contentUri || (ws.safTreeUri && ws.activeFile.source === 'saf'))
+                        ? 'saved-verified'
+                        : 'saved-memory'
+                }
                 hasBom={Boolean(ws.activeFile.hasBom)}
                 eol={ws.activeFile.eol || 'LF'}
                 sizeBytes={ws.activeFile.sizeBytes}
@@ -590,31 +637,51 @@ export const ProgrammingWorkspaceView: React.FC<ProgrammingWorkspaceViewProps> =
                 canUndo={(ws.historyByPath[ws.activeFile.path]?.undo.length || 0) > 0}
                 canRedo={(ws.historyByPath[ws.activeFile.path]?.redo.length || 0) > 0}
                 busy={ws.busy !== null}
+                fillHeight
                 onChange={(val) => ws.updateFileContent(ws.activeFile!.path, val)}
                 onSelectionChange={setSelectedSnippet}
                 onToggleEol={() => ws.toggleEol(ws.activeFile!.path)}
                 onUndo={() => ws.undoFile(ws.activeFile!.path)}
                 onRedo={() => ws.redoFile(ws.activeFile!.path)}
                 onSave={() => void ws.saveActiveFile()}
+                onSaveAs={() => void ws.saveFileAs(ws.activeFile)}
+                onOpenFile={() => void ws.importFiles()}
+                onNewFile={() => {
+                  setShowNewFile(true);
+                  setDesktopShowFiles(true);
+                  setMobileTab('files');
+                }}
                 onRevert={() => ws.revertFile(ws.activeFile!.path)}
                 onStaticCheck={() => undefined}
+                onCopyNotify={onNotify}
                 errorMarkers={[]}
               />
             </>
           ) : (
-            <div className="min-h-[460px] flex items-center justify-center p-6 text-center text-xs text-slate-500 dark:text-[#848d9e]">
-              Select a project, open a folder, or import a file from the File Explorer to begin editing.
+            <div className="flex-1 min-h-[260px] flex flex-col items-center justify-center p-6 text-center text-xs text-slate-500 dark:text-[#848d9e] gap-3">
+              <FileCode2 className="w-8 h-8 opacity-40" />
+              <p className="max-w-xs">Select a project, open a folder, or import files to begin editing.</p>
+              <div className="flex flex-wrap items-center justify-center gap-2">
+                <button type="button" onClick={() => void ws.openFolder()} className={UI_TOKENS.btnPrimary}>
+                  <FolderOpen className="w-3.5 h-3.5" />
+                  <span>Open Folder</span>
+                </button>
+                <button type="button" onClick={() => void ws.importFiles()} className={UI_TOKENS.btnSecondary}>
+                  <Upload className="w-3.5 h-3.5" />
+                  <span>Import Files</span>
+                </button>
+              </div>
             </div>
           )}
         </section>
 
         {/* COMPACT AI CODE ASSISTANT */}
         <section
-          className={`lg:col-span-4 rounded-2xl p-4 space-y-3.5 ${UI_TOKENS.surface} ${
-            mobileTab === 'assistant' ? 'block' : 'hidden lg:block'
-          }`}
+          className={`rounded-xl p-3.5 space-y-3 overflow-y-auto min-h-0 min-w-0 ${UI_TOKENS.surface} ${
+            mobileTab === 'assistant' ? 'flex flex-col flex-1' : 'hidden'
+          } ${desktopShowAssistant ? 'lg:flex lg:flex-col lg:w-[300px] xl:w-[340px] lg:shrink-0 lg:flex-none' : 'lg:hidden'}`}
         >
-          <div className="flex items-center justify-between gap-2">
+          <div className="flex items-center justify-between gap-2 shrink-0">
             <div className="flex items-center gap-2 text-sm font-semibold text-slate-900 dark:text-[#eceef2]">
               <Sparkles className="w-4 h-4 text-teal-500" />
               <span>AI Code Assistant</span>
@@ -732,13 +799,17 @@ export const ProgrammingWorkspaceView: React.FC<ProgrammingWorkspaceViewProps> =
         </section>
       </div>
 
-      {/* DIFF VIEWER */}
+      {/* DIFF VIEWER (Exclusive tab on mobile so it NEVER stacks under Editor) */}
       <section
-        className={`rounded-2xl overflow-hidden ${UI_TOKENS.surface} ${
-          mobileTab === 'changes' || ws.pendingChanges.length > 0 ? 'block' : 'hidden lg:block'
+        className={`rounded-xl overflow-hidden flex-col min-w-0 ${UI_TOKENS.surface} ${
+          mobileTab === 'changes'
+            ? 'flex flex-1 min-h-0'
+            : ws.pendingChanges.length > 0
+              ? 'hidden lg:flex lg:max-h-[34vh] lg:shrink-0'
+              : 'hidden'
         }`}
       >
-        <div className="px-4 py-3 border-b border-slate-200 dark:border-[#2a2f3b] flex flex-wrap items-center justify-between gap-2">
+        <div className="px-3.5 py-2.5 border-b border-slate-200 dark:border-[#2a2f3b] flex flex-wrap items-center justify-between gap-2 shrink-0">
           <div className="flex items-center gap-2 text-sm font-semibold text-slate-900 dark:text-[#eceef2]">
             <GitCompare className="w-4 h-4 text-teal-500" />
             <span>Diff Viewer ({pendingOnly.length} pending)</span>
@@ -760,15 +831,15 @@ export const ProgrammingWorkspaceView: React.FC<ProgrammingWorkspaceViewProps> =
             Proposed file edits from the AI Code Assistant appear here as line-by-line diffs before modifying any file.
           </div>
         ) : (
-          <div className="divide-y divide-slate-200 dark:divide-[#2a2f3b]">
+          <div className="flex-1 min-h-0 overflow-y-auto divide-y divide-slate-200 dark:divide-[#2a2f3b]">
             {ws.pendingChanges.map((chg) => {
               const existing = ws.files.find((f) => f.path === chg.path);
               const diff = computeLineDiff(existing?.content || '', chg.content);
               return (
-                <div key={chg.id} className="p-4 space-y-2.5 text-xs">
+                <div key={chg.id} className="p-3 sm:p-4 space-y-2.5 text-xs">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div className="min-w-0">
-                      <div className="font-mono font-semibold text-slate-900 dark:text-[#eceef2]">
+                      <div className="font-mono font-semibold text-slate-900 dark:text-[#eceef2] break-all">
                         {chg.path}{' '}
                         <span className="text-[10px] uppercase text-teal-600 dark:text-teal-400">
                           [{existing ? 'modify' : 'create'}]
