@@ -8,11 +8,21 @@ import { computeLineDiff } from '../../services/workspaceDiff';
 import {
   evaluateWorkspaceAccessStatus,
   extractSurroundingCode,
+  FinalBuildOutcome,
   fingerprintContent,
   parseDiagnosticLog,
+  restoreFromBackup,
+  runSelfRepairLoop,
+  SelfRepairStepRecord,
   StepOutcome,
   VerificationOutcome,
 } from '../../services/agentRepairService';
+import {
+  createGitHubRepoAdapter,
+  createWebWorkspaceAdapter,
+  fetchGitHubPermissionsStatus,
+  GitHubPermissionsStatus,
+} from '../../services/fileAccessAdapters';
 import { fetchNativeBuildLogs } from '../../services/mobileDeviceBridge';
 import { isNativeApk } from '../../services/aiClient';
 import {
@@ -82,8 +92,18 @@ export const RepairView: React.FC<RepairViewProps> = ({
   const [proposal, setProposal] = useState<RepairProposal | null>(null);
   const [sourceModification, setSourceModification] = useState<StepOutcome>('NOT RUN');
   const [fileSaveVerification, setFileSaveVerification] = useState<VerificationOutcome>('NOT RUN');
+  const [buildRepairStatus, setBuildRepairStatus] = useState<VerificationOutcome>('NOT RUN');
+  const [finalBuildStatus, setFinalBuildStatus] = useState<FinalBuildOutcome>('NOT VERIFIED');
   const [fetchedLogSource, setFetchedLogSource] = useState<string | null>(null);
+  const [fetchedRunId, setFetchedRunId] = useState<string | null>(null);
+  const [fetchedLogTime, setFetchedLogTime] = useState<string | null>(null);
   const [logFetchError, setLogFetchError] = useState<string | null>(null);
+  const [repairTarget, setRepairTarget] = useState<'web-workspace' | 'github'>('web-workspace');
+  const [confirmGitHubWrite, setConfirmGitHubWrite] = useState(false);
+  const [ghPerms, setGhPerms] = useState<GitHubPermissionsStatus | null>(null);
+  const [localAiStatusLabel, setLocalAiStatusLabel] = useState<'CONNECTED' | 'OFFLINE' | 'NOT CONFIGURED'>('NOT CONFIGURED');
+  const [stepTrace, setStepTrace] = useState<SelfRepairStepRecord[]>([]);
+  const [lastCommitSha, setLastCommitSha] = useState<string | null>(null);
   const repairHistoryKey = `naf_repair_attempts_${project.id}`;
   const retryLimitKey = `naf_repair_retry_limit_${project.id}`;
 
@@ -254,11 +274,36 @@ export const RepairView: React.FC<RepairViewProps> = ({
         logAccessReason: logFetchError || undefined,
         sourceModification,
         fileSaveVerification,
-        buildRepair: 'NOT RUN',
-        finalBuild: 'NOT VERIFIED',
+        buildRepair: buildRepairStatus,
+        finalBuild: finalBuildStatus,
       }),
-    [files.length, errorLog, fetchedLogSource, logFetchError, sourceModification, fileSaveVerification]
+    [files.length, errorLog, fetchedLogSource, logFetchError, sourceModification, fileSaveVerification, buildRepairStatus, finalBuildStatus]
   );
+
+  useEffect(() => {
+    try {
+      const savedUrl = localStorage.getItem('naf_offline_server_url');
+      if (!savedUrl) setLocalAiStatusLabel('NOT CONFIGURED');
+      else setLocalAiStatusLabel('OFFLINE');
+    } catch {
+      setLocalAiStatusLabel('NOT CONFIGURED');
+    }
+  }, []);
+
+  const handleCheckGitHubPerms = async () => {
+    setIsFetchingLog(true);
+    try {
+      const status = await fetchGitHubPermissionsStatus();
+      setGhPerms(status);
+      onNotify(
+        status.connected
+          ? `GitHub permissions checked: Read=${status.readAccess}, Write=${status.writeAccess}.`
+          : 'GitHub not connected. Connect OAuth in Settings to enable repo & Actions access.'
+      );
+    } finally {
+      setIsFetchingLog(false);
+    }
+  };
 
   // Auto-select matching project file when a diagnostic log explicitly points to a file
   useEffect(() => {
@@ -306,7 +351,10 @@ export const RepairView: React.FC<RepairViewProps> = ({
         return;
       }
       setErrorLog(logJson.log);
-      setFetchedLogSource(`GitHub Actions #${targetRun.id} (${logJson.jobName || 'job'})`);
+      setFetchedLogSource(`GitHub Actions (${logJson.jobName || 'job'})`);
+      setFetchedRunId(String(targetRun.id));
+      setFetchedLogTime(new Date().toISOString());
+      setFinalBuildStatus(targetRun.conclusion === 'success' ? 'SUCCESS' : targetRun.conclusion === 'failure' ? 'FAILED' : 'NOT VERIFIED');
       onNotify(`Loaded real CI log from run #${targetRun.id}.`);
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Network error reading CI logs.';
@@ -330,6 +378,8 @@ export const RepairView: React.FC<RepairViewProps> = ({
       }
       setErrorLog(res.logs);
       setFetchedLogSource('On-device APK Build Log');
+      setFetchedRunId('local-apk');
+      setFetchedLogTime(new Date().toISOString());
       onNotify('Loaded native Android build logs.');
     } finally {
       setIsFetchingLog(false);
@@ -351,6 +401,8 @@ export const RepairView: React.FC<RepairViewProps> = ({
       const json = (await res.json()) as { log?: string; count?: number };
       setErrorLog(json.log || '');
       setFetchedLogSource(`Backend API Log (${json.count ?? 0} error(s))`);
+      setFetchedRunId('backend-api');
+      setFetchedLogTime(new Date().toISOString());
       onNotify(`Loaded backend diagnostics (${json.count ?? 0} error event(s)).`);
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Could not reach backend diagnostic endpoint.';
@@ -527,19 +579,182 @@ export const RepairView: React.FC<RepairViewProps> = ({
     );
   };
 
-  const handleRollback = (snapshotId: string) => {
+  const handleRunSelfRepairLoop = async () => {
+    if (!errorLog.trim()) {
+      setApiError('Load or paste a real build error log before starting the self-repair loop.');
+      return;
+    }
+    if (repairTarget === 'github' && !confirmGitHubWrite) {
+      setApiError('Check the GitHub write confirmation box before committing automated patches.');
+      return;
+    }
+
+    setIsAnalyzing(true);
+    setApiError(null);
+    setStepTrace([]);
+    setLastCommitSha(null);
+
+    // Live mutable map backing the in-app project store adapter
+    const liveOverrides: Record<string, string> = { ...project.fileOverrides };
+    const getFileMap = () => {
+      const map: Record<string, string> = {};
+      for (const f of files) map[f.path] = liveOverrides[f.path] ?? f.content;
+      return map;
+    };
+
+    const webAdapter = createWebWorkspaceAdapter({
+      projectName: project.name,
+      getFileMap,
+      writeOverride: (path, content, reason) => {
+        const prevContent = getFileMap()[path] ?? '';
+        liveOverrides[path] = content;
+        const patchHash = fingerprintContent(content);
+        const snapshot = {
+          id: `snap-${Date.now()}`,
+          timestamp: new Date().toISOString(),
+          filePath: path,
+          reason: `Self-Repair (${reason}) #${patchHash}`,
+          previousContent: prevContent,
+          newContent: content,
+        };
+        onUpdateProject({
+          ...project,
+          fileOverrides: { ...liveOverrides },
+          snapshots: [snapshot, ...project.snapshots].slice(0, 20),
+          updatedAt: new Date().toISOString(),
+        });
+      },
+    });
+
+    const ghAdapter = createGitHubRepoAdapter({
+      repo: ghPerms?.repo || undefined,
+      branch: ghPerms?.defaultBranch || undefined,
+      confirmWrite: confirmGitHubWrite,
+    });
+
+    const activeAdapter = repairTarget === 'github' ? ghAdapter : webAdapter;
+    const perm = await activeAdapter.checkPermissions();
+
+    try {
+      const report = await runSelfRepairLoop(
+        {
+          canRead: async () => perm.read === 'GRANTED',
+          canWrite: async () => perm.write === 'GRANTED',
+          readFile: (p) => activeAdapter.readFile(p),
+          writeFile: async (p, c) => {
+            const w = await activeAdapter.writeFile(p, c, {
+              reason: `Automated repair via Nice App Factory`,
+              confirmWrite: repairTarget === 'github' ? confirmGitHubWrite : true,
+            });
+            if (w.ok && w.commitSha) setLastCommitSha(w.commitSha);
+            return w.ok ? { ok: true } : { ok: false, error: w.error };
+          },
+          resolveFilePath: async (reported) => {
+            if (reported) {
+              const lower = reported.toLowerCase();
+              const matched = files.find(
+                (f) => f.path.toLowerCase() === lower || f.path.toLowerCase().endsWith('/' + lower)
+              );
+              if (matched) return matched.path;
+            }
+            return selectedFilePath || null;
+          },
+          runBuild: async () => ({
+            ok: false,
+            log: 'Automated Gradle compilation is NOT AVAILABLE in this browser environment. Rebuild via GitHub Actions or on Android to verify.',
+          }),
+          proposeFix: async ({ parsedLog: pl, fullLog, filePath, fileContent }) => {
+            const result = await postAiJson<RepairProposal>('/api/ai/repair', {
+              errorLog: fullLog,
+              filePath,
+              fileContent,
+            });
+            let data: RepairProposal;
+            if (result.ok) {
+              data = result.data;
+            } else if (result.fallbackToLocal) {
+              data = buildLocalRepairResponse(fullLog, filePath, fileContent);
+            } else {
+              return { ok: false, error: result.error };
+            }
+            if (!data.patchedContent) {
+              return { ok: false, error: data.patchSummary || 'No patched file content returned.' };
+            }
+            setRepairAttempts((prev) => [
+              {
+                id: `att-${Date.now()}`,
+                timestamp: new Date().toISOString(),
+                filePath,
+                errorCategory: data.errorCategory || pl.category,
+                patchHash: fingerprintContent(data.patchedContent),
+                screenshotAttached: false,
+                status: 'applied',
+                summary: data.patchSummary,
+              },
+              ...prev,
+            ]);
+            return { ok: true, proposal: { patchedContent: data.patchedContent, summary: data.patchSummary } };
+          },
+        },
+        {
+          maxRetries: 1,
+          initialBuild: { ok: false, log: errorLog.trim() },
+        }
+      );
+
+      setStepTrace(report.steps);
+      setSourceModification(report.access.sourceModification);
+      setFileSaveVerification(report.access.fileSaveVerification);
+      // Browser cannot run Gradle directly — remain strictly honest!
+      setBuildRepairStatus('NOT RUN');
+      setFinalBuildStatus('NOT VERIFIED');
+      if (report.stopReason === 'permission-denied') {
+        setApiError(perm.reason || report.summary);
+      } else if (report.stopReason === 'write-failed' || report.stopReason === 'save-verification-failed') {
+        setApiError(report.summary);
+      } else if (report.access.fileSaveVerification === 'PASS') {
+        onNotify(
+          repairTarget === 'github'
+            ? `Committed & verified patch in GitHub. Run GitHub Actions to verify the final APK.`
+            : `Saved & verified patch in In-App Project Store. Rebuild in GitHub Actions/Android to verify APK.`
+        );
+      } else {
+        setApiError(report.summary);
+      }
+    } finally {
+      setIsAnalyzing(false);
+    }
+  };
+
+  const handleRollback = async (snapshotId: string) => {
     const snap = project.snapshots.find((s) => s.id === snapshotId);
     if (!snap) return;
+    const liveOverrides = { ...project.fileOverrides };
+    const adapter = createWebWorkspaceAdapter({
+      projectName: project.name,
+      getFileMap: () => liveOverrides,
+      writeOverride: (p, c) => {
+        liveOverrides[p] = c;
+      },
+    });
+    const res = await restoreFromBackup(adapter, {
+      filePath: snap.filePath,
+      originalContent: snap.previousContent,
+      fingerprint: fingerprintContent(snap.previousContent),
+      timestamp: snap.timestamp,
+    });
+    if (!res.ok || !res.verified) {
+      setApiError(res.error || `Rollback verification failed on ${snap.filePath}.`);
+      return;
+    }
     onUpdateProject({
       ...project,
-      fileOverrides: {
-        ...project.fileOverrides,
-        [snap.filePath]: snap.previousContent,
-      },
+      fileOverrides: liveOverrides,
       snapshots: project.snapshots.filter((s) => s.id !== snapshotId),
       updatedAt: new Date().toISOString(),
     });
-    onNotify(`Rolled back ${snap.filePath} to previous working code.`);
+    setFileSaveVerification('PASS');
+    onNotify(`Rolled back & verified ${snap.filePath}.`);
   };
 
   return (
@@ -561,17 +776,33 @@ export const RepairView: React.FC<RepairViewProps> = ({
               <ShieldCheck className="w-3.5 h-3.5 text-teal-500" />
               Permission &amp; Repair Verification Status
             </span>
-            <span className="font-mono text-[10px] text-slate-500">{accessReport.storageModeLabel}</span>
+            <div className="flex items-center gap-2">
+              <span className="font-mono text-[10px] text-slate-500">
+                {repairTarget === 'github'
+                  ? `GitHub Repo (${ghPerms?.repo || 'not checked'})`
+                  : accessReport.storageModeLabel}
+              </span>
+              <button
+                type="button"
+                onClick={() => void handleCheckGitHubPerms()}
+                disabled={isFetchingLog}
+                className="text-[10px] font-medium underline text-teal-600 dark:text-teal-400 cursor-pointer"
+              >
+                Check GitHub Perms
+              </button>
+            </div>
           </div>
-          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-[10px] font-mono">
+          <div className="grid grid-cols-2 sm:grid-cols-5 gap-2 text-[10px] font-mono">
             {(
               [
-                ['READ ACCESS', accessReport.readAccess, accessReport.readAccess === 'GRANTED'],
-                ['WRITE ACCESS', accessReport.writeAccess, accessReport.writeAccess === 'GRANTED'],
-                ['PROJECT ACCESS', accessReport.projectAccess, accessReport.projectAccess === 'AVAILABLE'],
-                ['LOG ACCESS', accessReport.logAccess, accessReport.logAccess === 'AVAILABLE'],
+                ['PROJECT READ', accessReport.readAccess, accessReport.readAccess === 'GRANTED'],
+                ['PROJECT WRITE', accessReport.writeAccess, accessReport.writeAccess === 'GRANTED'],
+                ['GITHUB READ', ghPerms ? ghPerms.readAccess : 'NOT CHECKED', ghPerms?.readAccess === 'GRANTED'],
+                ['GITHUB WRITE', ghPerms ? ghPerms.writeAccess : 'NOT CHECKED', ghPerms?.writeAccess === 'GRANTED'],
+                ['ACTIONS LOG READ', ghPerms ? ghPerms.actionsLogRead : accessReport.logAccess, (ghPerms ? ghPerms.actionsLogRead : accessReport.logAccess) === 'AVAILABLE'],
+                ['LOCAL AI SERVER', localAiStatusLabel, localAiStatusLabel === 'CONNECTED'],
                 ['SOURCE MODIFICATION', accessReport.sourceModification, accessReport.sourceModification === 'SUCCESS'],
-                ['FILE SAVE VERIFICATION', accessReport.fileSaveVerification, accessReport.fileSaveVerification === 'PASS'],
+                ['SAVE VERIFICATION', accessReport.fileSaveVerification, accessReport.fileSaveVerification === 'PASS'],
                 ['BUILD REPAIR', accessReport.buildRepair, accessReport.buildRepair === 'PASS'],
                 ['FINAL BUILD', accessReport.finalBuild, accessReport.finalBuild === 'SUCCESS'],
               ] as const
@@ -582,7 +813,7 @@ export const RepairView: React.FC<RepairViewProps> = ({
               >
                 <div className="text-[9px] text-slate-400 truncate">{label}</div>
                 <div
-                  className={`font-semibold ${
+                  className={`font-semibold truncate ${
                     ok
                       ? 'text-emerald-600 dark:text-emerald-400'
                       : value === 'DENIED' || value === 'FAIL' || value === 'FAILED'
@@ -595,6 +826,13 @@ export const RepairView: React.FC<RepairViewProps> = ({
               </div>
             ))}
           </div>
+          {ghPerms?.missingPermissions && ghPerms.missingPermissions.length > 0 && (
+            <div className="pt-1 border-t border-slate-200 dark:border-slate-800 space-y-0.5 text-[10px] text-rose-700 dark:text-rose-300">
+              {ghPerms.missingPermissions.map((mp, idx) => (
+                <div key={idx}>• {mp}</div>
+              ))}
+            </div>
+          )}
           {accessReport.missingPermissions.length > 0 && (
             <div className="pt-1 border-t border-slate-200 dark:border-slate-800 space-y-1 text-[10px]">
               {accessReport.missingPermissions.map((mp) => (
@@ -602,6 +840,14 @@ export const RepairView: React.FC<RepairViewProps> = ({
                   <strong>{mp.permission}:</strong> {mp.reason} — <span className="text-slate-600 dark:text-slate-300">{mp.howToGrant}</span>
                 </div>
               ))}
+            </div>
+          )}
+          {fetchedLogSource && (
+            <div className="font-mono text-[10px] text-slate-500 flex flex-wrap gap-3 pt-1 border-t border-slate-200 dark:border-slate-800">
+              <span>Log Source: {fetchedLogSource}</span>
+              {fetchedRunId && <span>Run ID: {fetchedRunId}</span>}
+              {fetchedLogTime && <span>Fetched: {new Date(fetchedLogTime).toLocaleTimeString()}</span>}
+              {lastCommitSha && <span className="text-teal-600 dark:text-teal-400">Commit: {lastCommitSha.slice(0, 10)}</span>}
             </div>
           )}
         </div>
@@ -727,6 +973,34 @@ export const RepairView: React.FC<RepairViewProps> = ({
               endButtonLabel="End Repair Chat & Clear"
             />
 
+            <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] pt-1 border-t border-slate-100 dark:border-slate-800">
+              <label className="inline-flex items-center gap-2 text-slate-600 dark:text-slate-300">
+                <span>Save target:</span>
+                <select
+                  value={repairTarget}
+                  onChange={(e) => {
+                    setRepairTarget(e.target.value as 'web-workspace' | 'github');
+                    setConfirmGitHubWrite(false);
+                  }}
+                  className="px-2 py-1 rounded bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 font-mono text-[10px]"
+                >
+                  <option value="web-workspace">In-App Project Store</option>
+                  <option value="github">Authorized GitHub Repo</option>
+                </select>
+              </label>
+              {repairTarget === 'github' && (
+                <label className="inline-flex items-center gap-1.5 text-[10px] text-amber-700 dark:text-amber-300 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={confirmGitHubWrite}
+                    onChange={(e) => setConfirmGitHubWrite(e.target.checked)}
+                    className="accent-teal-600"
+                  />
+                  Confirm commit to GitHub ({ghPerms?.defaultBranch || 'default branch'})
+                </label>
+              )}
+            </div>
+
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div className="flex flex-wrap items-center gap-3 text-xs">
                 {SAMPLE_ERRORS.map((sample) => (
@@ -740,15 +1014,43 @@ export const RepairView: React.FC<RepairViewProps> = ({
                   </button>
                 ))}
               </div>
-              <button
-                type="submit"
-                disabled={isAnalyzing || !errorLog.trim()}
-                className="inline-flex items-center gap-2 px-4 py-2 text-xs font-medium text-white bg-teal-600 hover:bg-teal-500 rounded-lg disabled:opacity-50 whitespace-nowrap shrink-0 cursor-pointer"
-              >
-                {isAnalyzing && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
-                {isAnalyzing ? 'Diagnosing...' : 'Diagnose & Propose Patch'}
-              </button>
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => void handleRunSelfRepairLoop()}
+                  disabled={isAnalyzing || !errorLog.trim()}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium rounded-lg border border-teal-500/50 text-teal-700 dark:text-teal-300 hover:bg-teal-500/10 disabled:opacity-50 whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  Run Self-Repair Loop
+                </button>
+                <button
+                  type="submit"
+                  disabled={isAnalyzing || !errorLog.trim()}
+                  className="inline-flex items-center gap-2 px-4 py-2 text-xs font-medium text-white bg-teal-600 hover:bg-teal-500 rounded-lg disabled:opacity-50 whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  {isAnalyzing && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                  {isAnalyzing ? 'Diagnosing...' : 'Diagnose & Propose Patch'}
+                </button>
+              </div>
             </div>
+
+            {stepTrace.length > 0 && (
+              <div className="p-3 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 space-y-1 text-[10px] font-mono">
+                <div className="font-semibold text-slate-800 dark:text-slate-200">
+                  Self-Repair Execution Trace
+                </div>
+                {stepTrace.map((st, idx) => (
+                  <div key={idx} className="flex items-start gap-1.5">
+                    <span className={st.ok ? 'text-emerald-600 dark:text-emerald-400' : 'text-amber-600 dark:text-amber-400'}>
+                      {st.ok ? '✓' : '!'}
+                    </span>
+                    <span className="text-slate-700 dark:text-slate-300">
+                      <strong>{st.stage}:</strong> {st.detail}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            )}
 
             {apiError && (
               <div className="flex items-start gap-2 p-3 rounded-lg bg-rose-500/10 border border-rose-500/30 text-xs text-rose-700 dark:text-rose-300">

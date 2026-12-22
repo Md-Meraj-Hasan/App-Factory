@@ -41,6 +41,12 @@ import {
   restoreFromBackup,
   runSelfRepairLoop,
 } from '../src/services/agentRepairService.ts';
+import {
+  createAndroidSafAdapter,
+  createGitHubRepoAdapter,
+  createReadOnlyMemoryAdapter,
+  fetchGitHubPermissionsStatus,
+} from '../src/services/fileAccessAdapters.ts';
 import type { AndroidProject, CodeLanguage, GeneratedFile, PluginId } from '../src/types/factory.ts';
 
 function buildOfflineProject(command: string, language: CodeLanguage): AndroidProject {
@@ -1022,6 +1028,175 @@ async function runAsyncTests() {
   }
   passed++;
   console.log('PASS: Self-repair blocks writes when permission denied, blocks unchanged builds, and blocks duplicate patches');
+
+  // 21. Tests A, B, C: Android SAF Adapter (granted, read-only denied, revoked, read-back mismatch) & Read-Only Memory Adapter
+  {
+    const safStore: Record<string, string> = { 'src/Main.kt': 'fun main() {}\n' };
+    let safAccessible = true;
+    let safCanWrite = true;
+    let corruptReadBack = false;
+
+    const adapter = createAndroidSafAdapter('content://com.android.externalstorage.documents/tree/primary%3AProj', 'Proj', {
+      check: async () => ({ ok: true, accessible: safAccessible, canWrite: safCanWrite, name: 'Proj' }),
+      read: async (_uri, rel) => {
+        if (!safAccessible) return { ok: false, error: 'SAF permission revoked.' };
+        const val = safStore[rel];
+        if (val === undefined) return { ok: false, error: `Missing ${rel}` };
+        return { ok: true, data: { content: corruptReadBack ? val + '//corrupt' : val, sizeBytes: val.length, readBytes: val.length, truncated: false, hasBom: false, eol: 'LF' } };
+      },
+      write: async (_uri, rel, content) => {
+        if (!safAccessible || !safCanWrite) return { ok: false, error: 'Write denied' };
+        safStore[rel] = content;
+        return { ok: true, writtenBytes: content.length, verified: true };
+      },
+    });
+
+    // A: granted
+    const pGranted = await adapter.checkPermissions();
+    assert.equal(pGranted.read, 'GRANTED');
+    assert.equal(pGranted.write, 'GRANTED');
+
+    // B: read/write/read-back pass
+    const wOk = await adapter.writeFile('src/Main.kt', 'fun main() { println("ok") }\n');
+    assert.equal(wOk.ok, true);
+    if (wOk.ok) assert.equal(wOk.verified, true);
+    const vOk = await adapter.verifyFile('src/Main.kt', 'fun main() { println("ok") }\n');
+    assert.equal(vOk.verified, true);
+
+    // B (mismatch): corrupted read-back MUST fail honestly
+    corruptReadBack = true;
+    const wMismatch = await adapter.writeFile('src/Main.kt', 'fun main() { println("bad") }\n');
+    assert.equal(wMismatch.ok, false);
+    corruptReadBack = false;
+
+    // A (read-only denied)
+    safCanWrite = false;
+    const pRo = await adapter.checkPermissions();
+    assert.equal(pRo.read, 'GRANTED');
+    assert.equal(pRo.write, 'DENIED');
+    const wDenied = await adapter.writeFile('src/Main.kt', 'blocked');
+    assert.equal(wDenied.ok, false);
+
+    // C: revoked permission stops read & write immediately
+    safAccessible = false;
+    const pRev = await adapter.checkPermissions();
+    assert.equal(pRev.read, 'DENIED');
+    assert.equal(pRev.write, 'DENIED');
+    const rRev = await adapter.readFile('src/Main.kt');
+    assert.equal(rRev.ok, false);
+
+    // Memory read-only adapter refuses writes honestly
+    const roAdapter = createReadOnlyMemoryAdapter('Imported', () => ({ 'a.py': 'x = 1\n' }));
+    assert.equal((await roAdapter.checkPermissions()).write, 'DENIED');
+    assert.equal((await roAdapter.writeFile('a.py', 'x = 2\n')).ok, false);
+  }
+  passed++;
+  console.log('PASS: Tests A/B/C — SAF adapter handles granted, read-only denied, revoked, and read-back mismatch honestly');
+
+  // 22. Tests D & J: GitHub repo adapter (read/write/commit/read-back verify, confirmWrite guard) & GitHub Actions log fetch
+  await withMockServer((req, res) => {
+    const reqUrl = new URL(req.url || '/', 'http://127.0.0.1');
+    if (reqUrl.pathname === '/api/github/permissions') {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({
+        connected: true,
+        repo: 'owner/test-repo',
+        defaultBranch: 'main',
+        readAccess: 'GRANTED',
+        writeAccess: 'GRANTED',
+        actionsLogRead: 'AVAILABLE',
+        missingPermissions: [],
+      }));
+      return;
+    }
+    if (reqUrl.pathname === '/api/github/file' && req.method === 'GET') {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({
+        ok: true,
+        repo: 'owner/test-repo',
+        path: 'src/App.kt',
+        sha: 'sha-old-123',
+        size: 16,
+        content: 'class App { }\n',
+      }));
+      return;
+    }
+    if (reqUrl.pathname === '/api/github/file' && req.method === 'PUT') {
+      let body = '';
+      req.on('data', (c) => { body += c; });
+      req.on('end', () => {
+        const parsed = JSON.parse(body) as { confirmWrite?: boolean; expectedSha?: string };
+        if (!parsed.confirmWrite) {
+          res.writeHead(400, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ error: 'Confirmation required' }));
+          return;
+        }
+        assert.equal(parsed.expectedSha, 'sha-old-123');
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({
+          ok: true,
+          commitSha: 'deadbeef1234',
+          fileSha: 'sha-new-456',
+          verified: true,
+        }));
+      });
+      return;
+    }
+    if (reqUrl.pathname === '/api/cloud-build/run/9001/logs') {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({
+        ok: true,
+        runId: '9001',
+        jobName: 'build-apk',
+        conclusion: 'failure',
+        log: 'e: file:///app/src/main/java/MainActivity.kt:22:13 Unresolved reference: missingBtn',
+      }));
+      return;
+    }
+    if (reqUrl.pathname === '/api/cloud-build/run/9002/logs') {
+      res.writeHead(403, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ error: 'GitHub denied access to job logs.' }));
+      return;
+    }
+    res.writeHead(404);
+    res.end();
+  }, async (baseUrl) => {
+    const perms = await fetchGitHubPermissionsStatus('owner/test-repo', baseUrl);
+    assert.equal(perms.readAccess, 'GRANTED');
+    assert.equal(perms.writeAccess, 'GRANTED');
+    assert.equal(perms.actionsLogRead, 'AVAILABLE');
+
+    const gh = createGitHubRepoAdapter({ repo: 'owner/test-repo', branch: 'main', baseUrl, confirmWrite: false });
+    const r = await gh.readFile('src/App.kt');
+    assert.equal(r.ok, true);
+    if (r.ok) assert.equal(r.sha, 'sha-old-123');
+
+    // Must block write without explicit confirmWrite
+    const blocked = await gh.writeFile('src/App.kt', 'class App { val ok = true }\n');
+    assert.equal(blocked.ok, false);
+
+    // Allowed with explicit confirmWrite, sends SHA & receives verified commitSha
+    const committed = await gh.writeFile('src/App.kt', 'class App { val ok = true }\n', {
+      confirmWrite: true,
+      reason: 'Fix App.kt',
+    });
+    assert.equal(committed.ok, true);
+    if (committed.ok) {
+      assert.equal(committed.verified, true);
+      assert.equal(committed.commitSha, 'deadbeef1234');
+    }
+
+    // J: GitHub Actions log fetch (200 OK & 403 denied)
+    const okLogRes = await fetch(`${baseUrl}/api/cloud-build/run/9001/logs`);
+    const okLog = (await okLogRes.json()) as { ok: boolean; log: string };
+    assert.equal(okLog.ok, true);
+    assert.equal(parseDiagnosticLog(okLog.log).category, 'kotlin-compiler');
+
+    const deniedLogRes = await fetch(`${baseUrl}/api/cloud-build/run/9002/logs`);
+    assert.equal(deniedLogRes.status, 403);
+  });
+  passed++;
+  console.log('PASS: Tests D/J — GitHub adapter read/SHA/confirmWrite/commit verify & Actions log fetch (200 & 403)');
 
   console.log(`\nALL_ENGINEERING_TESTS_PASSED (${passed}/${passed})`);
 }

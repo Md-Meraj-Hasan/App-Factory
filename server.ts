@@ -2063,6 +2063,257 @@ ${prompt}`,
     });
   });
 
+  // Helper to encode repository paths without encoding directory separators.
+  const encodeRepoPath = (p: string): string =>
+    p.split('/').map((seg) => encodeURIComponent(seg)).join('/');
+
+  const isSafeBranchName = (b: string): boolean =>
+    /^[A-Za-z0-9._/-]{1,80}$/.test(b) && !b.includes('..') && !b.startsWith('/');
+
+  // Inspect actual authorized GitHub repository read/write/Actions permissions.
+  app.get('/api/github/permissions', async (req, res) => {
+    const requestedRepo = typeof req.query['repo'] === 'string' ? req.query['repo'].trim() : undefined;
+    const auth = resolveBuildAuth(req, requestedRepo);
+    if (!auth) {
+      res.json({
+        connected: false,
+        repo: null,
+        readAccess: 'DENIED',
+        writeAccess: 'DENIED',
+        actionsLogRead: 'UNAVAILABLE',
+        missingPermissions: [
+          'GitHub OAuth connection missing. Connect your GitHub account in Settings with minimum repo access.',
+        ],
+      });
+      return;
+    }
+    if (!auth.repo) {
+      res.json({
+        connected: true,
+        repo: null,
+        readAccess: 'DENIED',
+        writeAccess: 'DENIED',
+        actionsLogRead: 'UNAVAILABLE',
+        missingPermissions: [
+          'No authorized GitHub repository selected. Select a repository in GitHub Build settings.',
+        ],
+      });
+      return;
+    }
+    try {
+      const repoRes = await githubApiFetch(auth.token, `/repos/${auth.repo}`);
+      if (!repoRes.ok) {
+        res.json({
+          connected: true,
+          repo: auth.repo,
+          readAccess: 'DENIED',
+          writeAccess: 'DENIED',
+          actionsLogRead: 'UNAVAILABLE',
+          missingPermissions: [
+            repoRes.status === 401
+              ? 'GitHub token expired or revoked. Re-connect GitHub OAuth in Settings.'
+              : repoRes.status === 403
+                ? 'GitHub denied access to this repository. Grant repository access in OAuth settings.'
+                : `Repository "${auth.repo}" not found or inaccessible (HTTP ${repoRes.status}).`,
+          ],
+        });
+        return;
+      }
+      const repoJson = (await repoRes.json()) as {
+        default_branch?: string;
+        permissions?: { pull?: boolean; push?: boolean };
+      };
+      const canPull = repoJson.permissions?.pull !== false;
+      const canPush = Boolean(repoJson.permissions?.push);
+      const missingPermissions: string[] = [];
+      if (!canPull) missingPermissions.push('GitHub repository READ permission (contents:read) is missing.');
+      if (!canPush) missingPermissions.push('GitHub repository WRITE permission (contents:write / push) is missing.');
+      res.json({
+        connected: true,
+        repo: auth.repo,
+        defaultBranch: repoJson.default_branch || 'main',
+        readAccess: canPull ? 'GRANTED' : 'DENIED',
+        writeAccess: canPush ? 'GRANTED' : 'DENIED',
+        actionsLogRead: canPull ? 'AVAILABLE' : 'UNAVAILABLE',
+        missingPermissions,
+      });
+    } catch {
+      res.status(502).json({
+        connected: true,
+        repo: auth.repo,
+        readAccess: 'DENIED',
+        writeAccess: 'DENIED',
+        actionsLogRead: 'UNAVAILABLE',
+        missingPermissions: ['Could not reach GitHub API to verify repository permissions.'],
+      });
+    }
+  });
+
+  // Read a single repository file and its SHA from an authorized GitHub repository.
+  app.get('/api/github/file', async (req, res) => {
+    const requestedRepo = typeof req.query['repo'] === 'string' ? req.query['repo'].trim() : undefined;
+    const rawPath = typeof req.query['path'] === 'string' ? req.query['path'].trim() : '';
+    const ref = typeof req.query['ref'] === 'string' ? req.query['ref'].trim() : '';
+
+    const auth = resolveBuildAuth(req, requestedRepo);
+    if (!auth || !auth.repo) {
+      res.status(401).json({
+        error: 'GitHub repository READ access requires an authorized GitHub session and selected repo.',
+        missingPermission: 'GitHub OAuth (contents:read)',
+      });
+      return;
+    }
+    if (!isSafeRelativeProjectPath(rawPath)) {
+      res.status(400).json({ error: 'Invalid or unsafe repository file path.' });
+      return;
+    }
+    if (ref && !isSafeBranchName(ref)) {
+      res.status(400).json({ error: 'Invalid git ref / branch name.' });
+      return;
+    }
+    try {
+      const qs = ref ? `?ref=${encodeURIComponent(ref)}` : '';
+      const ghRes = await githubApiFetch(auth.token, `/repos/${auth.repo}/contents/${encodeRepoPath(rawPath)}${qs}`);
+      if (!ghRes.ok) {
+        res.status(ghRes.status === 401 || ghRes.status === 403 || ghRes.status === 404 ? ghRes.status : 502).json({
+          error:
+            ghRes.status === 401
+              ? 'GitHub token expired or revoked. Re-connect GitHub in Settings.'
+              : ghRes.status === 403
+                ? 'GitHub denied read access to this file (contents:read required).'
+                : `File "${rawPath}" not found in ${auth.repo} (HTTP ${ghRes.status}).`,
+        });
+        return;
+      }
+      const data = (await ghRes.json()) as {
+        type?: string;
+        path?: string;
+        sha?: string;
+        size?: number;
+        encoding?: string;
+        content?: string;
+      };
+      if (data.type !== 'file' || typeof data.content !== 'string') {
+        res.status(400).json({ error: `Path "${rawPath}" is not a readable text file.` });
+        return;
+      }
+      const decoded = Buffer.from(data.content.replace(/\n/g, ''), 'base64').toString('utf8');
+      res.json({
+        ok: true,
+        repo: auth.repo,
+        path: data.path || rawPath,
+        sha: data.sha || '',
+        size: data.size ?? decoded.length,
+        branch: ref || undefined,
+        content: decoded,
+      });
+    } catch {
+      res.status(502).json({ error: 'Could not reach GitHub API to read repository file.' });
+    }
+  });
+
+  // Update or create a single repository file on an authorized branch, then re-read to verify commit content.
+  app.put('/api/github/file', async (req, res) => {
+    const requestedRepo = typeof req.body?.repo === 'string' ? req.body.repo.trim() : undefined;
+    const rawPath = typeof req.body?.path === 'string' ? req.body.path.trim() : '';
+    const content = typeof req.body?.content === 'string' ? req.body.content : null;
+    const message = typeof req.body?.message === 'string' ? req.body.message.trim().slice(0, 180) : '';
+    const branch = typeof req.body?.branch === 'string' ? req.body.branch.trim() : '';
+    const expectedSha = typeof req.body?.expectedSha === 'string' ? req.body.expectedSha.trim() : '';
+    const confirmWrite = req.body?.confirmWrite === true;
+
+    if (!confirmWrite) {
+      res.status(400).json({
+        error: 'Explicit user confirmation (confirmWrite: true) is required before committing changes to GitHub.',
+      });
+      return;
+    }
+    const auth = resolveBuildAuth(req, requestedRepo);
+    if (!auth || !auth.repo) {
+      res.status(401).json({
+        error: 'GitHub repository WRITE access requires an authorized GitHub session and selected repo.',
+        missingPermission: 'GitHub OAuth (contents:write)',
+      });
+      return;
+    }
+    if (!isSafeRelativeProjectPath(rawPath)) {
+      res.status(400).json({ error: 'Invalid or unsafe repository file path.' });
+      return;
+    }
+    if (content === null || content.length > 256 * 1024) {
+      res.status(400).json({ error: 'Valid file content (max 256 KB) is required.' });
+      return;
+    }
+    if (branch && !isSafeBranchName(branch)) {
+      res.status(400).json({ error: 'Invalid target branch name.' });
+      return;
+    }
+
+    try {
+      const payload: Record<string, string> = {
+        message: message || `Update ${rawPath} via Nice App Factory`,
+        content: Buffer.from(content, 'utf8').toString('base64'),
+      };
+      if (branch) payload.branch = branch;
+      if (expectedSha) payload.sha = expectedSha;
+
+      const putRes = await githubApiFetch(auth.token, `/repos/${auth.repo}/contents/${encodeRepoPath(rawPath)}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
+      if (!putRes.ok) {
+        const errBody = await putRes.text().catch(() => '');
+        res.status(putRes.status === 401 || putRes.status === 403 || putRes.status === 409 ? putRes.status : 502).json({
+          error:
+            putRes.status === 401
+              ? 'GitHub token expired or revoked. Re-connect GitHub in Settings.'
+              : putRes.status === 403
+                ? 'GitHub denied write permission (contents:write / push required).'
+                : putRes.status === 409
+                  ? 'File SHA conflict — the file changed on GitHub since it was last read. Re-read before saving.'
+                  : `GitHub commit failed (HTTP ${putRes.status}): ${errBody.slice(0, 160)}`,
+        });
+        return;
+      }
+      const putJson = (await putRes.json()) as {
+        content?: { sha?: string; html_url?: string };
+        commit?: { sha?: string; html_url?: string };
+      };
+      const commitSha = putJson.commit?.sha || '';
+      const fileSha = putJson.content?.sha || '';
+
+      // Immediately re-read the file at the committed SHA to verify contents persisted accurately.
+      let verified = false;
+      if (commitSha) {
+        const verifyRes = await githubApiFetch(
+          auth.token,
+          `/repos/${auth.repo}/contents/${encodeRepoPath(rawPath)}?ref=${encodeURIComponent(commitSha)}`
+        );
+        if (verifyRes.ok) {
+          const vJson = (await verifyRes.json()) as { content?: string };
+          if (typeof vJson.content === 'string') {
+            const readBack = Buffer.from(vJson.content.replace(/\n/g, ''), 'base64').toString('utf8');
+            verified = readBack === content;
+          }
+        }
+      }
+
+      res.json({
+        ok: true,
+        repo: auth.repo,
+        path: rawPath,
+        branch: branch || undefined,
+        commitSha,
+        fileSha,
+        verified,
+        htmlUrl: putJson.commit?.html_url || putJson.content?.html_url || '',
+      });
+    } catch {
+      res.status(502).json({ error: 'Could not reach GitHub API to commit file update.' });
+    }
+  });
+
   const isProd = process.env.NODE_ENV === 'production';
   if (isProd) {
     const distDir = path.join(ROOT_DIR, 'dist');

@@ -60,6 +60,7 @@ import {
   WorkspaceTask,
 } from '../../services/programmingWorkspaceService';
 import { evaluateWorkspaceAccessStatus } from '../../services/agentRepairService';
+import { createAndroidSafAdapter } from '../../services/fileAccessAdapters';
 import { checkPhoneSafAvailability } from '../../services/mobileDeviceBridge';
 import {
   createSafWorkspaceEntry,
@@ -169,6 +170,7 @@ export const ProgrammingWorkspaceView: React.FC<ProgrammingWorkspaceViewProps> =
   const filesInputRef = useRef<HTMLInputElement | null>(null);
   const inferenceAbortRef = useRef<AbortController | null>(null);
   const [safRevoked, setSafRevoked] = useState(false);
+  const [lastSaveVerification, setLastSaveVerification] = useState<'PASS' | 'FAIL' | 'NOT RUN'>('NOT RUN');
 
   const activeFile = useMemo(
     () => files.find((f) => f.path === activePath) || null,
@@ -751,19 +753,27 @@ export const ProgrammingWorkspaceView: React.FC<ProgrammingWorkspaceViewProps> =
   const persistFileToDiskIfSupported = async (file: WorkspaceFile): Promise<boolean> => {
     const formattedContent = applyLineEnding(file.content, file.eol || 'LF');
     if (safTreeUri && file.source === 'saf') {
-      const res = await writeSafWorkspaceFile(safTreeUri, file.path, formattedContent, Boolean(file.hasBom));
-      if (!res.ok) {
-        if (/permission|revoked|security|denied/i.test(res.error)) setSafRevoked(true);
-        throw new Error(res.error);
+      const safAdapter = createAndroidSafAdapter(safTreeUri, workspaceName);
+      const writeRes = await safAdapter.writeFile(file.path, formattedContent);
+      if (!writeRes.ok) {
+        if (/permission|revoked|security|denied/i.test(writeRes.error)) setSafRevoked(true);
+        setLastSaveVerification('FAIL');
+        throw new Error(writeRes.error);
       }
-      if (!res.verified) {
-        throw new Error(`SAF save verification failed for "${file.path}": read-back did not confirm written content.`);
-      }
-      return true;
+      setLastSaveVerification(writeRes.verified ? 'PASS' : 'FAIL');
+      return writeRes.verified;
     }
     if (file.fsHandle) {
-      return saveBrowserFileHandle(file);
+      try {
+        const ok = await saveBrowserFileHandle(file);
+        setLastSaveVerification(ok ? 'PASS' : 'FAIL');
+        return ok;
+      } catch (err) {
+        setLastSaveVerification('FAIL');
+        throw err;
+      }
     }
+    setLastSaveVerification('NOT RUN');
     return false;
   };
 
@@ -1358,6 +1368,14 @@ export const ProgrammingWorkspaceView: React.FC<ProgrammingWorkspaceViewProps> =
                 <strong className={workspaceAccess.writeAccess === 'GRANTED' ? 'text-emerald-600 dark:text-emerald-400' : 'text-amber-600 dark:text-amber-400'}>
                   {workspaceAccess.writeAccess}
                 </strong>
+                {lastSaveVerification !== 'NOT RUN' && (
+                  <>
+                    {' '}· SAVE:{' '}
+                    <strong className={lastSaveVerification === 'PASS' ? 'text-emerald-600 dark:text-emerald-400' : 'text-rose-500'}>
+                      {lastSaveVerification}
+                    </strong>
+                  </>
+                )}
               </span>
               {safTreeUri && inApk && (
                 <button
