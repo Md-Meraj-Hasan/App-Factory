@@ -7,9 +7,13 @@ import { saveAs } from 'file-saver';
 
 interface SecurityViewProps {
   project: AndroidProject;
+  focusedSection?: 'all' | 'manifest' | 'dependencies';
 }
 
-export const SecurityView: React.FC<SecurityViewProps> = ({ project }) => {
+export const SecurityView: React.FC<SecurityViewProps> = ({
+  project,
+  focusedSection = 'all',
+}) => {
   const files = useMemo(() => generateProjectFiles(project), [project]);
   const findings = useMemo(() => analyzeProjectSecurity(project, files), [project, files]);
   const enabledPlugins = PLUGIN_CATALOG.filter((p) => project.plugins.includes(p.id));
@@ -51,49 +55,52 @@ export const SecurityView: React.FC<SecurityViewProps> = ({ project }) => {
       </div>
 
       {/* Secret & Code Scanner */}
-      <section className="space-y-3">
-        <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100 flex items-center gap-2">
-          <ShieldCheck className="w-4 h-4 text-teal-600 dark:text-teal-400" />
-          Automated Static Security Scanner ({findings.length})
-        </h3>
-        <div className="space-y-2.5">
-          {findings.map((f) => (
-            <div
-              key={f.id}
-              className={`p-4 rounded-xl border text-xs ${
-                f.severity === 'critical'
-                  ? 'bg-rose-500/10 border-rose-500/30 text-rose-800 dark:text-rose-200'
-                  : f.severity === 'warning'
-                    ? 'bg-amber-500/10 border-amber-500/30 text-amber-800 dark:text-amber-200'
-                    : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-300'
-              }`}
-            >
-              <div className="font-semibold flex flex-wrap items-center gap-1.5">
-                <span>
-                  {f.severity === 'critical' ? 'Critical · ' : f.severity === 'warning' ? 'Warning · ' : ''}
-                  {f.title}
-                </span>
-                {f.category && (
-                  <span className="text-[10px] font-mono opacity-70 uppercase">[{f.category}]</span>
+      {(focusedSection === 'all' || focusedSection === 'manifest') && (
+        <section className="space-y-3">
+          <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100 flex items-center gap-2">
+            <ShieldCheck className="w-4 h-4 text-teal-600 dark:text-teal-400" />
+            Automated Static Security Scanner ({findings.length})
+          </h3>
+          <div className="space-y-2.5">
+            {findings.map((f) => (
+              <div
+                key={f.id}
+                className={`p-4 rounded-xl border text-xs ${
+                  f.severity === 'critical'
+                    ? 'bg-rose-500/10 border-rose-500/30 text-rose-800 dark:text-rose-200'
+                    : f.severity === 'warning'
+                      ? 'bg-amber-500/10 border-amber-500/30 text-amber-800 dark:text-amber-200'
+                      : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-300'
+                }`}
+              >
+                <div className="font-semibold flex flex-wrap items-center gap-1.5">
+                  <span>
+                    {f.severity === 'critical' ? 'Critical · ' : f.severity === 'warning' ? 'Warning · ' : ''}
+                    {f.title}
+                  </span>
+                  {f.category && (
+                    <span className="text-[10px] font-mono opacity-70 uppercase">[{f.category}]</span>
+                  )}
+                </div>
+                <p className="mt-1 opacity-85">{f.detail}</p>
+                {f.evidence && (
+                  <p className="mt-1 font-mono text-[11px] opacity-75 break-all">Evidence: {f.evidence}</p>
                 )}
+                {f.remediation && (
+                  <p className="mt-1 opacity-90">
+                    <strong>Remediation:</strong> {f.remediation}
+                  </p>
+                )}
+                {f.file && <p className="mt-1 font-mono opacity-65">{f.file}</p>}
               </div>
-              <p className="mt-1 opacity-85">{f.detail}</p>
-              {f.evidence && (
-                <p className="mt-1 font-mono text-[11px] opacity-75 break-all">Evidence: {f.evidence}</p>
-              )}
-              {f.remediation && (
-                <p className="mt-1 opacity-90">
-                  <strong>Remediation:</strong> {f.remediation}
-                </p>
-              )}
-              {f.file && <p className="mt-1 font-mono opacity-65">{f.file}</p>}
-            </div>
-          ))}
-        </div>
-      </section>
+            ))}
+          </div>
+        </section>
+      )}
 
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+      <div className={`grid grid-cols-1 ${focusedSection === 'all' ? 'lg:grid-cols-2' : ''} gap-6`}>
         {/* Permission Analyzer */}
+        {(focusedSection === 'all' || focusedSection === 'manifest') && (
         <section className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 overflow-hidden">
           <div className="px-4 py-3 border-b border-slate-200 dark:border-slate-800 text-sm font-semibold text-slate-900 dark:text-slate-100">
             Manifest Permission Analyzer
@@ -137,8 +144,10 @@ export const SecurityView: React.FC<SecurityViewProps> = ({ project }) => {
             </tbody>
           </table>
         </section>
+        )}
 
         {/* Dependency License Checker */}
+        {(focusedSection === 'all' || focusedSection === 'dependencies') && (
         <section className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 overflow-hidden">
           <div className="px-4 py-3 border-b border-slate-200 dark:border-slate-800 text-sm font-semibold text-slate-900 dark:text-slate-100">
             Dependency License Checker
@@ -165,6 +174,7 @@ export const SecurityView: React.FC<SecurityViewProps> = ({ project }) => {
             Release APK signing keys stay strictly under user control (never committed to Git or bundled in source code).
           </div>
         </section>
+        )}
       </div>
     </div>
   );

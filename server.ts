@@ -29,6 +29,17 @@ import {
   isValidSessionId,
   tempSessionStore,
 } from './server/tempSessionStore.ts';
+import {
+  buildProviderOrder,
+  callOpenAiCompatibleProvider,
+  getProviderApiKey,
+  getProviderDefinition,
+  getPublicProvidersSnapshot,
+  isValidProviderId,
+  recordProviderUsage,
+  saveProviderPreferences,
+  ServerAiProviderId,
+} from './server/aiProviders.ts';
 
 const PORT = Number(process.env.PORT) || 3000;
 const ROOT_DIR = process.cwd();
@@ -1122,20 +1133,17 @@ Review the attached Android app screenshot honestly. Identify visual alignment, 
         scaffold: 'Design the missing files and folder structure for the requested project (including config/requirements/README where appropriate) without overwriting unrelated existing files.',
       };
 
-      const ai = getGeminiClient();
-      const interaction = await ai.interactions.create({
-        model: 'gemini-helium',
-        store: false,
-        generation_config: { thinking_level: 'high' },
-        system_instruction: `You are a Principal Software Engineer & Data Science Specialist inside Nice App Factory's Programming Workspace.
+      const systemPrompt = `You are a Principal Software Engineer & Data Science Specialist inside Nice App Factory's Programming Workspace.
 STRICT RULES:
 1. You are a CODE GENERATION, EXPLANATION, AND FIXING ASSISTANT ONLY. Never instruct the app to execute code internally or pretend you executed/tested the code.
 2. You support ALL major languages and fields: Android (Kotlin/Java), Python, Data Science & ML/DL (NumPy, Pandas, Matplotlib, Seaborn, Scikit-learn, PyTorch, TensorFlow), C, C++, C#, JavaScript, TypeScript, HTML, CSS, React, Node.js, SQL/Databases, APIs, Game Dev, AI/Automation, Desktop & Mobile.
 3. Understand the user's existing project files and dependencies before proposing edits.
 4. Preserve unrelated files and unrelated code inside edited files. Never delete working features.
 5. For every proposed change, return the COMPLETE final file content for that path so the user can review an exact line-by-line diff before applying.
-6. Use clean relative file paths only (no leading '/', no '..', no drive letters).`,
-        input: `Field/Domain: ${field}
+6. Use clean relative file paths only (no leading '/', no '..', no drive letters).
+7. Return STRICT JSON only with keys: summary (string), chosenStack (string[]), issues (array of {filePath, line?, severity, title, cause, suggestion}), changes (array of {path, action, reason, content}), notes (string[]).`;
+
+      const userPrompt = `Field/Domain: ${field}
 Task Mode: ${task} — ${taskInstruction[task] || taskInstruction.generate}
 Active File: ${activeFilePath || '(none)'}
 ${selectedCode ? `Selected Code Snippet:\n\`\`\`\n${selectedCode}\n\`\`\`\n` : ''}
@@ -1143,77 +1151,226 @@ Project Files (${safeFiles.length}):
 ${safeFiles.length > 0 ? JSON.stringify(safeFiles) : '(No project files loaded yet)'}
 
 User Request:
-${prompt}`,
-        response_format: {
-          type: 'text',
-          mime_type: 'application/json',
-          schema: {
-            type: 'object',
-            properties: {
-              summary: { type: 'string', description: 'Concise explanation of the solution, architecture, or root cause.' },
-              chosenStack: { type: 'array', items: { type: 'string' }, description: 'Languages, frameworks, or libraries selected.' },
-              issues: {
-                type: 'array',
-                items: {
+${prompt}`;
+
+      const requestedProvider: ServerAiProviderId | null = isValidProviderId(req.body?.providerId)
+        ? req.body.providerId
+        : null;
+      const order: ServerAiProviderId[] = requestedProvider
+        ? [requestedProvider, ...buildProviderOrder().filter((p) => p !== requestedProvider)]
+        : buildProviderOrder();
+
+      let lastErrMsg = 'No configured AI provider available on the server.';
+      let lastStatus = 503;
+
+      for (const providerId of order) {
+        if (!getProviderApiKey(providerId)) {
+          lastErrMsg = `${getProviderDefinition(providerId)?.envVar || providerId} is not configured in the server environment.`;
+          continue;
+        }
+        const t0 = Date.now();
+        try {
+          let rawText = '';
+          let modelLabel: string = providerId;
+          if (providerId === 'gemini') {
+            const ai = getGeminiClient();
+            const interaction = await ai.interactions.create({
+              model: 'gemini-helium',
+              store: false,
+              generation_config: { thinking_level: 'high' },
+              system_instruction: systemPrompt,
+              input: userPrompt,
+              response_format: {
+                type: 'text',
+                mime_type: 'application/json',
+                schema: {
                   type: 'object',
                   properties: {
-                    filePath: { type: 'string' },
-                    line: { type: 'integer' },
-                    severity: { type: 'string', description: 'error, warning, or info' },
-                    title: { type: 'string' },
-                    cause: { type: 'string' },
-                    suggestion: { type: 'string' },
+                    summary: { type: 'string', description: 'Concise explanation of the solution, architecture, or root cause.' },
+                    chosenStack: { type: 'array', items: { type: 'string' }, description: 'Languages, frameworks, or libraries selected.' },
+                    issues: {
+                      type: 'array',
+                      items: {
+                        type: 'object',
+                        properties: {
+                          filePath: { type: 'string' },
+                          line: { type: 'integer' },
+                          severity: { type: 'string', description: 'error, warning, or info' },
+                          title: { type: 'string' },
+                          cause: { type: 'string' },
+                          suggestion: { type: 'string' },
+                        },
+                        required: ['filePath', 'severity', 'title', 'cause', 'suggestion'],
+                      },
+                    },
+                    changes: {
+                      type: 'array',
+                      items: {
+                        type: 'object',
+                        properties: {
+                          path: { type: 'string' },
+                          action: { type: 'string', description: 'create or modify' },
+                          reason: { type: 'string' },
+                          content: { type: 'string', description: 'Complete final file contents.' },
+                        },
+                        required: ['path', 'action', 'reason', 'content'],
+                      },
+                    },
+                    notes: { type: 'array', items: { type: 'string' }, description: 'Important caveats, setup notes, or manual verification steps.' },
                   },
-                  required: ['filePath', 'severity', 'title', 'cause', 'suggestion'],
+                  required: ['summary', 'chosenStack', 'issues', 'changes', 'notes'],
                 },
               },
-              changes: {
-                type: 'array',
-                items: {
-                  type: 'object',
-                  properties: {
-                    path: { type: 'string' },
-                    action: { type: 'string', description: 'create or modify' },
-                    reason: { type: 'string' },
-                    content: { type: 'string', description: 'Complete final file contents.' },
-                  },
-                  required: ['path', 'action', 'reason', 'content'],
-                },
-              },
-              notes: { type: 'array', items: { type: 'string' }, description: 'Important caveats, setup notes, or manual verification steps.' },
-            },
-            required: ['summary', 'chosenStack', 'issues', 'changes', 'notes'],
-          },
-        },
-      });
+            });
+            rawText = interaction.output_text?.trim() || '';
+            if (!rawText) throw new Error('Empty response received from Gemini Programming Assistant.');
+            recordProviderUsage('gemini', { ok: true, latencyMs: Date.now() - t0 });
+            modelLabel = 'gemini-helium';
+          } else {
+            const alt = await callOpenAiCompatibleProvider({
+              providerId,
+              systemPrompt,
+              userPrompt,
+              jsonMode: true,
+            });
+            if (!alt.ok) {
+              lastErrMsg = alt.error;
+              lastStatus = alt.status;
+              continue;
+            }
+            rawText = alt.text;
+            modelLabel = `${providerId}:${alt.model}`;
+          }
 
-      const rawText = interaction.output_text?.trim();
-      if (!rawText) throw new Error('Empty response received from Gemini Programming Assistant.');
-      const parsed = JSON.parse(rawText);
-      const safeChanges = (Array.isArray(parsed?.changes) ? parsed.changes : []).filter((ch: any) => {
-        const p = typeof ch?.path === 'string' ? ch.path.replace(/\\/g, '/').trim() : '';
-        return (
-          p.length > 0 &&
-          !p.startsWith('/') &&
-          !/^[A-Za-z]:/.test(p) &&
-          !p.split('/').some((seg: string) => seg === '..') &&
-          typeof ch?.content === 'string' &&
-          ch.content.length <= 200000
-        );
-      });
+          const cleanedJson = rawText.replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/i, '').trim();
+          const parsed = JSON.parse(cleanedJson);
+          const safeChanges = (Array.isArray(parsed?.changes) ? parsed.changes : []).filter((ch: any) => {
+            const p = typeof ch?.path === 'string' ? ch.path.replace(/\\/g, '/').trim() : '';
+            return (
+              p.length > 0 &&
+              !p.startsWith('/') &&
+              !/^[A-Za-z]:/.test(p) &&
+              !p.split('/').some((seg: string) => seg === '..') &&
+              typeof ch?.content === 'string' &&
+              ch.content.length <= 200000
+            );
+          });
 
-      res.json({
-        source: 'online-gemini',
-        summary: typeof parsed?.summary === 'string' ? parsed.summary : 'Analysis complete.',
-        chosenStack: Array.isArray(parsed?.chosenStack) ? parsed.chosenStack.slice(0, 12) : [],
-        issues: Array.isArray(parsed?.issues) ? parsed.issues.slice(0, 40) : [],
-        changes: safeChanges.slice(0, 20),
-        notes: Array.isArray(parsed?.notes) ? parsed.notes.slice(0, 12) : [],
-      });
+          res.json({
+            source: `online-${providerId}`,
+            providerId,
+            modelLabel,
+            summary: typeof parsed?.summary === 'string' ? parsed.summary : 'Analysis complete.',
+            chosenStack: Array.isArray(parsed?.chosenStack) ? parsed.chosenStack.slice(0, 12) : [],
+            issues: Array.isArray(parsed?.issues) ? parsed.issues.slice(0, 40) : [],
+            changes: safeChanges.slice(0, 20),
+            notes: Array.isArray(parsed?.notes) ? parsed.notes.slice(0, 12) : [],
+          });
+          return;
+        } catch (err) {
+          const mapped = providerId === 'gemini' ? extractGeminiError(err) : { status: 502, message: err instanceof Error ? err.message : 'Provider failed.' };
+          if (providerId === 'gemini') {
+            recordProviderUsage('gemini', { ok: false, latencyMs: Date.now() - t0, error: mapped.message });
+          }
+          lastErrMsg = mapped.message;
+          lastStatus = mapped.status;
+        }
+      }
+
+      res.status(lastStatus).json({ error: lastErrMsg });
     } catch (err) {
       const mapped = extractGeminiError(err);
       res.status(mapped.status).json({ error: mapped.message });
     }
+  });
+
+  // Server-side AI Providers status, routing preferences, and live connection test (no keys exposed to client)
+  app.get('/api/ai/providers', (_req, res) => {
+    res.json(getPublicProvidersSnapshot());
+  });
+
+  app.post('/api/ai/providers/preferences', (req, res) => {
+    const primaryProvider = isValidProviderId(req.body?.primaryProvider) ? req.body.primaryProvider : undefined;
+    const backupProvider =
+      req.body?.backupProvider === 'none' || isValidProviderId(req.body?.backupProvider)
+        ? req.body.backupProvider
+        : undefined;
+    const autoFallback = typeof req.body?.autoFallback === 'boolean' ? req.body.autoFallback : undefined;
+    saveProviderPreferences({ primaryProvider, backupProvider, autoFallback });
+    res.json({ ok: true, ...getPublicProvidersSnapshot() });
+  });
+
+  app.post('/api/ai/providers/test', async (req, res) => {
+    const providerId = req.body?.providerId;
+    if (!isValidProviderId(providerId)) {
+      res.status(400).json({ ok: false, error: 'Unknown provider ID.' });
+      return;
+    }
+    const def = getProviderDefinition(providerId)!;
+    if (!getProviderApiKey(providerId)) {
+      const err = `${def.envVar} is not configured in the server environment (.env / hosting Secrets).`;
+      recordProviderUsage(providerId, { ok: false, latencyMs: 0, error: err });
+      res.status(503).json({ ok: false, providerId, error: err, snapshot: getPublicProvidersSnapshot() });
+      return;
+    }
+    const t0 = Date.now();
+    if (providerId === 'gemini') {
+      try {
+        const ai = getGeminiClient();
+        const interaction = await ai.interactions.create({
+          model: 'gemini-helium',
+          store: false,
+          input: 'Reply with OK only.',
+        });
+        const latencyMs = Date.now() - t0;
+        const ok = Boolean(interaction.output_text?.trim());
+        recordProviderUsage('gemini', { ok, latencyMs, error: ok ? undefined : 'Empty reply' });
+        res.json({
+          ok,
+          providerId,
+          latencyMs,
+          message: ok ? `Gemini API responded in ${latencyMs} ms.` : 'Gemini returned an empty response.',
+          snapshot: getPublicProvidersSnapshot(),
+        });
+      } catch (err) {
+        const latencyMs = Date.now() - t0;
+        const mapped = extractGeminiError(err);
+        recordProviderUsage('gemini', { ok: false, latencyMs, error: mapped.message });
+        res.status(mapped.status).json({
+          ok: false,
+          providerId,
+          latencyMs,
+          error: mapped.message,
+          snapshot: getPublicProvidersSnapshot(),
+        });
+      }
+      return;
+    }
+    const result = await callOpenAiCompatibleProvider({
+      providerId,
+      systemPrompt: 'You are a connectivity test.',
+      userPrompt: 'Reply with OK only.',
+      maxTokens: 16,
+      timeoutMs: 20000,
+    });
+    if (!result.ok) {
+      res.status(result.status).json({
+        ok: false,
+        providerId,
+        latencyMs: result.latencyMs,
+        error: result.error,
+        snapshot: getPublicProvidersSnapshot(),
+      });
+      return;
+    }
+    res.json({
+      ok: true,
+      providerId,
+      latencyMs: result.latencyMs,
+      model: result.model,
+      message: `${def.name} (${result.model}) responded in ${result.latencyMs} ms.`,
+      snapshot: getPublicProvidersSnapshot(),
+    });
   });
 
   // Pack & download the entire Nice App Factory GitHub-ready repository ZIP
