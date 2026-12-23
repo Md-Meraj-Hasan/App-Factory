@@ -39,6 +39,24 @@ function safeIdentifier(raw: string, fallback: string): string {
   return /^[0-9]/.test(cleaned) ? `v_${cleaned}` : cleaned;
 }
 
+/**
+ * Matches Android ViewBinding's snake_case XML ID -> camelCase Kotlin/Java property conversion
+ * (e.g. btn_convert_pick_input -> btnConvertPickInput, input_editor_start_ms -> inputEditorStartMs).
+ */
+function toBindingField(raw: string, fallback: string): string {
+  const id = safeIdentifier(raw, fallback);
+  if (!id.includes('_')) return id;
+  const parts = id.split('_').filter(Boolean);
+  if (parts.length === 0) return fallback;
+  return parts
+    .map((part, idx) =>
+      idx === 0
+        ? part.charAt(0).toLowerCase() + part.slice(1)
+        : part.charAt(0).toUpperCase() + part.slice(1)
+    )
+    .join('');
+}
+
 function toClassName(name: string, fallback = 'Sub'): string {
   const cleaned = name
     .replace(/[^a-zA-Z0-9]+/g, ' ')
@@ -2050,8 +2068,8 @@ function generateActivityClassKt(
                 ${longClickHandler}
             }
         )
-        binding.${safeIdentifier(lists[0].viewId, lists[0].id)}.layoutManager = LinearLayoutManager(this)
-        binding.${safeIdentifier(lists[0].viewId, lists[0].id)}.adapter = adapter`);
+        binding.${toBindingField(lists[0].viewId, lists[0].id)}.layoutManager = LinearLayoutManager(this)
+        binding.${toBindingField(lists[0].viewId, lists[0].id)}.adapter = adapter`);
 
     if (!usesRealAudioList) {
       setupLines.push(`        adapter?.submitList(listOf(
@@ -2066,12 +2084,12 @@ ${sampleRecords}
     }
 
     if (searchInput) {
-      setupLines.push(`        binding.${safeIdentifier(searchInput.viewId, searchInput.id)}.doOnTextChanged { text, _, _, _ ->
+      setupLines.push(`        binding.${toBindingField(searchInput.viewId, searchInput.id)}.doOnTextChanged { text, _, _, _ ->
             adapter?.filter(text?.toString().orEmpty())
         }`);
     }
     if (tabsComp) {
-      setupLines.push(`        binding.${safeIdentifier(tabsComp.viewId, tabsComp.id)}.addOnTabSelectedListener(object : com.google.android.material.tabs.TabLayout.OnTabSelectedListener {
+      setupLines.push(`        binding.${toBindingField(tabsComp.viewId, tabsComp.id)}.addOnTabSelectedListener(object : com.google.android.material.tabs.TabLayout.OnTabSelectedListener {
             override fun onTabSelected(tab: com.google.android.material.tabs.TabLayout.Tab?) {
                 val label = tab?.text?.toString().orEmpty()
                 adapter?.filter(if (label.equals("All", true)) "" else label)
@@ -2087,7 +2105,7 @@ ${sampleRecords}
   }
 
   for (const sw of switches) {
-    setupLines.push(`        binding.${safeIdentifier(sw.viewId, sw.id)}.setOnCheckedChangeListener { _, isChecked ->
+    setupLines.push(`        binding.${toBindingField(sw.viewId, sw.id)}.setOnCheckedChangeListener { _, isChecked ->
             AppCompatDelegate.setDefaultNightMode(
                 if (isChecked) AppCompatDelegate.MODE_NIGHT_YES else AppCompatDelegate.MODE_NIGHT_NO
             )
@@ -2095,7 +2113,7 @@ ${sampleRecords}
   }
 
   for (const c of interactive) {
-    const vid = safeIdentifier(c.viewId, c.id);
+    const vid = toBindingField(c.viewId, c.id);
     const resolved = resolvedActions.get(c.id) || '';
     const navTarget = c.actionTarget || '';
 
@@ -2137,7 +2155,7 @@ ${sampleRecords}
             } else {
                 val suggested = ${
                   outputNameInput
-                    ? `binding.${safeIdentifier(outputNameInput.viewId, outputNameInput.id)}.text?.toString()?.trim().takeUnless { it.isNullOrEmpty() } ?: "${defaultName}"`
+                    ? `binding.${toBindingField(outputNameInput.viewId, outputNameInput.id)}.text?.toString()?.trim().takeUnless { it.isNullOrEmpty() } ?: "${defaultName}"`
                     : `"${defaultName}"`
                 }
                 createCutMp3Launcher.launch(suggested)
@@ -2163,7 +2181,7 @@ ${sampleRecords}
             } else {
                 val suggested = ${
                   outputNameInput
-                    ? `binding.${safeIdentifier(outputNameInput.viewId, outputNameInput.id)}.text?.toString()?.trim().takeUnless { it.isNullOrEmpty() } ?: "${defaultName}"`
+                    ? `binding.${toBindingField(outputNameInput.viewId, outputNameInput.id)}.text?.toString()?.trim().takeUnless { it.isNullOrEmpty() } ?: "${defaultName}"`
                     : `"${defaultName}"`
                 }
                 createAudioLauncher.launch(suggested)
@@ -2183,10 +2201,10 @@ ${sampleRecords}
     }
     if (resolved === 'audio_preview_range') {
       const sExpr = startInput
-        ? `AudioPlaybackHelper.parseTimeMs(binding.${safeIdentifier(startInput.viewId, startInput.id)}.text?.toString().orEmpty()) ?: 0L`
+        ? `AudioPlaybackHelper.parseTimeMs(binding.${toBindingField(startInput.viewId, startInput.id)}.text?.toString().orEmpty()) ?: 0L`
         : '0L';
       const eExpr = endInput
-        ? `AudioPlaybackHelper.parseTimeMs(binding.${safeIdentifier(endInput.viewId, endInput.id)}.text?.toString().orEmpty()) ?: 0L`
+        ? `AudioPlaybackHelper.parseTimeMs(binding.${toBindingField(endInput.viewId, endInput.id)}.text?.toString().orEmpty()) ?: 0L`
         : '0L';
       setupLines.push(`        binding.${vid}.setOnClickListener {
             val uri = lastSelectedFileUri
@@ -2407,10 +2425,10 @@ ${sampleRecords}
   }
   if (usesMp3Cut) {
     const sExpr = startInput
-      ? `AudioPlaybackHelper.parseTimeMs(binding.${safeIdentifier(startInput.viewId, startInput.id)}.text?.toString().orEmpty()) ?: 0L`
+      ? `AudioPlaybackHelper.parseTimeMs(binding.${toBindingField(startInput.viewId, startInput.id)}.text?.toString().orEmpty()) ?: 0L`
       : '0L';
     const eExpr = endInput
-      ? `AudioPlaybackHelper.parseTimeMs(binding.${safeIdentifier(endInput.viewId, endInput.id)}.text?.toString().orEmpty()) ?: 0L`
+      ? `AudioPlaybackHelper.parseTimeMs(binding.${toBindingField(endInput.viewId, endInput.id)}.text?.toString().orEmpty()) ?: 0L`
       : '0L';
     properties.push(`
     private val createCutMp3Launcher = registerForActivityResult(
@@ -2679,7 +2697,7 @@ function generateMainActivityJava(project: AndroidProject): string {
   const buttonListeners = (mainScreen?.components || [])
     .filter((c) => c.type === 'button' || c.type === 'fab')
     .map((c) => {
-      const vid = safeIdentifier(c.viewId, c.id);
+      const vid = toBindingField(c.viewId, c.id);
       if (c.actionType === 'share') {
         return `        binding.${vid}.setOnClickListener(v -> {
             Intent share = new Intent(Intent.ACTION_SEND);
