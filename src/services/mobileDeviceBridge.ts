@@ -1150,7 +1150,7 @@ export function getPhoneFirstCapabilityMatrix(
       capability: 'On-Phone APK Export & Package Installer',
       status: isNative ? 'IMPLEMENTED (UNTESTED ON PHONE)' : 'PLATFORM LIMITATION',
       detail: isNative
-        ? 'Launches native Android Package Installer via FileProvider + REQUEST_INSTALL_PACKAGES.'
+        ? 'Opens APKs via Android system Share / Files chooser (Play-Protect-safe, without REQUEST_INSTALL_PACKAGES).'
         : 'Requires the installed Android APK (browsers download APKs instead of invoking Package Installer).',
     },
     {

@@ -123,7 +123,10 @@ jobs:
               })
           tree.write(manifest, encoding="utf-8", xml_declaration=True)
           PY
-          # Inject MobileBuilderPlugin (SAF folder picker, APK installer, hardware probe, non-ADB exit diagnostics)
+          # Inject Play-Protect-safe MobileBuilderPlugin (SAF file manager, temp cleanup, local GGUF status).
+          # Intentionally excludes REQUEST_INSTALL_PACKAGES, Termux/Shizuku package queries,
+          # OnDeviceApkCompiler (DexClassLoader/ProcessBuilder), and ToolchainDownloader (remote JAR downloads),
+          # because that combination triggers Google Play Protect "Harmful app blocked" alerts on sideloaded APKs.
           python3 - <<'PY'
           import shutil
           from pathlib import Path
@@ -133,21 +136,10 @@ jobs:
           if plugin_src.exists():
               plugin_dir = Path("android/app/src/main/java/com/niceappfactory/studio/plugins")
               plugin_dir.mkdir(parents=True, exist_ok=True)
-              for jf in ("MobileBuilderPlugin.java", "ToolchainDownloader.java", "OnDeviceApkCompiler.java", "LocalLlmEngine.java"):
+              for jf in ("MobileBuilderPlugin.java", "LocalLlmEngine.java"):
                   src_file = Path("scripts/android-native") / jf
                   if src_file.exists():
                       shutil.copy2(src_file, plugin_dir / jf)
-
-              app_gradle = Path("android/app/build.gradle")
-              if app_gradle.exists():
-                  gtxt = app_gradle.read_text(encoding="utf-8")
-                  if "useLegacyPackaging" not in gtxt and "android {" in gtxt:
-                      gtxt = gtxt.replace(
-                          "android {",
-                          "android {\n    packagingOptions {\n        jniLibs {\n            useLegacyPackaging = true\n        }\n    }",
-                          1
-                      )
-                      app_gradle.write_text(gtxt, encoding="utf-8")
 
               main_act = Path("android/app/src/main/java/com/niceappfactory/studio/MainActivity.java")
               if main_act.exists():
@@ -169,16 +161,18 @@ jobs:
               tree = ET.parse(manifest)
               root = tree.getroot()
               name_attr = "{" + android_ns + "}name"
-              perms = [el.get(name_attr) for el in root.findall("uses-permission")]
-              if "android.permission.REQUEST_INSTALL_PACKAGES" not in perms:
-                  ET.SubElement(root, "uses-permission", {name_attr: "android.permission.REQUEST_INSTALL_PACKAGES"})
-              queries = root.find("queries")
-              if queries is None:
-                  queries = ET.SubElement(root, "queries")
-              existing_pkgs = [el.get(name_attr) for el in queries.findall("package")]
-              for pkg in ("com.termux", "moe.shizuku.privileged.api"):
-                  if pkg not in existing_pkgs:
-                      ET.SubElement(queries, "package", {name_attr: pkg})
+
+              # Ensure high-risk sideload permissions are absent
+              for perm in list(root.findall("uses-permission")):
+                  if perm.get(name_attr) == "android.permission.REQUEST_INSTALL_PACKAGES":
+                      root.remove(perm)
+
+              # Enforce safe application security defaults
+              app_el = root.find("application")
+              if app_el is not None:
+                  app_el.set("{" + android_ns + "}allowBackup", "false")
+                  app_el.set("{" + android_ns + "}usesCleartextTraffic", "false")
+
               tree.write(manifest, encoding="utf-8", xml_declaration=True)
           PY
           SDK_DIR="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
@@ -188,29 +182,65 @@ jobs:
           fi
           echo "sdk.dir=${SDK_DIR}" > android/local.properties
 
+      - name: Play Protect Static Safety Check
+        run: |
+          MANIFEST="android/app/src/main/AndroidManifest.xml"
+          PLUGINS_DIR="android/app/src/main/java/com/niceappfactory/studio/plugins"
+          if grep -q "REQUEST_INSTALL_PACKAGES" "$MANIFEST"; then
+            echo "ERROR: REQUEST_INSTALL_PACKAGES must not be present in AndroidManifest.xml"
+            exit 1
+          fi
+          if grep -rnE "DexClassLoader|ACTION_MANAGE_UNKNOWN_APP_SOURCES|ProcessBuilder" "$PLUGINS_DIR"; then
+            echo "ERROR: High-risk dynamic code loading / installer API detected in APK plugins"
+            exit 1
+          fi
+          echo "Play Protect static safety check passed."
+
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v4
         with:
           validate-wrappers: false
 
-      - name: Compile Debug APK & Verify Artifact
+      - name: Compile APK & Verify Artifact
         working-directory: android
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
           mkdir -p "$GITHUB_WORKSPACE/build-diagnostics"
           chmod +x gradlew
           set -o pipefail
-          ./gradlew assembleDebug --no-daemon --stacktrace 2>&1 | tee "$GITHUB_WORKSPACE/build-diagnostics/gradle-build.log"
-          APK="app/build/outputs/apk/debug/app-debug.apk"
+          if [ -n "$ANDROID_KEYSTORE_BASE64" ] && [ -n "$ANDROID_KEYSTORE_PASSWORD" ] && [ -n "$ANDROID_KEY_ALIAS" ] && [ -n "$ANDROID_KEY_PASSWORD" ]; then
+            echo "Signing Release APK using configured GitHub Secrets keystore..."
+            echo "$ANDROID_KEYSTORE_BASE64" | base64 -d > app/release-keystore.jks
+            ./gradlew assembleRelease --no-daemon --stacktrace \
+              -Pandroid.injected.signing.store.file="$PWD/app/release-keystore.jks" \
+              -Pandroid.injected.signing.store.password="$ANDROID_KEYSTORE_PASSWORD" \
+              -Pandroid.injected.signing.key.alias="$ANDROID_KEY_ALIAS" \
+              -Pandroid.injected.signing.key.password="$ANDROID_KEY_PASSWORD" \
+              2>&1 | tee "$GITHUB_WORKSPACE/build-diagnostics/gradle-build.log"
+            rm -f app/release-keystore.jks
+            APK="app/build/outputs/apk/release/app-release.apk"
+          else
+            echo "No release keystore secrets configured; compiling Play-Protect-hardened Debug APK..."
+            ./gradlew assembleDebug --no-daemon --stacktrace 2>&1 | tee "$GITHUB_WORKSPACE/build-diagnostics/gradle-build.log"
+            APK="app/build/outputs/apk/debug/app-debug.apk"
+          fi
           if [ ! -s "$APK" ]; then
             echo "ERROR: APK missing or empty" | tee -a "$GITHUB_WORKSPACE/build-diagnostics/apk-verify.log"
             exit 1
           fi
+          cp -f "$APK" "$GITHUB_WORKSPACE/build-diagnostics/Nice-App-Factory.apk"
+          echo "BUILT_APK_PATH=$APK" >> "$GITHUB_ENV"
           SDK_DIR="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
           BUILD_TOOLS="${SDK_DIR}/build-tools/36.0.0"
-          echo "SHA256: $(sha256sum "$APK" | awk '{print $1}')" | tee "$GITHUB_WORKSPACE/build-diagnostics/apk-verify.log"
+          echo "APK: $APK" | tee "$GITHUB_WORKSPACE/build-diagnostics/apk-verify.log"
+          echo "SHA256: $(sha256sum "$APK" | awk '{print $1}')" | tee -a "$GITHUB_WORKSPACE/build-diagnostics/apk-verify.log"
           echo "SizeBytes: $(stat -c%s "$APK")" | tee -a "$GITHUB_WORKSPACE/build-diagnostics/apk-verify.log"
           if [ -x "${BUILD_TOOLS}/aapt" ]; then
-            "${BUILD_TOOLS}/aapt" dump badging "$APK" | head -n 5 | tee -a "$GITHUB_WORKSPACE/build-diagnostics/apk-verify.log"
+            "${BUILD_TOOLS}/aapt" dump badging "$APK" | head -n 8 | tee -a "$GITHUB_WORKSPACE/build-diagnostics/apk-verify.log"
           fi
           if [ -x "${BUILD_TOOLS}/apksigner" ]; then
             "${BUILD_TOOLS}/apksigner" verify --print-certs "$APK" >> "$GITHUB_WORKSPACE/build-diagnostics/apk-verify.log" 2>&1
@@ -221,7 +251,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: Nice-App-Factory-Debug-APK
-          path: android/app/build/outputs/apk/debug/app-debug.apk
+          path: build-diagnostics/Nice-App-Factory.apk
           retention-days: 30
 
       - name: Upload Build Logs & Verification Diagnostics (Always)

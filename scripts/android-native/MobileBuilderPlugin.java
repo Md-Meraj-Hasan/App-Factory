@@ -16,7 +16,6 @@ import android.os.Environment;
 import android.os.ParcelFileDescriptor;
 import android.os.StatFs;
 import android.provider.DocumentsContract;
-import android.provider.Settings;
 import android.util.Base64;
 
 import androidx.activity.result.ActivityResult;
@@ -215,15 +214,10 @@ public class MobileBuilderPlugin extends Plugin {
             ret.put("freeStorageMb", 0L);
         }
 
-        // Optional advanced developer integrations only
-        ret.put("termuxInstalled", isPackageInstalled(TERMUX_PKG));
-        ret.put("shizukuInstalled", isPackageInstalled(SHIZUKU_PKG));
-
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            ret.put("canRequestPackageInstalls", ctx.getPackageManager().canRequestPackageInstalls());
-        } else {
-            ret.put("canRequestPackageInstalls", true);
-        }
+        // Play-Protect-safe build: does not request REQUEST_INSTALL_PACKAGES or query external installer tools
+        ret.put("termuxInstalled", false);
+        ret.put("shizukuInstalled", false);
+        ret.put("canRequestPackageInstalls", false);
 
         JSArray exitReasons = new JSArray();
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && am != null) {
@@ -500,115 +494,32 @@ public class MobileBuilderPlugin extends Plugin {
 
     @PluginMethod
     public void downloadToolchainComponent(PluginCall call) {
-        String artifactId = call.getString("artifactId", "").trim().toLowerCase(Locale.US);
-        if (!ToolchainDownloader.CATALOG.containsKey(artifactId)) {
-            call.reject("Unknown toolchain artifactId: " + artifactId);
-            return;
-        }
-        Context ctx = getContext();
-        new Thread(() -> {
-            ToolchainDownloader.DownloadResult res = ToolchainDownloader.downloadArtifact(
-                    ctx,
-                    artifactId,
-                    (id, pct, msg) -> {
-                        appendBuildLog(ctx, msg);
-                        JSObject ev = new JSObject();
-                        ev.put("stage", "download-" + id);
-                        ev.put("percent", pct);
-                        ev.put("message", msg);
-                        notifyListeners("buildProgress", ev);
-                    }
-            );
-            JSObject out = new JSObject();
-            out.put("ok", res.ok);
-            out.put("artifactId", artifactId);
-            out.put("filePath", res.filePath);
-            out.put("sizeBytes", res.sizeBytes);
-            out.put("sha256", res.sha256);
-            if (res.error != null) out.put("error", res.error);
-            if (res.ok) call.resolve(out);
-            else call.reject(res.error != null ? res.error : "Download failed.");
-        }, "NiceToolchainDownload-" + artifactId).start();
+        // Excluded in Play-Protect-safe APK builds to prevent dynamic code loading warnings.
+        call.reject("On-device remote compiler JAR downloads are disabled in the Play-Protect-safe APK build. Use GitHub Actions Cloud APK Build instead.");
     }
 
     @PluginMethod
     public void resolveMavenDependency(PluginCall call) {
-        String coordinate = call.getString("coordinate", "").trim();
-        if (coordinate.isEmpty()) {
-            call.reject("Provide a Maven coordinate (group:artifact:version).");
-            return;
-        }
-        Context ctx = getContext();
-        new Thread(() -> {
-            ToolchainDownloader.DownloadResult res = ToolchainDownloader.downloadMavenCoordinate(
-                    ctx,
-                    coordinate,
-                    (id, pct, msg) -> {
-                        appendBuildLog(ctx, msg);
-                        JSObject ev = new JSObject();
-                        ev.put("stage", "dep");
-                        ev.put("percent", pct);
-                        ev.put("message", msg);
-                        notifyListeners("buildProgress", ev);
-                    }
-            );
-            if (res.ok) {
-                JSObject out = new JSObject();
-                out.put("ok", true);
-                out.put("coordinate", coordinate);
-                out.put("filePath", res.filePath);
-                out.put("sizeBytes", res.sizeBytes);
-                out.put("sha256", res.sha256);
-                call.resolve(out);
-            } else {
-                call.reject(res.error != null ? res.error : "Dependency download failed.");
-            }
-        }, "NiceMavenResolve").start();
+        call.reject("On-device Maven JAR resolution is disabled in the Play-Protect-safe APK build. Dependencies are resolved safely during GitHub Actions Cloud APK Build.");
     }
 
     @PluginMethod
     public void compileApkOnDevice(PluginCall call) {
         String slug = call.getString("slug", "").trim().toLowerCase(Locale.US);
-        boolean minify = call.getBoolean("minify", false);
-        if (!SAFE_SLUG.matcher(slug).matches()) {
-            call.reject("Invalid project slug.");
-            return;
-        }
         Context ctx = getContext();
-        new Thread(() -> {
-            File logFile = latestLogFile(ctx);
-            if (logFile.exists()) logFile.delete();
-            appendBuildLog(ctx, "=== Real On-Device APK Compilation Started: " + slug + " ===");
+        appendBuildLog(ctx, "On-device compiler engine is disabled in the Play-Protect-safe APK build for '" + slug + "'. Use GitHub Actions Cloud APK Build.");
 
-            OnDeviceApkCompiler.BuildOutcome outcome = OnDeviceApkCompiler.buildApk(
-                    ctx,
-                    slug,
-                    minify,
-                    (stage, pct, line) -> {
-                        appendBuildLog(ctx, line);
-                        JSObject ev = new JSObject();
-                        ev.put("stage", stage);
-                        ev.put("percent", pct);
-                        ev.put("message", line);
-                        notifyListeners("buildProgress", ev);
-                    }
-            );
-
-            JSObject out = new JSObject();
-            out.put("success", outcome.success && outcome.verified);
-            out.put("verified", outcome.verified);
-            out.put("stage", outcome.stage);
-            out.put("apkPath", outcome.apkPath);
-            out.put("sizeBytes", outcome.sizeBytes);
-            out.put("sha256", outcome.sha256);
-            out.put("packageName", outcome.packageName);
-            out.put("versionName", outcome.versionName);
-            if (outcome.error != null) {
-                appendBuildLog(ctx, "BUILD FAILED at stage '" + outcome.stage + "': " + outcome.error);
-                out.put("error", outcome.error);
-            }
-            call.resolve(out);
-        }, "NiceOnDeviceBuild-" + slug).start();
+        JSObject out = new JSObject();
+        out.put("success", false);
+        out.put("verified", false);
+        out.put("stage", "cloud-required");
+        out.put("apkPath", "");
+        out.put("sizeBytes", 0L);
+        out.put("sha256", "");
+        out.put("packageName", "");
+        out.put("versionName", "");
+        out.put("error", "On-device APK compilation is disabled in the Play-Protect-safe build so Android does not flag the app as harmful. Use GitHub Actions Cloud APK Build instead.");
+        call.resolve(out);
     }
 
     @PluginMethod
@@ -927,21 +838,12 @@ public class MobileBuilderPlugin extends Plugin {
         String contentUriStr = call.getString("contentUri", "");
         Context ctx = getContext();
 
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !ctx.getPackageManager().canRequestPackageInstalls()) {
-            Intent permIntent = new Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
-                    Uri.parse("package:" + ctx.getPackageName()));
-            permIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-            ctx.startActivity(permIntent);
-            call.reject("Grant 'Install unknown apps' permission, then tap Install APK again.");
-            return;
-        }
-
         try {
             Uri apkUri;
             if (contentUriStr != null && !contentUriStr.isEmpty()) {
                 Uri parsed = Uri.parse(contentUriStr);
                 if (!"content".equalsIgnoreCase(parsed.getScheme())) {
-                    call.reject("Only content:// URIs are allowed for APK install.");
+                    call.reject("Only content:// URIs are allowed for APK sharing.");
                     return;
                 }
                 apkUri = parsed;
@@ -962,17 +864,21 @@ public class MobileBuilderPlugin extends Plugin {
                 return;
             }
 
-            Intent installIntent = new Intent(Intent.ACTION_VIEW);
-            installIntent.setDataAndType(apkUri, "application/vnd.android.package-archive");
-            installIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_GRANT_READ_URI_PERMISSION);
-            ctx.startActivity(installIntent);
+            // Play-Protect-safe: share via Android system chooser instead of requesting REQUEST_INSTALL_PACKAGES.
+            Intent shareIntent = new Intent(Intent.ACTION_SEND);
+            shareIntent.setType("application/vnd.android.package-archive");
+            shareIntent.putExtra(Intent.EXTRA_STREAM, apkUri);
+            shareIntent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            Intent chooser = Intent.createChooser(shareIntent, "Save or Open APK");
+            chooser.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            ctx.startActivity(chooser);
 
             JSObject ret = new JSObject();
             ret.put("launched", true);
             ret.put("uri", apkUri.toString());
             call.resolve(ret);
         } catch (Exception e) {
-            call.reject("Failed to launch APK installer: " + e.getMessage());
+            call.reject("Failed to open APK chooser: " + e.getMessage());
         }
     }
 
