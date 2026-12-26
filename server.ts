@@ -41,6 +41,7 @@ import {
 } from './server/aiProviders.ts';
 
 import type { ServerAiProviderId } from './server/aiProviders.ts';
+import { MOBILE_EXCEL_AGENT_TRAINING } from './server/mobileExcelBlueprint.ts';
 
 const PORT = Number(process.env.PORT) || 3000;
 const ROOT_DIR = process.cwd();
@@ -218,7 +219,9 @@ Automatic Engineering Rules:
 10. NO DUMMY FEATURES RULE: Never hardcode fake audio/file lists or fake export history in sampleItems for audio/picker/export apps (leave sampleItems empty []).
 Use Material 3 component types strictly from: toolbar, text, button, input, card, image, list, tabs, switch, chip_group, fab, stat_row.
 Use actionType strictly from: none, navigate, add_record, toggle_theme, filter, share, search, open_plugin.
-Use plugins strictly from: media3, camerax, gps, bluetooth, room, notifications, biometrics, sensors.`;
+Use plugins strictly from: media3, camerax, gps, bluetooth, room, notifications, biometrics, sensors.
+
+${MOBILE_EXCEL_AGENT_TRAINING}`;
 
       const systemInstruction = isFix
         ? `You are a Principal Android APK Debugger, Screenshot UI/UX Inspector & Repair Engineer inside Nice App Factory (FIX FROM SCREENSHOT / LOG mode).
@@ -244,6 +247,7 @@ Build a 100% BRAND-NEW, production-minded, standalone Native Android APK project
 Do NOT reuse, reference, or merge any previous app.
 Automatically identify every essential tool, workflow, button, Android permission, library, Internal/SD storage need, file picker/export flow, offline capability, preview flow, and low-RAM/flagship support needed for the app's domain:
 - MP3 / Audio Editor: 7 clean sections (Home, Import, Editor, Effects, Preview, Export, Settings), media3 + room + notifications, MediaStore scan, SAF picker/multi-import/folder, start/end selection, preview-selected-section (audio_preview_range), REAL streaming MP3 frame-sync Cut (mp3_cut_export) & Join (mp3_join_export). sampleItems: [].
+- Excel / Spreadsheet / Table / Ledger: Follow the MOBILE-EXCEL gold standard (50×26 grid A–Z, + add row, dependency-based formulas, data validation, conditional formatting, 20-step undo/redo, CSV/XLSX SAF import/export, native PdfDocument export, dark mode + WCAG contrast, edit-session token + predictive Back).
 - Music / Video Player, Video Editor, Photo Editor, PDF Reader/Editor, File Manager, Browser, Code Editor, E-commerce, Education, Games, or any custom domain: organize into clean focused screens plus Settings with Day/Night switch.${sharedRules}`;
 
       const projectContextBlock = hasProject
@@ -983,6 +987,7 @@ ${fileContent || '(No file content attached)'}${
         store: false,
         system_instruction: `You are the AI Build Repair Engine inside Nice App Factory.
 Analyze real Android build errors (Gradle, kotlinc, javac, AAPT2, Manifest merger, D8/R8) and optional temporary screenshots.
+Apply the MOBILE-EXCEL stability standards when fixing crashes, ANRs, dark-mode contrast defects, keyboard/Back bugs, temp storage leaks, or ViewBinding snake_case-vs-camelCase mismatches.
 Never hide errors or suggest suppressing warnings with fake success.
 Identify the exact root cause, provide an impact check, and return a clean patched version of the provided source file when applicable.`,
         input: screenshotBase64
