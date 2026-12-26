@@ -5,21 +5,11 @@ import { ChatAiMode } from '../services/chatStore';
 export type FactoryToolId =
   | 'create-app'
   | 'modify-app'
-  | 'programming-assistant'
   | 'fix-errors'
   | 'build-apk'
   | 'analyze-logs'
   | 'github-explorer'
-  | 'file-reader'
-  | 'file-editor'
-  | 'image-understanding'
-  | 'document-analysis'
-  | 'project-analysis'
-  | 'ui-designer'
-  | 'code-generator'
-  | 'dependency-analyzer'
-  | 'manifest-analyzer'
-  | 'apk-diagnostics';
+  | 'image-understanding';
 
 export interface FactoryToolDefinition {
   id: FactoryToolId;
@@ -36,43 +26,54 @@ export interface FactoryToolDefinition {
 }
 
 /**
- * All 17 tools mapped honestly to real Nice App Factory workflows and services.
+ * Focused APK Create, APK Update, and Screenshot Fix capabilities.
  */
 export const FACTORY_TOOLS: FactoryToolDefinition[] = [
   {
     id: 'create-app',
-    label: 'Create Android App',
-    description: 'Generate a full native Kotlin or Java Android project from a prompt.',
+    label: 'Create Android APK',
+    description: 'Generate a full native Kotlin or Java Android APK project from a prompt.',
     icon: 'android',
     available: true,
     action: 'chat-prompt',
-    chatMode: 'apk',
-    promptPlaceholder: 'Describe the Android app you want to create…',
+    chatMode: 'apk-create',
+    promptPlaceholder: 'Describe the Android APK you want to create…',
   },
   {
     id: 'modify-app',
-    label: 'Modify Existing App',
-    description: 'Update screens, features, database tables, or logic in the active project.',
+    label: 'Update Existing APK',
+    description: 'Update screens, features, tools, GUI layout, or logic in the active APK.',
     icon: 'edit',
     available: true,
     action: 'chat-prompt',
-    chatMode: 'apk',
+    chatMode: 'apk-update',
     requiresProject: true,
-    promptPlaceholder: 'Describe the changes to apply to the active app…',
+    promptPlaceholder: 'Describe the updates to apply to the active APK…',
   },
   {
-    id: 'programming-assistant',
-    label: 'Programming Assistant',
-    description: 'Open the full multi-file workspace with syntax highlighting & AI help.',
-    icon: 'codeFile',
+    id: 'image-understanding',
+    label: 'Fix from Screenshot',
+    description: 'Attach an APK error, GUI, tool, or logic screenshot for Gemini Vision diagnosis and patching.',
+    icon: 'image',
     available: true,
-    action: 'navigate',
-    targetModule: 'workspace',
+    availabilityNote: 'Requires reachable backend with GEMINI_API_KEY; temp screenshots auto-delete.',
+    action: 'attach-image',
+    chatMode: 'apk-fix',
+  },
+  {
+    id: 'analyze-logs',
+    label: 'Fix Build Logs',
+    description: 'Paste Gradle, Kotlin, Java, ViewBinding, or AAPT logs to diagnose and patch errors.',
+    icon: 'terminal',
+    available: true,
+    action: 'chat-prompt',
+    chatMode: 'apk-fix',
+    promptPlaceholder: 'Paste your Gradle/Kotlin/Java build log here…',
   },
   {
     id: 'fix-errors',
-    label: 'Fix Compilation Errors',
-    description: 'Diagnose real build logs and generate targeted source patches.',
+    label: 'Log & Patch Repair',
+    description: 'Open Build Repair to inspect patches and apply verified file fixes.',
     icon: 'fix',
     available: true,
     action: 'navigate',
@@ -82,126 +83,17 @@ export const FACTORY_TOOLS: FactoryToolDefinition[] = [
   {
     id: 'build-apk',
     label: 'Build APK',
-    description: 'Configure Gradle settings, export project ZIP, or trigger GitHub Actions APK.',
+    description: 'Trigger Play-Protect-safe GitHub Actions cloud APK builds and download artifacts.',
     icon: 'build',
-    available: true,
-    action: 'navigate',
-    targetModule: 'build',
-    requiresProject: true,
-  },
-  {
-    id: 'analyze-logs',
-    label: 'Analyze Build Logs',
-    description: 'Parse Gradle, Kotlin, Java, AAPT, or server logs into structured errors.',
-    icon: 'terminal',
-    available: true,
-    action: 'chat-prompt',
-    chatMode: 'debugging',
-    promptPlaceholder: 'Paste your real Gradle/Kotlin/Java build log here…',
-  },
-  {
-    id: 'github-explorer',
-    label: 'GitHub Repository Explorer',
-    description: 'Inspect GitHub permissions, branches, and remote source files.',
-    icon: 'github',
     available: true,
     action: 'github-panel',
   },
   {
-    id: 'file-reader',
-    label: 'File Reader',
-    description: 'Open any project or local file inside the Universal File Viewer.',
-    icon: 'read',
+    id: 'github-explorer',
+    label: 'GitHub & Build Center',
+    description: 'Connect GitHub, select repository, inspect build runs, and download APKs.',
+    icon: 'github',
     available: true,
-    action: 'open-file',
-  },
-  {
-    id: 'file-editor',
-    label: 'File Editor',
-    description: 'Edit Kotlin, Java, XML, Gradle, JSON, or Markdown in the Universal Editor.',
-    icon: 'code',
-    available: true,
-    action: 'navigate',
-    targetModule: 'code',
-    requiresProject: true,
-  },
-  {
-    id: 'image-understanding',
-    label: 'Image Understanding',
-    description: 'Attach a UI screenshot for real backend vision inspection (/api/ai/inspect-screenshot).',
-    icon: 'image',
-    available: true,
-    availabilityNote: 'Requires reachable backend with GEMINI_API_KEY; temp files auto-delete after session.',
-    action: 'attach-image',
-    chatMode: 'debugging',
-  },
-  {
-    id: 'document-analysis',
-    label: 'Document Analysis',
-    description: 'Read and analyze local text, Markdown, JSON, XML, and code documents.',
-    icon: 'file',
-    available: true,
-    availabilityNote: 'Text/code/Markdown/JSON/XML only (binary PDF/DOCX parsing not installed).',
-    action: 'attach-doc',
-    chatMode: 'analysis',
-  },
-  {
-    id: 'project-analysis',
-    label: 'Project Analysis',
-    description: 'Run deterministic audit of files, quality gates, security, and architecture.',
-    icon: 'search',
-    available: true,
-    action: 'run-analysis',
-    requiresProject: true,
-  },
-  {
-    id: 'ui-designer',
-    label: 'UI Designer',
-    description: 'Visually edit Android screens, Material components, and XML layouts.',
-    icon: 'designer',
-    available: true,
-    action: 'navigate',
-    targetModule: 'designer',
-    requiresProject: true,
-  },
-  {
-    id: 'code-generator',
-    label: 'Code Generator',
-    description: 'Generate targeted Kotlin, Java, Python, TypeScript, or SQL code snippets.',
-    icon: 'aiSpark',
-    available: true,
-    action: 'chat-prompt',
-    chatMode: 'coding',
-    promptPlaceholder: 'Describe the class, function, or screen code to generate…',
-  },
-  {
-    id: 'dependency-analyzer',
-    label: 'Dependency Analyzer',
-    description: 'Inspect plugin dependencies, licenses, and Gradle library rationale.',
-    icon: 'layers',
-    available: true,
-    action: 'navigate',
-    targetModule: 'security',
-    requiresProject: true,
-  },
-  {
-    id: 'manifest-analyzer',
-    label: 'Android Manifest Analyzer',
-    description: 'Audit requested permissions, exported flags, and manifest safety.',
-    icon: 'security',
-    available: true,
-    action: 'navigate',
-    targetModule: 'security',
-    requiresProject: true,
-  },
-  {
-    id: 'apk-diagnostics',
-    label: 'APK Diagnostics',
-    description: 'Inspect build config, toolchain checks, and offline readiness status.',
-    icon: 'tools',
-    available: true,
-    action: 'navigate',
-    targetModule: 'tools',
-    requiresProject: true,
+    action: 'github-panel',
   },
 ];

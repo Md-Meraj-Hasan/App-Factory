@@ -11,7 +11,10 @@ import {
 
 export interface AgentApiPayload {
   actionTaken: string;
+  diagnosis?: string;
   agentSteps: string[];
+  screenshotsAnalyzed?: number;
+  filePatches?: Array<{ path: string; reason: string; content: string }>;
   source?: 'cloud' | 'local';
   spec: {
     name: string;

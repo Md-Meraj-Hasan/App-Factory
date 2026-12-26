@@ -1,13 +1,10 @@
 import { ThemePreference } from '../ui/designTokens';
 
 export type ChatAiMode =
-  | 'auto'
-  | 'online'
-  | 'offline'
-  | 'coding'
-  | 'apk'
-  | 'debugging'
-  | 'analysis';
+  | 'apk-create'
+  | 'apk-update'
+  | 'apk-fix'
+  | 'offline';
 
 export interface ChatAttachmentMeta {
   id: string;
@@ -16,6 +13,9 @@ export interface ChatAttachmentMeta {
   kind: 'image' | 'document' | 'code';
   previewUrl?: string;
   textPreview?: string;
+  /** Transient in-memory fields for multimodal Gemini inspection (never persisted to localStorage). */
+  mimeType?: string;
+  base64?: string;
   unsupportedReason?: string;
 }
 
@@ -29,6 +29,10 @@ export interface ChatMessage {
   source?: 'cloud' | 'local' | 'tool';
   toolId?: string;
   projectId?: string | null;
+  projectAction?: 'created' | 'updated' | 'fixed';
+  diagnosis?: string;
+  appliedPatches?: Array<{ path: string; reason: string }>;
+  screenshotsAnalyzed?: number;
   attachments?: ChatAttachmentMeta[];
   codeFiles?: Array<{ path: string; language: string; content: string }>;
   error?: boolean;
@@ -63,12 +67,20 @@ export const APP_SETTINGS_KEY = 'naf_app_settings_v1';
 export const DEFAULT_APP_SETTINGS: AppSettings = {
   theme: 'dark',
   compactMode: false,
-  defaultAiMode: 'auto',
+  defaultAiMode: 'apk-create',
   selectedModelId: 'auto',
   sendOnEnter: true,
   notificationsEnabled: true,
   autoCleanupTempFiles: true,
 };
+
+function normalizeAiMode(raw: unknown): ChatAiMode {
+  if (raw === 'apk-create' || raw === 'apk-update' || raw === 'apk-fix' || raw === 'offline') {
+    return raw;
+  }
+  if (raw === 'debugging') return 'apk-fix';
+  return 'apk-create';
+}
 
 export function loadAppSettings(): AppSettings {
   try {
@@ -85,6 +97,7 @@ export function loadAppSettings(): AppSettings {
     return {
       ...DEFAULT_APP_SETTINGS,
       ...parsed,
+      defaultAiMode: normalizeAiMode(parsed.defaultAiMode),
       theme:
         parsed.theme === 'light' || parsed.theme === 'dark' || parsed.theme === 'system'
           ? parsed.theme
@@ -140,14 +153,16 @@ export function loadConversations(): ChatConversation[] {
 
 export function saveConversations(conversations: ChatConversation[]): void {
   try {
-    // Strip transient blob preview URLs before persisting to localStorage
+    // Strip transient blob preview URLs and raw base64 screenshots before persisting to localStorage
     const sanitized = conversations.slice(0, 150).map((c) => ({
       ...c,
       messages: c.messages.map((m) =>
         m.attachments
           ? {
               ...m,
-              attachments: m.attachments.map(({ previewUrl: _drop, ...rest }) => rest),
+              attachments: m.attachments.map(
+                ({ previewUrl: _dropUrl, base64: _dropB64, ...rest }) => rest
+              ),
             }
           : m
       ),
@@ -225,38 +240,23 @@ export const AI_MODE_OPTIONS: Array<{
   description: string;
 }> = [
   {
-    id: 'auto',
-    label: 'Auto',
-    description: 'Uses the best available online model or falls back locally when offline.',
+    id: 'apk-create',
+    label: 'Create APK',
+    description: 'Build a brand-new standalone Android APK project from text or UI screenshot.',
   },
   {
-    id: 'online',
-    label: 'Online AI',
-    description: 'Uses configured Gemini backend for all app development workflows.',
+    id: 'apk-update',
+    label: 'Update APK',
+    description: 'Update screens, features, tools, colors, or logic of the active APK project.',
+  },
+  {
+    id: 'apk-fix',
+    label: 'Fix from Screenshot',
+    description: 'Analyze error, GUI, tool, or logic screenshots & logs and apply real fixes.',
   },
   {
     id: 'offline',
-    label: 'Offline AI',
-    description: 'Strictly local only. Never silently switches to cloud AI.',
-  },
-  {
-    id: 'coding',
-    label: 'Coding',
-    description: 'Focuses on clean source code, diffs, and explanations.',
-  },
-  {
-    id: 'apk',
-    label: 'APK Development',
-    description: 'Generates complete Android project specs, layouts, and Gradle code.',
-  },
-  {
-    id: 'debugging',
-    label: 'Debugging',
-    description: 'Analyzes real build logs, stack traces, and source files.',
-  },
-  {
-    id: 'analysis',
-    label: 'Project Analysis',
-    description: 'Audits the selected project files, manifest, dependencies, and security.',
+    label: 'Offline Engine',
+    description: 'Strictly local APK generator (zero cloud calls; no screenshot vision).',
   },
 ];

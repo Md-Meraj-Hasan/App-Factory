@@ -187,6 +187,8 @@ interface ProjectsManagerViewProps {
   onSelectProject: (id: string) => void;
   onCreateProject: (name: string) => void;
   onUpdateProject?: (updated: AndroidProject) => void;
+  onBuildProject?: (project: AndroidProject) => void;
+  onExportProject?: (project: AndroidProject) => void;
   onDeleteProject: (id: string) => void;
   onImportProjects: (imported: AndroidProject[]) => void;
   onNotify: (msg: string) => void;
@@ -199,6 +201,8 @@ export const ProjectsManagerView: React.FC<ProjectsManagerViewProps> = ({
   onSelectProject,
   onCreateProject,
   onUpdateProject,
+  onBuildProject,
+  onExportProject,
   onDeleteProject,
   onImportProjects,
   onNotify,
@@ -282,10 +286,10 @@ export const ProjectsManagerView: React.FC<ProjectsManagerViewProps> = ({
       <div className="flex flex-wrap items-center justify-between gap-4 pb-4 border-b border-slate-200 dark:border-[#2a2f3b]">
         <div>
           <h2 className="text-lg font-semibold text-slate-900 dark:text-[#eceef2]">
-            Projects
+            My APKs
           </h2>
           <p className="text-xs text-slate-500 dark:text-[#848d9e]">
-            Isolated workspaces with dedicated conversations, AI instructions, source files, and GitHub repo links.
+            Your Android APK projects. Select any APK to update features, fix screenshot bugs with AI, export ZIP, or build on GitHub.
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
@@ -458,11 +462,40 @@ export const ProjectsManagerView: React.FC<ProjectsManagerViewProps> = ({
                         {p.githubRepo}
                       </p>
                     )}
-                    <div className="mt-4 pt-3 border-t border-slate-200 dark:border-[#2a2f3b] flex items-center justify-between text-[11px] text-slate-500 font-mono tabular-nums">
-                      <span>
-                        {p.screens.length} scr · {overrideCount} edits · {chatCount} chats
-                      </span>
-                      <span>{isActive ? 'Active' : p.language}</span>
+                    <div className="mt-4 pt-3 border-t border-slate-200 dark:border-[#2a2f3b] space-y-2.5">
+                      <div className="flex items-center justify-between text-[11px] text-slate-500 font-mono tabular-nums">
+                        <span>
+                          {p.screens.length} scr · {overrideCount} fixes · {chatCount} chats
+                        </span>
+                        <span>{isActive ? 'Active' : p.language}</span>
+                      </div>
+                      <div className="flex flex-wrap items-center gap-1.5" onClick={(e) => e.stopPropagation()}>
+                        <button
+                          type="button"
+                          onClick={() => onSelectProject(p.id)}
+                          className="px-2.5 py-1.5 text-[11.5px] font-medium rounded-lg bg-teal-600 text-white hover:bg-teal-700 transition-colors cursor-pointer"
+                        >
+                          Update with AI
+                        </button>
+                        {onBuildProject && (
+                          <button
+                            type="button"
+                            onClick={() => onBuildProject(p)}
+                            className="px-2.5 py-1.5 text-[11.5px] font-medium rounded-lg border border-slate-200 dark:border-[#2a2f3b] text-slate-700 dark:text-[#d1d5db] hover:bg-slate-100 dark:hover:bg-[#232833] transition-colors cursor-pointer"
+                          >
+                            Build APK
+                          </button>
+                        )}
+                        {onExportProject && (
+                          <button
+                            type="button"
+                            onClick={() => onExportProject(p)}
+                            className="px-2.5 py-1.5 text-[11.5px] font-medium rounded-lg border border-slate-200 dark:border-[#2a2f3b] text-slate-700 dark:text-[#d1d5db] hover:bg-slate-100 dark:hover:bg-[#232833] transition-colors cursor-pointer"
+                          >
+                            ZIP
+                          </button>
+                        )}
+                      </div>
                     </div>
                   </>
                 )}

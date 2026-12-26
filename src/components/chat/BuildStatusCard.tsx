@@ -19,12 +19,14 @@ interface CloudRun {
 interface BuildStatusCardProps {
   project: AndroidProject;
   onNavigate: (module: ModuleId) => void;
+  onFixWithLog?: (logText: string) => void;
   onNotify: (msg: string) => void;
 }
 
 export const BuildStatusCard: React.FC<BuildStatusCardProps> = ({
   project,
   onNavigate,
+  onFixWithLog,
   onNotify,
 }) => {
   const [runs, setRuns] = useState<CloudRun[]>([]);
@@ -96,6 +98,27 @@ export const BuildStatusCard: React.FC<BuildStatusCardProps> = ({
       setLogModal({ title: `build-run-${latest.id}.log`, content: res.data.logText });
     } else {
       onNotify(res.ok ? 'No log text returned for this run.' : (res.fallbackToLocal ? res.reason : res.error));
+    }
+  };
+
+  const handleSendToAgent = async () => {
+    if (!onFixWithLog) {
+      onNavigate('repair');
+      return;
+    }
+    if (!latest) {
+      onFixWithLog('');
+      return;
+    }
+    const res = await getApiJson<{ ok: boolean; logText?: string; error?: string }>(
+      `/api/cloud-build/run/${latest.id}/logs`
+    );
+    if (res.ok && res.data.logText) {
+      onFixWithLog(res.data.logText.slice(-12000));
+    } else {
+      onFixWithLog(
+        `GitHub Actions run #${latest.id} (${latest.conclusion || latest.status}) failed on commit ${latest.commitSha.slice(0, 7)}.`
+      );
     }
   };
 
@@ -177,11 +200,11 @@ export const BuildStatusCard: React.FC<BuildStatusCardProps> = ({
             )}
             <button
               type="button"
-              onClick={() => onNavigate('repair')}
+              onClick={() => void handleSendToAgent()}
               className={UI_TOKENS.btnSecondary}
             >
               <RepairIcon className={ICON_SIZES.xs} />
-              <span>Repair</span>
+              <span>Fix Error</span>
             </button>
           </div>
         </div>

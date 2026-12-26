@@ -120,7 +120,7 @@ async function startServer() {
   const app = express();
   // Nginx terminates TLS and forwards X-Forwarded-Proto: https
   app.set('trust proxy', 1);
-  app.use(express.json({ limit: '4mb' }));
+  app.use(express.json({ limit: '10mb' }));
   app.use(cookieParser());
   app.use((req, res, next) => {
     const requestOrigin = req.headers.origin;
@@ -150,71 +150,109 @@ async function startServer() {
   });
 
 
-  // Command-driven AI Agent: Create a brand-new standalone Android app OR update the selected app
+  // Command & Screenshot-driven AI Agent: Create, Update, or Fix Android APKs (supports multimodal screenshots)
   app.post('/api/ai/agent', async (req, res) => {
     try {
-      const command = typeof req.body?.command === 'string' ? req.body.command.trim() : '';
-      const mode = req.body?.mode === 'modify' ? 'modify' : 'create';
+      const command = typeof req.body?.command === 'string' ? req.body.command.trim().slice(0, 12000) : '';
+      const rawMode = typeof req.body?.mode === 'string' ? req.body.mode : 'create';
+      const mode: 'create' | 'modify' | 'fix' =
+        rawMode === 'fix' ? 'fix' : rawMode === 'modify' ? 'modify' : 'create';
       const language = req.body?.language === 'java' ? 'java' : 'kotlin';
       const activeProject = req.body?.activeProject || null;
+      const errorLog = typeof req.body?.errorLog === 'string' ? req.body.errorLog.trim().slice(0, 20000) : '';
+      const rawScreenshots = Array.isArray(req.body?.screenshots) ? req.body.screenshots : [];
+      const rawProjectFiles = Array.isArray(req.body?.projectFiles) ? req.body.projectFiles : [];
 
-      if (!command) {
-        res.status(400).json({ error: 'Please enter a command describing the app you want to build.' });
+      // Validate optional multimodal screenshots (PNG / JPEG / WebP, max 4 images)
+      const ALLOWED_IMG_MIMES = new Set(['image/png', 'image/jpeg', 'image/webp']);
+      const validatedScreenshots: Array<{ mimeType: string; dataBase64: string; name: string }> = [];
+      for (const item of rawScreenshots.slice(0, 4)) {
+        const mimeType = typeof item?.mimeType === 'string' ? item.mimeType.trim().toLowerCase() : '';
+        const dataBase64 = typeof item?.dataBase64 === 'string' ? item.dataBase64.trim() : '';
+        const name = typeof item?.name === 'string' ? item.name.trim().slice(0, 80) : 'screenshot';
+        if (!dataBase64) continue;
+        if (!ALLOWED_IMG_MIMES.has(mimeType)) {
+          res.status(400).json({ error: `Unsupported screenshot format (${mimeType || 'unknown'}). Use PNG, JPEG, or WebP.` });
+          return;
+        }
+        if (dataBase64.length > 3.6 * 1024 * 1024) {
+          res.status(413).json({ error: `Screenshot "${name}" exceeds the ~2.5 MB size limit.` });
+          return;
+        }
+        validatedScreenshots.push({ mimeType, dataBase64, name });
+      }
+
+      // Sanitize optional active project source excerpts for targeted Kotlin/XML/Gradle patches
+      const safeProjectFiles: Array<{ path: string; content: string }> = [];
+      for (const item of rawProjectFiles.slice(0, 10)) {
+        const p = typeof item?.path === 'string' ? item.path.replace(/\\/g, '/').trim() : '';
+        const c = typeof item?.content === 'string' ? item.content : '';
+        if (!p || p.startsWith('/') || /^[A-Za-z]:/.test(p) || p.split('/').some((seg: string) => seg === '..')) continue;
+        if (c.length > 60000) continue;
+        safeProjectFiles.push({ path: p, content: c });
+      }
+
+      if (!command && validatedScreenshots.length === 0 && !errorLog) {
+        res.status(400).json({
+          error: 'Describe the APK you want to create/update, or attach a screenshot / error log to fix.',
+        });
         return;
       }
 
       const ai = getGeminiClient();
-      const isModify = mode === 'modify' && activeProject && typeof activeProject === 'object';
+      const hasProject = Boolean(activeProject && typeof activeProject === 'object');
+      const isModify = mode === 'modify' && hasProject;
+      const isFix = mode === 'fix';
 
-      const systemInstruction = isModify
-        ? `You are a Principal Native Android Engineer & Automatic Requirement Analyst inside Nice App Factory (MODIFY mode).
-Update the selected Native Android project strictly according to the user's command in Hindi, Hinglish, or English while keeping all existing working screens, Room tables, plugins, and workflows intact.
-Never invent a WebView wrapper; output genuine Kotlin/Java + Material 3 XML + Room SQLite + Android SAF architecture.
+      const sharedRules = `
 Automatic Engineering Rules:
-1. Organize tools cleanly into dedicated section screens (Home, Import, Editor, Effects, Preview, Export, Settings, etc.) — never dump every tool on one long screen.
-2. Wire REAL native actions with actionType="open_plugin" and actionTarget from: saf_open_file, saf_open_single_audio, saf_open_multiple_audio, saf_open_tree, saf_create_audio, saf_create_file, mediastore_scan, audio_preview_range, audio_play, audio_pause, audio_stop, mp3_cut_export, mp3_join_export.
-3. For navigation cards/buttons, set actionType="navigate" and actionTarget to the exact target layoutName (e.g. activity_editor, activity_settings).
-4. Room Database rule: Primary keys must use type Long or Int (never String/Boolean/Double with autoGenerate).
-5. Include version-scoped permissionNotes (avoid broad MANAGE_EXTERNAL_STORAGE), dependenciesRationale, storageStrategy, deviceCompatibility (low-RAM + flagship), and honest knownLimitations.
-6. NO DUMMY FEATURES RULE: Never hardcode fake audio/file lists or fake export history in sampleItems for audio/picker/export apps (leave sampleItems empty []). List unbundled codecs/DSP/waveform honestly in knownLimitations.
-Use Material 3 component types strictly from: toolbar, text, button, input, card, image, list, tabs, switch, chip_group, fab, stat_row.
-Use actionType strictly from: none, navigate, add_record, toggle_theme, filter, share, search, open_plugin.
-Use plugins strictly from: media3, camerax, gps, bluetooth, room, notifications, biometrics, sensors.`
-        : `You are a Principal Native Android Engineer & Automatic Requirement Analyst inside Nice App Factory (CREATE NEW APP mode).
-Build a 100% BRAND-NEW, production-minded, standalone Native Android app strictly from the user's command in Hindi, Hinglish, or English.
-Do NOT reuse, reference, or merge any previous app.
-CRITICAL — AUTOMATIC DOMAIN DISCOVERY & REQUIREMENT ANALYSIS:
-Automatically identify every essential tool, workflow, button, Android permission, library, Internal/SD storage need, file picker/export flow, offline capability, preview flow, and low-RAM/flagship support needed for the app's domain — even when the user does not list each item individually:
-- MP3 / Audio Editor: MUST create 7 clean sections (Home, Import, Editor, Effects, Preview, Export, Settings), enable media3 + room + notifications, wire MediaStore device scan (mediastore_scan), SAF Internal/SD picker & multi-import & folder selection, exact start/end selection, preview-selected-section BEFORE cut (audio_preview_range), REAL streaming MP3 frame-sync Cut (mp3_cut_export), REAL streaming MP3 Join (mp3_join_export), and safe SAF export copy keeping originals untouched. Set sampleItems to [] (no fake MP3 song names!).
-- Music Player: Library (MediaStore scan), Now Playing, Playlists, Settings with media3 + room + notifications.
-- Video Editor: Home, Import, Timeline, Audio, Export, Settings with media3 + room + notifications + SAF.
-- Video Player: Library, Player (Play/Pause/Stop + subtitle SAF picker), Playlists, Settings with media3 + room + notifications.
-- Image / Photo Editor: Home, Transform (crop/resize/rotate), Filters/Text, Export, Settings with room + camerax + SAF.
-- PDF Reader / Editor: Home, Pages/Search, Tools (merge/split/annotate), Export, Settings with room + SAF.
-- File Manager: Home (SAF folder access), Actions (copy/move/rename/delete/share), Settings with room + SAF.
-- Browser: Home (URL bar), Bookmarks, History & Downloads (SAF folder), Settings with room + notifications.
-- Code Editor / IDE: Home (SAF file list), Editor, Console, Settings with room + SAF.
-- E-commerce: Catalog, Cart, Orders, Settings with room + notifications (honestly note live payment gateway backend is required).
-- Education: Lessons, Quiz, Progress, Settings with room + notifications + SAF study pack import.
-- Games: Home, Levels, High Scores (Room), Settings (honestly note complex physics/3D/multiplayer need dedicated engine/backend).
-- Any other domain: Create focused section-wise screens (never dump all controls into one screen) plus a dedicated Settings screen with Day/Night switch.
-WIRING, LOCALIZATION, ACCESSIBILITY & SECURITY RULES:
-- For SAF / MediaStore / Media3 / MP3 Cut & Join controls, set actionType="open_plugin" and actionTarget strictly from: saf_open_file, saf_open_single_audio, saf_open_multiple_audio, saf_open_tree, saf_create_audio, saf_create_file, mediastore_scan, audio_preview_range, audio_play, audio_pause, audio_stop, mp3_cut_export, mp3_join_export.
-- For navigation cards/buttons, set actionType="navigate" and actionTarget to the exact target screen's layoutName (e.g. activity_import, activity_editor, activity_export, activity_settings).
-- Room Database rule: Always use Long (isPrimary: true, nullable: false) for table primary keys so KSP Room compiles cleanly.
-- Never use broad MANAGE_EXTERNAL_STORAGE. Use SAF and version-scoped permissionNotes (e.g. maxApi: 32 for legacy READ_EXTERNAL_STORAGE).
-- Design for Accessibility (48dp touch targets, scalable sp text), Localization (EN/HI/UR/AR + RTL layouts), offline-first Room storage, and Android Keystore security (automatically generated SecureStorageHelper.kt).
-- NO DUMMY FEATURES RULE: Never hardcode fake audio filenames or fake exports. Honestly list in knownLimitations any unbundled codecs, DSP rendering, payment gateways, or physics engines that require extra libraries or physical device verification.
+1. Never invent a WebView wrapper; output genuine Kotlin/Java + Material 3 XML + Room SQLite + Android SAF architecture.
+2. Organize tools cleanly into dedicated section screens (Home, Import, Editor, Effects, Preview, Export, Settings, etc.) — never dump every tool on one long screen.
+3. Wire REAL native actions with actionType="open_plugin" and actionTarget from: saf_open_file, saf_open_single_audio, saf_open_multiple_audio, saf_open_tree, saf_create_audio, saf_create_file, mediastore_scan, audio_preview_range, audio_play, audio_pause, audio_stop, mp3_cut_export, mp3_join_export.
+4. For navigation cards/buttons, set actionType="navigate" and actionTarget to the exact target layoutName (e.g. activity_editor, activity_settings).
+5. Room Database rule: Primary keys must use type Long or Int (never String/Boolean/Double with autoGenerate).
+6. Android ViewBinding rule: XML snake_case IDs (e.g. btn_convert_pick_input) MUST be referenced as camelCase in Kotlin/Java (e.g. binding.btnConvertPickInput).
+7. Google Play Protect safety rule: Never add REQUEST_INSTALL_PACKAGES, dynamic dex loading, Termux/Shizuku queries, or ACTION_MANAGE_UNKNOWN_APP_SOURCES.
+8. Accessibility & GUI quality: Ensure >=48dp touch targets, clear visual hierarchy, proper margins/padding, high contrast, readable sp text, and RTL/responsive layout support.
+9. Include version-scoped permissionNotes (avoid broad MANAGE_EXTERNAL_STORAGE), dependenciesRationale, storageStrategy, deviceCompatibility, and honest knownLimitations.
+10. NO DUMMY FEATURES RULE: Never hardcode fake audio/file lists or fake export history in sampleItems for audio/picker/export apps (leave sampleItems empty []).
 Use Material 3 component types strictly from: toolbar, text, button, input, card, image, list, tabs, switch, chip_group, fab, stat_row.
 Use actionType strictly from: none, navigate, add_record, toggle_theme, filter, share, search, open_plugin.
 Use plugins strictly from: media3, camerax, gps, bluetooth, room, notifications, biometrics, sensors.`;
 
-      const userInput = isModify
-        ? `Current App Spec (to modify):
+      const systemInstruction = isFix
+        ? `You are a Principal Android APK Debugger, Screenshot UI/UX Inspector & Repair Engineer inside Nice App Factory (FIX FROM SCREENSHOT / LOG mode).
+Your ONLY job is to inspect the user's attached screenshot(s), optional build/error log, and active Android APK project — then diagnose the exact root cause and fix it directly!
+What to inspect carefully in screenshots (be 100% honest — NEVER invent details not visible):
+- Build / Compiler / Gradle / Kotlin / Java / ViewBinding errors (e.g., unresolved reference due to snake_case vs camelCase binding field, missing resource ID, AAPT2 error, Manifest merger error).
+- Google Play Protect "Harmful app blocked" or APK install error dialogs.
+- GUI / Layout issues in newly created APKs (overlapping views, clipped text, misaligned buttons/cards, cramped spacing, low color contrast, tiny touch targets <48dp, overflowing labels, missing navigation controls).
+- Broken or missing tools inside the APK (missing SAF picker, non-working play/pause/stop, unlinked button actionTarget).
+- Logic bugs visible on screen or described in Hindi, Hinglish, or English.
+Reply in clear, helpful Hinglish (or match the user's language) for diagnosis, actionTaken, and agentSteps.
+If an active project is provided:
+- Preserve all existing working screens, tools, Room tables, plugins, and workflows while applying targeted fixes to spec!
+- When a supplied source file needs a code fix (Kotlin/Java/XML/Gradle/Manifest), return its COMPLETE corrected content inside filePatches with safe relative paths (e.g. app/src/main/res/layout/activity_main.xml). Leave filePatches as [] if only spec updates or explanation are needed.
+If no active project is provided:
+- Still provide an accurate diagnosis and agentSteps; create a clean fixed starter spec only if the user asked to rebuild or create an APK, otherwise keep spec aligned to a minimal valid AndroidProject structure representing the fix.${sharedRules}`
+        : isModify
+          ? `You are a Principal Native Android APK Engineer inside Nice App Factory (UPDATE APK mode).
+Update the selected Native Android project strictly according to the user's command (and any attached screenshot reference) in Hindi, Hinglish, or English while keeping all existing working screens, Room tables, plugins, and workflows intact.
+If screenshots are attached, inspect visible layout, styling, buttons, tools, errors, or reference UI honestly and apply the exact requested visual/tool/logic improvements to spec and (when needed) filePatches.${sharedRules}`
+          : `You are a Principal Native Android APK Engineer & Automatic Requirement Analyst inside Nice App Factory (CREATE NEW APK mode).
+Build a 100% BRAND-NEW, production-minded, standalone Native Android APK project strictly from the user's command (and any attached UI reference screenshots) in Hindi, Hinglish, or English.
+Do NOT reuse, reference, or merge any previous app.
+Automatically identify every essential tool, workflow, button, Android permission, library, Internal/SD storage need, file picker/export flow, offline capability, preview flow, and low-RAM/flagship support needed for the app's domain:
+- MP3 / Audio Editor: 7 clean sections (Home, Import, Editor, Effects, Preview, Export, Settings), media3 + room + notifications, MediaStore scan, SAF picker/multi-import/folder, start/end selection, preview-selected-section (audio_preview_range), REAL streaming MP3 frame-sync Cut (mp3_cut_export) & Join (mp3_join_export). sampleItems: [].
+- Music / Video Player, Video Editor, Photo Editor, PDF Reader/Editor, File Manager, Browser, Code Editor, E-commerce, Education, Games, or any custom domain: organize into clean focused screens plus Settings with Day/Night switch.${sharedRules}`;
+
+      const projectContextBlock = hasProject
+        ? `Active Android APK Project:
 ${JSON.stringify({
   name: activeProject.name,
   packageName: activeProject.packageName,
   summary: activeProject.summary,
+  language: activeProject.language,
   primaryColor: activeProject.primaryColor,
   secondaryColor: activeProject.secondaryColor,
   navigationType: activeProject.navigationType,
@@ -228,30 +266,73 @@ ${JSON.stringify({
   screens: activeProject.screens,
   tables: activeProject.tables,
   workflows: activeProject.workflows,
-})}
+})}`
+        : 'Active Android APK Project: (none selected yet)';
 
-User Command: "${command}"`
-        : `Target Language: ${language.toUpperCase()}
-User Command (perform full automatic requirement analysis and build a section-wise standalone Android app from scratch):
-"${command}"`;
+      const filesContextBlock =
+        safeProjectFiles.length > 0
+          ? `\nRelevant Project Source Files (${safeProjectFiles.length}):\n${JSON.stringify(safeProjectFiles)}`
+          : '';
+
+      const screenshotNote =
+        validatedScreenshots.length > 0
+          ? `\nAttached Screenshots (${validatedScreenshots.length}): ${validatedScreenshots.map((s) => s.name).join(', ')}. Carefully read all visible text, errors, layout spacing, colors, buttons, tools, and logic clues in these screenshots.`
+          : '';
+
+      const errorLogBlock = errorLog ? `\nError / Build Log:\n${errorLog}` : '';
+
+      const userInput = `${isFix || isModify ? projectContextBlock : `Target Language: ${language.toUpperCase()}`}
+${screenshotNote}${errorLogBlock}${filesContextBlock}
+
+User Request:
+${command || (validatedScreenshots.length > 0 ? 'Analyze the attached screenshot(s) carefully, diagnose every visible APK error, GUI defect, tool issue, or logic problem, and apply the real fixes.' : 'Analyze the attached error log and apply the real fixes.')}`;
+
+      const interactionInput =
+        validatedScreenshots.length > 0
+          ? [
+              ...validatedScreenshots.map((img) => ({
+                type: 'image' as const,
+                mime_type: img.mimeType,
+                data: img.dataBase64,
+              })),
+              { type: 'text' as const, text: userInput },
+            ]
+          : userInput;
 
       const interaction = await ai.interactions.create({
         model: 'gemini-helium',
         store: false,
         generation_config: { thinking_level: 'high' },
         system_instruction: systemInstruction,
-        input: userInput,
+        input: interactionInput,
         response_format: {
           type: 'text',
           mime_type: 'application/json',
           schema: {
             type: 'object',
             properties: {
-              actionTaken: { type: 'string', description: 'Short summary of what the agent built or changed' },
+              actionTaken: { type: 'string', description: 'Clear summary of what APK project/update/fix was applied' },
+              diagnosis: {
+                type: 'string',
+                description: 'Root-cause diagnosis of what was spotted in screenshot(s), build log, GUI, tools, or logic. Match user language (Hinglish/Hindi/English).',
+              },
               agentSteps: {
                 type: 'array',
                 items: { type: 'string' },
-                description: '5 concise completed engineering steps in the user language',
+                description: 'Concise completed engineering steps in user language',
+              },
+              filePatches: {
+                type: 'array',
+                description: 'Optional exact source-file fixes (complete final file contents) for Kotlin/Java/XML/Gradle/Manifest files',
+                items: {
+                  type: 'object',
+                  properties: {
+                    path: { type: 'string' },
+                    reason: { type: 'string' },
+                    content: { type: 'string' },
+                  },
+                  required: ['path', 'reason', 'content'],
+                },
               },
               spec: {
                 type: 'object',
@@ -389,17 +470,35 @@ User Command (perform full automatic requirement analysis and build a section-wi
                 ],
               },
             },
-            required: ['actionTaken', 'agentSteps', 'spec'],
+            required: ['actionTaken', 'diagnosis', 'agentSteps', 'filePatches', 'spec'],
           },
         },
       });
 
       const rawText = interaction.output_text?.trim();
       if (!rawText) {
-        throw new Error('Empty response received from Gemini Agent.');
+        throw new Error('Empty response received from Gemini APK Agent.');
       }
       const parsed = JSON.parse(rawText);
-      res.json({ mode: isModify ? 'modify' : 'create', source: 'cloud', ...parsed });
+      const safeFilePatches = (Array.isArray(parsed?.filePatches) ? parsed.filePatches : []).filter((p: any) => {
+        const fp = typeof p?.path === 'string' ? p.path.replace(/\\/g, '/').trim() : '';
+        return (
+          fp.length > 0 &&
+          !fp.startsWith('/') &&
+          !/^[A-Za-z]:/.test(fp) &&
+          !fp.split('/').some((seg: string) => seg === '..') &&
+          typeof p?.content === 'string' &&
+          p.content.length <= 200000
+        );
+      });
+
+      res.json({
+        mode,
+        source: 'cloud',
+        screenshotsAnalyzed: validatedScreenshots.length,
+        ...parsed,
+        filePatches: safeFilePatches,
+      });
     } catch (err) {
       const mapped = extractGeminiError(err);
       res.status(mapped.status).json({ error: mapped.message });

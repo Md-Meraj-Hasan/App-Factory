@@ -1,6 +1,5 @@
 import React, { useState } from 'react';
 import { AI_MODE_OPTIONS, AppSettings, ChatAiMode } from '../../services/chatStore';
-import { isNativeApk } from '../../services/aiClient';
 import { ThemePreference, UI_TOKENS, ICON_SIZES } from '../../ui/designTokens';
 import { ACTION_ICONS } from '../../ui/iconRegistry';
 
@@ -8,19 +7,16 @@ interface SettingsViewProps {
   settings: AppSettings;
   onUpdateSettings: (patch: Partial<AppSettings>) => void;
   onClearChats: () => void;
-  onOpenSection: (section: 'ai-providers' | 'file-manager' | 'github-center') => void;
+  onOpenSection: (section: 'github-center' | 'apps') => void;
   onNotify: (msg: string) => void;
 }
 
-type SettingsSection = 'general' | 'appearance' | 'workspace' | 'permissions' | 'notifications' | 'privacy' | 'about';
+type SettingsSection = 'general' | 'appearance' | 'privacy' | 'about';
 
 const SECTIONS: Array<{ id: SettingsSection; label: string }> = [
-  { id: 'general', label: 'General' },
+  { id: 'general', label: 'APK Agent' },
   { id: 'appearance', label: 'Appearance' },
-  { id: 'workspace', label: 'Workspace Preferences' },
-  { id: 'permissions', label: 'Permissions & Links' },
-  { id: 'notifications', label: 'Notifications' },
-  { id: 'privacy', label: 'Data & Privacy' },
+  { id: 'privacy', label: 'Privacy & Data' },
   { id: 'about', label: 'About' },
 ];
 
@@ -38,11 +34,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const SystemIcon = ACTION_ICONS.themeSystem;
   const TrashIcon = ACTION_ICONS.delete;
   const ArrowRightIcon = ACTION_ICONS.arrowRight;
-  const runningInApk = isNativeApk();
 
   return (
-    <div className="max-w-5xl mx-auto grid grid-cols-1 md:grid-cols-12 gap-5">
-      {/* Settings Navigation */}
+    <div className="max-w-4xl mx-auto grid grid-cols-1 md:grid-cols-12 gap-5">
       <nav className={`md:col-span-3 rounded-xl p-2 flex md:flex-col gap-1 overflow-x-auto no-scrollbar md:overflow-visible h-fit ${UI_TOKENS.surface}`}>
         {SECTIONS.map((s) => (
           <button
@@ -60,16 +54,17 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         ))}
       </nav>
 
-      {/* Active Section */}
       <div className="md:col-span-9 space-y-5">
         {section === 'general' && (
           <section className={`rounded-xl p-5 space-y-4 ${UI_TOKENS.surface}`}>
-            <h2 className="text-base font-semibold">General</h2>
+            <h2 className="text-base font-semibold text-slate-900 dark:text-[#eceef2]">
+              APK Agent Preferences
+            </h2>
             <label className="flex items-center justify-between gap-4 text-sm cursor-pointer">
               <div>
                 <div className="font-medium">Send message on Enter</div>
                 <div className="text-xs text-slate-500 dark:text-[#848d9e]">
-                  Use Shift+Enter to insert a new line in AI Chat.
+                  Use Shift+Enter for a new line inside the APK Agent prompt box.
                 </div>
               </div>
               <input
@@ -79,8 +74,22 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 className="w-4 h-4 accent-teal-600"
               />
             </label>
+            <label className="flex items-center justify-between gap-4 pt-3 border-t border-slate-200 dark:border-[#2a2f3b] text-sm cursor-pointer">
+              <div>
+                <div className="font-medium">In-app notifications</div>
+                <div className="text-xs text-slate-500 dark:text-[#848d9e]">
+                  Show confirmation alerts when APKs are created, updated, fixed, or exported.
+                </div>
+              </div>
+              <input
+                type="checkbox"
+                checked={settings.notificationsEnabled}
+                onChange={(e) => onUpdateSettings({ notificationsEnabled: e.target.checked })}
+                className="w-4 h-4 accent-teal-600"
+              />
+            </label>
             <div className="space-y-1.5 pt-3 border-t border-slate-200 dark:border-[#2a2f3b]">
-              <div className="text-xs font-medium">Default AI Chat Mode</div>
+              <div className="text-xs font-medium">Default APK Agent Mode</div>
               <select
                 value={settings.defaultAiMode}
                 onChange={(e) => onUpdateSettings({ defaultAiMode: e.target.value as ChatAiMode })}
@@ -93,12 +102,40 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 ))}
               </select>
             </div>
+            <div className="pt-3 border-t border-slate-200 dark:border-[#2a2f3b] divide-y divide-slate-200 dark:divide-[#2a2f3b] text-xs">
+              <button
+                type="button"
+                onClick={() => onOpenSection('apps')}
+                className="w-full py-2.5 flex items-center justify-between gap-3 text-left hover:text-teal-600 dark:hover:text-teal-400 cursor-pointer"
+              >
+                <div>
+                  <div className="font-semibold text-slate-900 dark:text-[#eceef2]">My APKs</div>
+                  <div className="text-slate-500 dark:text-[#848d9e]">
+                    Manage, backup, export ZIP, or switch between your APK projects.
+                  </div>
+                </div>
+                <ArrowRightIcon className={`${ICON_SIZES.sm} shrink-0`} />
+              </button>
+              <button
+                type="button"
+                onClick={() => onOpenSection('github-center')}
+                className="w-full py-2.5 flex items-center justify-between gap-3 text-left hover:text-teal-600 dark:hover:text-teal-400 cursor-pointer"
+              >
+                <div>
+                  <div className="font-semibold text-slate-900 dark:text-[#eceef2]">Build &amp; GitHub</div>
+                  <div className="text-slate-500 dark:text-[#848d9e]">
+                    Connect GitHub to trigger Play-Protect-safe cloud APK builds.
+                  </div>
+                </div>
+                <ArrowRightIcon className={`${ICON_SIZES.sm} shrink-0`} />
+              </button>
+            </div>
           </section>
         )}
 
         {section === 'appearance' && (
           <section className={`rounded-xl p-5 space-y-5 ${UI_TOKENS.surface}`}>
-            <h2 className="text-base font-semibold">Appearance</h2>
+            <h2 className="text-base font-semibold text-slate-900 dark:text-[#eceef2]">Appearance</h2>
             <div className="space-y-2">
               <div className="text-xs font-medium">Theme</div>
               <div className="inline-flex flex-wrap items-center gap-1 p-1 rounded-xl bg-slate-100 dark:bg-[#20242d] max-w-full">
@@ -132,7 +169,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               <div>
                 <div className="font-medium">Compact mode</div>
                 <div className="text-xs text-slate-500 dark:text-[#848d9e]">
-                  Slightly tighter typography and padding for smaller screens.
+                  Tighter spacing for smaller Android screens.
                 </div>
               </div>
               <input
@@ -145,89 +182,14 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           </section>
         )}
 
-        {section === 'workspace' && (
-          <section className={`rounded-xl p-5 space-y-3 text-xs ${UI_TOKENS.surface}`}>
-            <h2 className="text-base font-semibold text-slate-900 dark:text-[#eceef2]">Workspace Preferences</h2>
-            <p className="text-slate-500 dark:text-[#848d9e]">
-              All open workspace files, edits, undo history, and diffs stay preserved in shared memory while switching between Programming Workspace, File Manager, Developer Tools, and GitHub &amp; Build Center.
-            </p>
-            <p className="text-slate-500 dark:text-[#848d9e]">
-              Automatic build repair attempts are capped at <strong>3 attempts per session</strong> to avoid repeated ineffective patches.
-            </p>
-          </section>
-        )}
-
-        {section === 'permissions' && (
-          <section className={`rounded-xl p-5 space-y-3 text-xs ${UI_TOKENS.surface}`}>
-            <h2 className="text-base font-semibold">Dedicated Configuration Sections</h2>
-            <p className="text-slate-500 dark:text-[#848d9e]">
-              To keep Settings focused and avoid duplicated controls, manage external integrations in their dedicated top-level pages:
-            </p>
-            <div className="divide-y divide-slate-200 dark:divide-[#2a2f3b] pt-1">
-              {[
-                {
-                  id: 'ai-providers' as const,
-                  title: 'AI Providers',
-                  desc: 'Gemini, DeepSeek, OpenAI, OpenRouter, Groq, fallback routing, usage stats, and offline Ollama/llama.cpp.',
-                },
-                {
-                  id: 'file-manager' as const,
-                  title: 'File Manager',
-                  desc: runningInApk
-                    ? 'Android SAF folder permissions, read/write verification, importing, and exporting.'
-                    : 'Workspace folder access, browser file permissions, importing, and exporting.',
-                },
-                {
-                  id: 'github-center' as const,
-                  title: 'GitHub & Build Center',
-                  desc: 'GitHub OAuth sign-in, repository selection, Actions build history, APK artifacts, and logs.',
-                },
-              ].map((link) => (
-                <button
-                  key={link.id}
-                  type="button"
-                  onClick={() => onOpenSection(link.id)}
-                  className="w-full py-3 flex items-center justify-between gap-3 text-left hover:text-teal-600 dark:hover:text-teal-400 cursor-pointer"
-                >
-                  <div>
-                    <div className="font-semibold text-slate-900 dark:text-[#eceef2]">{link.title}</div>
-                    <div className="text-slate-500 dark:text-[#848d9e] mt-0.5">{link.desc}</div>
-                  </div>
-                  <ArrowRightIcon className={`${ICON_SIZES.sm} shrink-0`} />
-                </button>
-              ))}
-            </div>
-          </section>
-        )}
-
-        {section === 'notifications' && (
-          <section className={`rounded-xl p-5 space-y-3 ${UI_TOKENS.surface}`}>
-            <h2 className="text-base font-semibold">Notifications</h2>
-            <label className="flex items-center justify-between gap-4 text-sm cursor-pointer">
-              <div>
-                <div className="font-medium">Show in-app toast notices</div>
-                <div className="text-xs text-slate-500 dark:text-[#848d9e]">
-                  Displays save confirmations, build status alerts, and permission warnings.
-                </div>
-              </div>
-              <input
-                type="checkbox"
-                checked={settings.notificationsEnabled}
-                onChange={(e) => onUpdateSettings({ notificationsEnabled: e.target.checked })}
-                className="w-4 h-4 accent-teal-600"
-              />
-            </label>
-          </section>
-        )}
-
         {section === 'privacy' && (
           <section className={`rounded-xl p-5 space-y-4 ${UI_TOKENS.surface}`}>
-            <h2 className="text-base font-semibold">Data &amp; Privacy</h2>
+            <h2 className="text-base font-semibold text-slate-900 dark:text-[#eceef2]">Privacy &amp; Temporary Screenshots</h2>
             <label className="flex items-center justify-between gap-4 text-sm cursor-pointer">
               <div>
-                <div className="font-medium">Auto-delete temporary attachments</div>
+                <div className="font-medium">Auto-delete temporary screenshots</div>
                 <div className="text-xs text-slate-500 dark:text-[#848d9e]">
-                  Removes temporary screenshots and uploads when sessions end or expire.
+                  Screenshots sent for APK error, GUI, or logic fixes are never stored in browser history and are cleaned up automatically.
                 </div>
               </div>
               <input
@@ -245,10 +207,10 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   className={UI_TOKENS.btnDanger}
                 >
                   <TrashIcon className={ICON_SIZES.xs} />
-                  <span>Clear all chat history</span>
+                  <span>Clear all APK Agent chats</span>
                 </button>
               ) : (
-                <div className="flex items-center gap-2 text-xs">
+                <div className="flex flex-wrap items-center gap-2 text-xs">
                   <span className="text-red-600 dark:text-red-400">Delete all saved conversations?</span>
                   <button
                     type="button"
@@ -275,9 +237,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
         {section === 'about' && (
           <section className={`rounded-xl p-5 space-y-2 text-xs ${UI_TOKENS.surface}`}>
-            <h2 className="text-base font-semibold text-slate-900 dark:text-[#eceef2]">About Nice App Factory</h2>
+            <h2 className="text-base font-semibold text-slate-900 dark:text-[#eceef2]">Nice App Factory — APK Agent</h2>
             <p className="text-slate-600 dark:text-[#9ca3af]">
-              Android APK Generator &amp; AI Development Platform organized into focused sections with a shared workspace, unified Universal Editor, multi-provider server routing, and GitHub Actions cloud builds.
+              Focused AI agent exclusively for creating new Android APKs, updating existing APKs, and fixing build errors, GUI defects, tool issues, or logic bugs from uploaded screenshots and logs.
             </p>
             <div className="font-mono text-[11px] text-slate-500 dark:text-[#848d9e] pt-2">
               Package ID: com.niceappfactory.studio · Web &amp; Capacitor 8 Android
