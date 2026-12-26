@@ -247,8 +247,11 @@ Build a 100% BRAND-NEW, production-minded, standalone Native Android APK project
 Do NOT reuse, reference, or merge any previous app.
 Automatically identify every essential tool, workflow, button, Android permission, library, Internal/SD storage need, file picker/export flow, offline capability, preview flow, and low-RAM/flagship support needed for the app's domain:
 - MP3 / Audio Editor: 7 clean sections (Home, Import, Editor, Effects, Preview, Export, Settings), media3 + room + notifications, MediaStore scan, SAF picker/multi-import/folder, start/end selection, preview-selected-section (audio_preview_range), REAL streaming MP3 frame-sync Cut (mp3_cut_export) & Join (mp3_join_export). sampleItems: [].
-- Excel / Spreadsheet / Table / Ledger: Follow the MOBILE-EXCEL gold standard (50×26 grid A–Z, + add row, dependency-based formulas, data validation, conditional formatting, 20-step undo/redo, CSV/XLSX SAF import/export, native PdfDocument export, dark mode + WCAG contrast, edit-session token + predictive Back).
-- Music / Video Player, Video Editor, Photo Editor, PDF Reader/Editor, File Manager, Browser, Code Editor, E-commerce, Education, Games, or any custom domain: organize into clean focused screens plus Settings with Day/Night switch.${sharedRules}`;
+- Excel / Spreadsheet / Table / Ledger: Follow MOBILE-EXCEL gold standard (50×26 grid A–Z, + add row, dependency-based formulas, data validation, conditional formatting, 20-step undo/redo, CSV/XLSX SAF import/export, native PdfDocument export, dark mode + WCAG contrast, edit-session token + predictive Back).
+- Quran / Book / Reader / Offline Library: Follow Nice-Al-Quran gold standard (versioned bundled SQLite in assets with atomic .new + PRAGMA integrity_check upgrade, private SharedPreferences bookmark store with range validation, app-scoped DownloadManager offline audio in getExternalFilesDir(DIRECTORY_MUSIC), foreground MediaPlayer Service with NotificationChannel & STOP_FOREGROUND_REMOVE).
+- Video / Music Player: Follow video-player gold standard (Media3 ExoPlayer + MediaSessionService with onTaskRemoved stop/cleanup, once-at-first-use version-scoped READ_MEDIA_VIDEO/AUDIO vs READ_EXTERNAL_STORAGE maxSdkVersion 32, fast MediaStore VOLUME_EXTERNAL scan, safe ACTION_SEND + ClipData share).
+- Board / Casual Game (e.g. Ludo, Chess, Quiz): Follow MYLUDO gold standard (deterministic rules & regression tests, responsive layout, bundled offline SFX, crisp multi-density launcher icons).
+- Any other domain: organize into clean focused screens plus Settings with Day/Night switch and matching storage layer.${sharedRules}`;
 
       const projectContextBlock = hasProject
         ? `Active Android APK Project:
