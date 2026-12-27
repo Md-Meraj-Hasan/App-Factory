@@ -47,6 +47,7 @@ import {
 
 import type { ServerAiProviderId } from './server/aiProviders.ts';
 import { MOBILE_EXCEL_AGENT_TRAINING } from './server/mobileExcelBlueprint.ts';
+import { withGeminiRetry } from './server/geminiRetry.ts';
 
 const PORT = Number(process.env.PORT) || 3000;
 const ROOT_DIR = process.cwd();
@@ -1287,7 +1288,7 @@ ${prompt}`;
           let modelLabel: string = providerId;
           if (providerId === 'gemini') {
             const ai = getGeminiClient();
-            const interaction = await ai.interactions.create({
+            const interaction = await withGeminiRetry(() => ai.interactions.create({
               model: 'gemini-helium',
               store: false,
               generation_config: { thinking_level: 'high' },
@@ -1334,7 +1335,7 @@ ${prompt}`;
                   required: ['summary', 'chosenStack', 'issues', 'changes', 'notes'],
                 },
               },
-            });
+            }));
             rawText = interaction.output_text?.trim() || '';
             if (!rawText) throw new Error('Empty response received from Gemini Programming Assistant.');
             recordProviderUsage('gemini', { ok: true, latencyMs: Date.now() - t0 });
