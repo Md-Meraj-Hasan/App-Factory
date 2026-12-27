@@ -2010,6 +2010,53 @@ ${prompt}`;
     }
   });
 
+  // Persist the user's explicit repository choice in their OAuth session.
+  app.post('/api/cloud-build/select-repo', async (req, res) => {
+    const auth = resolveBuildAuth(req);
+    if (!auth || auth.source !== 'oauth' || !auth.sid) {
+      res.status(401).json({ error: 'A connected GitHub OAuth session is required to select a repository.' });
+      return;
+    }
+    if (!isAllowedRequestOrigin(req.headers.origin)) {
+      res.status(403).json({ error: 'Forbidden origin' });
+      return;
+    }
+    const repo = typeof req.body?.repo === 'string' ? req.body.repo.trim() : '';
+    if (!repo) {
+      setGithubSessionRepo(auth.sid, '');
+      res.json({ ok: true, selectedRepo: null });
+      return;
+    }
+    if (!isValidRepoName(repo)) {
+      res.status(400).json({ error: 'Invalid repository name. Expected owner/repository.' });
+      return;
+    }
+    try {
+      const repoRes = await githubApiFetch(auth.token, `/repos/${repo}`);
+      if (!repoRes.ok) {
+        res.status(repoRes.status === 401 || repoRes.status === 403 || repoRes.status === 404 ? repoRes.status : 502).json({
+          error: repoRes.status === 404
+            ? 'Repository not found or this GitHub account has no access.'
+            : repoRes.status === 403
+              ? 'GitHub denied access to this repository.'
+              : repoRes.status === 401
+                ? 'GitHub session expired. Reconnect GitHub.'
+                : `Could not verify repository access (HTTP ${repoRes.status}).`,
+        });
+        return;
+      }
+      const data = (await repoRes.json()) as { full_name?: string; permissions?: { pull?: boolean; push?: boolean } };
+      if (!data.permissions?.pull || !data.permissions?.push) {
+        res.status(403).json({ error: 'Repository requires both read and write (push) access.' });
+        return;
+      }
+      setGithubSessionRepo(auth.sid, data.full_name || repo);
+      res.json({ ok: true, selectedRepo: data.full_name || repo });
+    } catch {
+      res.status(502).json({ error: 'Could not reach GitHub API to verify repository access.' });
+    }
+  });
+
   // Automatically create a dedicated build repository (and install workflow) so user never uploads ZIPs
   app.post('/api/cloud-build/ensure-repo', async (req, res) => {
     const auth = resolveBuildAuth(req);
