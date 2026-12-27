@@ -24,6 +24,7 @@ import { ChatWorkspaceView } from './components/chat/ChatWorkspaceView';
 import { UnifiedContextMenu } from './components/universal';
 import { ProjectsManagerView } from './components/factory/SecurityProjectsView';
 import { GitHubBuildCenterView } from './components/factory/GitHubBuildCenterView';
+import { GitHubDeviceFlowState } from './components/chat/GitHubIntegrationView';
 import { SettingsView } from './components/factory/SettingsView';
 
 const STORAGE_KEY_PROJECTS = 'nice_app_factory_agent_projects_v2';
@@ -93,17 +94,14 @@ export default function App() {
   const [toast, setToast] = useState<string | null>(null);
   const [githubUser, setGithubUser] = useState<string | null>(null);
   const [connectingGithub, setConnectingGithub] = useState(false);
-  const [deviceLogin, setDeviceLogin] = useState<{
-    flowId: string;
-    userCode: string;
-    verificationUri: string;
-    expiresAt: number;
-  } | null>(null);
+  const [deviceFlow, setDeviceFlow] = useState<GitHubDeviceFlowState | null>(null);
+  const [deviceFlowError, setDeviceFlowError] = useState<string | null>(null);
+  const [startingDeviceFlow, setStartingDeviceFlow] = useState(false);
 
-  const devicePollRef = useRef<number | null>(null);
-  const deviceFlowIdRef = useRef<string | null>(null);
   const oauthPopupRef = useRef<Window | null>(null);
   const oauthPollRef = useRef<number | null>(null);
+  const devicePollTimerRef = useRef<number | null>(null);
+  const devicePollActiveRef = useRef(false);
   const nativeOAuthTicketRef = useRef<string | null>(null);
 
   const activeProject = useMemo(
@@ -195,6 +193,16 @@ export default function App() {
       oauthPollRef.current = null;
     }
   };
+
+  const stopDeviceFlowPoll = useCallback(() => {
+    devicePollActiveRef.current = false;
+    if (devicePollTimerRef.current !== null) {
+      window.clearTimeout(devicePollTimerRef.current);
+      devicePollTimerRef.current = null;
+    }
+  }, []);
+
+  useEffect(() => () => stopDeviceFlowPoll(), [stopDeviceFlowPoll]);
 
   const checkGithubStatus = useCallback(async () => {
     const res = await getApiJson<{ connected: boolean; user: { login: string } | null }>('/api/auth/status');
@@ -292,177 +300,145 @@ export default function App() {
     };
   }, [checkGithubStatus]);
 
-  const stopDevicePolling = () => {
-    if (devicePollRef.current !== null) {
-      window.clearTimeout(devicePollRef.current);
-      devicePollRef.current = null;
-    }
-  };
-
-  const pollDeviceLogin = async (flowId: string, expiresAt: number) => {
-    if (deviceFlowIdRef.current !== flowId) return;
-
-    try {
-      const response = await fetch(getApiUrl('/api/auth/device/poll'), {
-        method: 'POST',
-        credentials: 'include',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ flowId }),
-      });
-      const payload = await response.json().catch(() => ({}));
-
-      if (deviceFlowIdRef.current !== flowId) return;
-
-      if (payload?.status === 'complete' && response.ok) {
-        stopDevicePolling();
-        deviceFlowIdRef.current = null;
-        setDeviceLogin(null);
-        setGithubUser(payload?.user?.login || null);
-        setConnectingGithub(false);
-        await Browser.close().catch(() => undefined);
-        setToast('GitHub connected successfully.');
-        void checkGithubStatus();
-        return;
-      }
-
-      if (payload?.status === 'pending' && (response.status === 202 || response.status === 429)) {
-        const retrySeconds = Math.max(2, Math.min(60, Number(payload.retryAfter) || 5));
-        const remaining = expiresAt - Date.now();
-        if (remaining <= 0) {
-          throw new Error('GitHub device code expired. Please connect again.');
+  const scheduleDevicePoll = useCallback(
+    (flowId: string, intervalSec: number) => {
+      if (!devicePollActiveRef.current) return;
+      devicePollTimerRef.current = window.setTimeout(async () => {
+        if (!devicePollActiveRef.current) return;
+        try {
+          const resp = await fetch(getApiUrl('/api/auth/device/poll'), {
+            method: 'POST',
+            credentials: 'include',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ flowId }),
+          });
+          const payload = (await resp.json().catch(() => ({}))) as {
+            status?: string;
+            interval?: number;
+            error?: string;
+            user?: { login?: string };
+          };
+          if (!devicePollActiveRef.current) return;
+          if (payload.status === 'connected') {
+            stopDeviceFlowPoll();
+            setDeviceFlow(null);
+            setDeviceFlowError(null);
+            setConnectingGithub(false);
+            setGithubUser(payload.user?.login || null);
+            await Browser.close().catch(() => undefined);
+            setToast('GitHub connected successfully.');
+            void checkGithubStatus();
+            return;
+          }
+          if (payload.status === 'pending') {
+            scheduleDevicePoll(flowId, Math.max(5, Number(payload.interval) || intervalSec));
+            return;
+          }
+          stopDeviceFlowPoll();
+          setDeviceFlow(null);
+          setConnectingGithub(false);
+          setDeviceFlowError(payload.error || 'GitHub Device Flow failed. Please try again.');
+        } catch {
+          if (devicePollActiveRef.current) {
+            scheduleDevicePoll(flowId, Math.max(8, intervalSec));
+          }
         }
-        devicePollRef.current = window.setTimeout(
-          () => void pollDeviceLogin(flowId, expiresAt),
-          Math.min(retrySeconds * 1000, remaining)
-        );
-        return;
-      }
+      }, Math.max(5, intervalSec) * 1000);
+    },
+    [checkGithubStatus, stopDeviceFlowPoll]
+  );
 
-      throw new Error(payload?.error || 'GitHub authorization failed.');
-    } catch (err) {
-      if (deviceFlowIdRef.current !== flowId) return;
-
-      const remaining = expiresAt - Date.now();
-      if (remaining > 0) {
-        devicePollRef.current = window.setTimeout(
-          () => void pollDeviceLogin(flowId, expiresAt),
-          Math.min(5000, remaining)
-        );
-        setToast('Connection interrupted. Retrying GitHub login...');
-        return;
-      }
-
-      stopDevicePolling();
-      deviceFlowIdRef.current = null;
-      setDeviceLogin(null);
-      setConnectingGithub(false);
-      await Browser.close().catch(() => undefined);
-      setToast('GitHub device code expired. Please connect again.');
-    }
-  };
-
-  const cancelDeviceLogin = async () => {
-    const flowId = deviceFlowIdRef.current;
-    stopDevicePolling();
-    deviceFlowIdRef.current = null;
-    setDeviceLogin(null);
+  const handleCancelDeviceFlow = useCallback(() => {
+    stopDeviceFlowPoll();
+    setDeviceFlow(null);
+    setDeviceFlowError(null);
     setConnectingGithub(false);
-    if (flowId) {
-      await fetch(getApiUrl('/api/auth/device/cancel'), {
-        method: 'POST',
-        credentials: 'include',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ flowId }),
-      }).catch(() => undefined);
-    }
-    await Browser.close().catch(() => undefined);
-  };
+  }, [stopDeviceFlowPoll]);
 
-  const copyDeviceCode = async () => {
-    if (!deviceLogin?.userCode) return;
-    try {
-      await navigator.clipboard.writeText(deviceLogin.userCode);
-      setToast('GitHub verification code copied.');
-    } catch {
-      const input = document.createElement('textarea');
-      input.value = deviceLogin.userCode;
-      input.style.position = 'fixed';
-      input.style.opacity = '0';
-      document.body.appendChild(input);
-      input.select();
-      const copied = document.execCommand('copy');
-      input.remove();
-      setToast(copied ? 'GitHub verification code copied.' : 'Could not copy code. Please copy it manually.');
+  const handleOpenDevicePage = useCallback(async (url: string) => {
+    if (isNativeApk()) {
+      await Browser.open({ url, presentationStyle: 'fullscreen' }).catch(() => {
+        setToast(`Open ${url} in your browser and enter the code.`);
+      });
+      return;
     }
-  };
-
-  useEffect(() => {
-    return () => {
-      stopDevicePolling();
-      deviceFlowIdRef.current = null;
-    };
+    window.open(url, '_blank', 'noopener,noreferrer');
   }, []);
 
-  const handleConnectGithub = async () => {
+  const handleStartGithubDeviceFlow = useCallback(async () => {
     if (githubUser) {
       navigateToSection('github-center');
       return;
     }
-
+    stopDeviceFlowPoll();
+    setDeviceFlowError(null);
+    setStartingDeviceFlow(true);
     setConnectingGithub(true);
-
-    if (isNativeApk()) {
-      try {
-        const response = await fetch(getApiUrl('/api/auth/device/start'), {
-          method: 'POST',
-          credentials: 'include',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({}),
-        });
-        const payload = await response.json().catch(() => ({}));
-        if (!response.ok || !payload?.flowId || !payload?.userCode || !payload?.verificationUri) {
-          throw new Error(payload?.error || 'Could not start GitHub device login.');
-        }
-
-        const flow = {
-          flowId: payload.flowId as string,
-          userCode: payload.userCode as string,
-          verificationUri: payload.verificationUri as string,
-          expiresAt: Date.now() + Math.max(60, Number(payload.expiresIn) || 900) * 1000,
-        };
-
-        deviceFlowIdRef.current = flow.flowId;
-        setDeviceLogin(flow);
-
-        const intervalSeconds = Math.max(2, Math.min(60, Number(payload.interval) || 5));
-        devicePollRef.current = window.setTimeout(
-          () => void pollDeviceLogin(flow.flowId, flow.expiresAt),
-          intervalSeconds * 1000
+    navigateToSection('github-center');
+    try {
+      const resp = await fetch(getApiUrl('/api/auth/device/start'), {
+        method: 'POST',
+        credentials: 'include',
+        headers: { 'Content-Type': 'application/json' },
+      });
+      const payload = (await resp.json().catch(() => ({}))) as {
+        ok?: boolean;
+        flowId?: string;
+        userCode?: string;
+        verificationUri?: string;
+        expiresIn?: number;
+        interval?: number;
+        error?: string;
+      };
+      if (!resp.ok || !payload.flowId || !payload.userCode) {
+        setConnectingGithub(false);
+        setDeviceFlowError(
+          payload.error || 'Could not start GitHub Device Flow. Check backend server URL or enable Device Flow in GitHub OAuth settings.'
         );
-
-        await Browser.open({
-          url: flow.verificationUri,
-          presentationStyle: 'fullscreen',
-        });
-      } catch (err) {
-        if (deviceFlowIdRef.current) {
-          await cancelDeviceLogin();
-        } else {
-          setConnectingGithub(false);
-        }
-        setToast(err instanceof Error ? err.message : 'Could not start GitHub device login.');
+        return;
       }
+      const nextFlow: GitHubDeviceFlowState = {
+        flowId: payload.flowId,
+        userCode: payload.userCode,
+        verificationUri: payload.verificationUri || 'https://github.com/login/device',
+        expiresIn: payload.expiresIn || 900,
+        interval: payload.interval || 5,
+      };
+      setDeviceFlow(nextFlow);
+      devicePollActiveRef.current = true;
+      scheduleDevicePoll(nextFlow.flowId, nextFlow.interval);
+      setToast(`Code ready: ${nextFlow.userCode}. Tap Copy & Open GitHub.`);
+    } catch {
+      setConnectingGithub(false);
+      setDeviceFlowError('Could not reach backend server to generate a GitHub sign-in code.');
+    } finally {
+      setStartingDeviceFlow(false);
+    }
+  }, [githubUser, navigateToSection, scheduleDevicePoll, stopDeviceFlowPoll]);
+
+  const handleConnectGithubBrowser = async () => {
+    if (githubUser) {
+      navigateToSection('github-center');
       return;
     }
-
-    const res = await getApiJson<{ url: string }>('/api/auth/url');
+    setConnectingGithub(true);
+    const nativeClient = isNativeApk();
+    const res = await getApiJson<{ url: string }>(nativeClient ? '/api/auth/url?platform=native' : '/api/auth/url');
     if (!res.ok) {
       setConnectingGithub(false);
       navigateToSection('github-center');
       setToast(res.fallbackToLocal ? 'Backend server unreachable for GitHub sign-in.' : res.error);
       return;
     }
-
+    if (nativeClient) {
+      try {
+        await Browser.open({ url: res.data.url, presentationStyle: 'fullscreen' });
+      } catch (err) {
+        setConnectingGithub(false);
+        setToast(err instanceof Error ? err.message : 'Could not open browser for GitHub sign-in.');
+      }
+      return;
+    }
     const popup = window.open(res.data.url, 'github_oauth_popup', 'width=600,height=700');
     if (!popup) {
       setConnectingGithub(false);
@@ -478,6 +454,16 @@ export default function App() {
       setConnectingGithub(false);
       void checkGithubStatus();
     }, 500);
+  };
+
+  // On native Android APK, default to GitHub Device Flow so Chrome opens official github.com/login/device
+  // instead of a callback redirect on the flagged Render subdomain.
+  const handleConnectGithub = async () => {
+    if (isNativeApk()) {
+      await handleStartGithubDeviceFlow();
+      return;
+    }
+    await handleConnectGithubBrowser();
   };
 
   // Conversation actions
@@ -1076,7 +1062,13 @@ export default function App() {
                 <GitHubBuildCenterView
                   activeProject={activeProject}
                   onUpdateProject={handleUpdateProject}
-                  onConnectGithub={() => void handleConnectGithub()}
+                  onConnectGithub={() => void handleConnectGithubBrowser()}
+                  onConnectGithubDevice={() => void handleStartGithubDeviceFlow()}
+                  onCancelDeviceFlow={handleCancelDeviceFlow}
+                  onOpenDevicePage={(url) => void handleOpenDevicePage(url)}
+                  deviceFlow={deviceFlow}
+                  deviceFlowError={deviceFlowError}
+                  startingDeviceFlow={startingDeviceFlow}
                   onFixInAgent={handleFixInAgent}
                   onNotify={notify}
                 />
@@ -1094,56 +1086,6 @@ export default function App() {
             </main>
           )}
         </div>
-
-        {deviceLogin && (
-          <div className="fixed inset-0 z-[60] flex items-center justify-center bg-black/60 p-4">
-            <div
-              role="dialog"
-              aria-modal="true"
-              aria-labelledby="github-device-title"
-              className="w-full max-w-sm rounded-2xl border border-slate-200 dark:border-[#303746] bg-white dark:bg-[#181b22] p-5 shadow-2xl"
-            >
-              <h2 id="github-device-title" className="text-base font-semibold text-slate-900 dark:text-white">
-                Connect GitHub
-              </h2>
-              <p className="mt-2 text-sm text-slate-600 dark:text-slate-300">
-                Open GitHub verification and enter this one-time code:
-              </p>
-              <div className="mt-4 rounded-xl bg-slate-100 dark:bg-[#242a35] px-4 py-3 text-center">
-                <div className="text-2xl font-bold tracking-[0.2em] text-slate-900 dark:text-white">
-                  {deviceLogin.userCode}
-                </div>
-              </div>
-              <button
-                type="button"
-                onClick={() => void copyDeviceCode()}
-                className="mt-3 w-full rounded-xl bg-blue-600 px-4 py-2.5 text-sm font-semibold text-white hover:bg-blue-700"
-              >
-                Copy Code
-              </button>
-              <button
-                type="button"
-                onClick={() => void Browser.open({
-                  url: deviceLogin.verificationUri,
-                  presentationStyle: 'fullscreen',
-                })}
-                className="mt-2 w-full rounded-xl border border-slate-300 dark:border-[#3a4352] px-4 py-2.5 text-sm font-medium text-slate-800 dark:text-slate-200"
-              >
-                Open GitHub Verification
-              </button>
-              <p className="mt-3 text-center text-xs text-slate-500 dark:text-slate-400">
-                Waiting for GitHub authorization…
-              </p>
-              <button
-                type="button"
-                onClick={() => void cancelDeviceLogin()}
-                className="mt-3 w-full rounded-xl px-4 py-2 text-sm font-medium text-red-600 hover:bg-red-50 dark:hover:bg-red-950/30"
-              >
-                Cancel
-              </button>
-            </div>
-          </div>
-        )}
 
         {toast && (
           <div className="fixed bottom-4 right-3 sm:right-5 left-3 sm:left-auto max-w-sm z-50 flex items-center gap-2 px-3.5 py-2.5 rounded-xl bg-slate-900 dark:bg-[#232833] border border-slate-700 text-white text-xs font-medium shadow-lg">

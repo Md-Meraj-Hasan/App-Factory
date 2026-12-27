@@ -5,17 +5,14 @@ const MAX_PENDING_STATES = 1000;
 const SESSION_TTL_MS = 7 * 24 * 60 * 60 * 1000; // 7 days
 const MAX_SESSIONS = 5000;
 const NATIVE_TICKET_TTL_MS = 2 * 60 * 1000;
-const MAX_DEVICE_FLOWS = 1000;
-
-export interface GithubDeviceFlowEntry {
-  deviceCode: string;
-  userCode: string;
-  verificationUri: string;
-  expiresAt: number;
-  intervalSeconds: number;
-  nextPollAt: number;
-}
+const MAX_DEVICE_FLOWS = 500;
 const nativeTickets = new Map<string, { session: Omit<GithubSessionEntry, 'expiresAt'>; expiresAt: number }>();
+
+interface DeviceFlowEntry {
+  deviceCode: string;
+  intervalSec: number;
+  expiresAt: number;
+}
 
 interface PendingStateEntry {
   nonceHash: string;
@@ -34,7 +31,7 @@ export interface GithubSessionEntry {
 const globalStore = globalThis as typeof globalThis & {
   __oauthPendingStates?: Map<string, PendingStateEntry>;
   __oauthSessions?: Map<string, GithubSessionEntry>;
-  __oauthDeviceFlows?: Map<string, GithubDeviceFlowEntry>;
+  __oauthDeviceFlows?: Map<string, DeviceFlowEntry>;
 };
 
 const pendingStates = (globalStore.__oauthPendingStates ??= new Map());
@@ -148,6 +145,48 @@ export function consumeNativeOAuthTicket(ticket: string | undefined): Omit<Githu
   return entry.session;
 }
 
+export function createDeviceFlow(deviceCode: string, expiresInSec: number, intervalSec: number): string {
+  const now = Date.now();
+  for (const [key, entry] of deviceFlows.entries()) {
+    if (entry.expiresAt <= now) deviceFlows.delete(key);
+  }
+  while (deviceFlows.size >= MAX_DEVICE_FLOWS) {
+    const oldestKey = deviceFlows.keys().next().value;
+    if (!oldestKey) break;
+    deviceFlows.delete(oldestKey);
+  }
+  const flowId = crypto.randomBytes(24).toString('hex');
+  const ttlMs = Math.max(60, Math.min(1800, Number(expiresInSec) || 900)) * 1000;
+  deviceFlows.set(flowId, {
+    deviceCode,
+    intervalSec: Math.max(5, Math.min(30, Number(intervalSec) || 5)),
+    expiresAt: now + ttlMs,
+  });
+  return flowId;
+}
+
+export function getDeviceFlow(flowId: string | undefined): DeviceFlowEntry | null {
+  if (!flowId) return null;
+  const entry = deviceFlows.get(flowId);
+  if (!entry) return null;
+  if (entry.expiresAt <= Date.now()) {
+    deviceFlows.delete(flowId);
+    return null;
+  }
+  return entry;
+}
+
+export function updateDeviceFlowInterval(flowId: string, intervalSec: number): void {
+  const entry = deviceFlows.get(flowId);
+  if (entry) {
+    entry.intervalSec = Math.max(5, Math.min(60, intervalSec));
+  }
+}
+
+export function deleteDeviceFlow(flowId: string | undefined): void {
+  if (flowId) deviceFlows.delete(flowId);
+}
+
 export function saveGithubSession(
   sessionId: string,
   data: { accessToken: string; login: string; avatarUrl: string; selectedRepo?: string | null }
@@ -190,81 +229,6 @@ export function setGithubSessionRepo(sessionId: string | undefined, repo: string
 
 export function deleteGithubSession(sessionId: string | undefined): void {
   if (sessionId) sessions.delete(sessionId);
-}
-
-export function createGithubDeviceFlow(data: {
-  deviceCode: string;
-  userCode: string;
-  verificationUri: string;
-  expiresIn: number;
-  intervalSeconds: number;
-}): string {
-  const now = Date.now();
-
-  for (const [key, entry] of deviceFlows.entries()) {
-    if (entry.expiresAt <= now) deviceFlows.delete(key);
-  }
-
-  while (deviceFlows.size >= MAX_DEVICE_FLOWS) {
-    const oldestKey = deviceFlows.keys().next().value;
-    if (!oldestKey) break;
-    deviceFlows.delete(oldestKey);
-  }
-
-  const flowId = crypto.randomBytes(32).toString('hex');
-  const intervalSeconds = Math.max(1, Math.min(60, Math.floor(data.intervalSeconds)));
-  const expiresIn = Math.max(60, Math.min(1800, Math.floor(data.expiresIn)));
-
-  deviceFlows.set(flowId, {
-    deviceCode: data.deviceCode,
-    userCode: data.userCode,
-    verificationUri: data.verificationUri,
-    expiresAt: now + expiresIn * 1000,
-    intervalSeconds,
-    nextPollAt: now + intervalSeconds * 1000,
-  });
-
-  return flowId;
-}
-
-export function getGithubDeviceFlow(flowId: string | undefined): GithubDeviceFlowEntry | null {
-  if (!flowId) return null;
-  const entry = deviceFlows.get(flowId);
-  if (!entry) return null;
-  if (entry.expiresAt <= Date.now()) {
-    deviceFlows.delete(flowId);
-    return null;
-  }
-  return entry;
-}
-
-export function markGithubDeviceFlowPolled(
-  flowId: string,
-  now = Date.now()
-): { allowed: boolean; retryAfter: number } | null {
-  const entry = getGithubDeviceFlow(flowId);
-  if (!entry) return null;
-
-  if (now < entry.nextPollAt) {
-    return {
-      allowed: false,
-      retryAfter: Math.max(1, Math.ceil((entry.nextPollAt - now) / 1000)),
-    };
-  }
-
-  entry.nextPollAt = now + entry.intervalSeconds * 1000;
-  return { allowed: true, retryAfter: 0 };
-}
-
-export function slowDownGithubDeviceFlow(flowId: string): void {
-  const entry = getGithubDeviceFlow(flowId);
-  if (!entry) return;
-  entry.intervalSeconds = Math.min(60, entry.intervalSeconds + 5);
-  entry.nextPollAt = Date.now() + entry.intervalSeconds * 1000;
-}
-
-export function deleteGithubDeviceFlow(flowId: string | undefined): void {
-  if (flowId) deviceFlows.delete(flowId);
 }
 
 export function renderOAuthCallbackHtml(success: boolean, errorMessage?: string): string {

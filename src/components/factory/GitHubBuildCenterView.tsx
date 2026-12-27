@@ -1,11 +1,13 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { AndroidProject } from '../../types/factory';
-import { getApiJson } from '../../services/aiClient';
+import { getApiJson, getApiUrl } from '../../services/aiClient';
 import { BuildStatusCard } from '../chat/BuildStatusCard';
-import { GitHubIntegrationView } from '../chat/GitHubIntegrationView';
+import { GitHubDeviceFlowState, GitHubIntegrationView } from '../chat/GitHubIntegrationView';
 import { RepairView } from './RepairView';
 import { ICON_SIZES, UI_TOKENS } from '../../ui/designTokens';
 import { ACTION_ICONS } from '../../ui/iconRegistry';
+
+const SELECTED_REPO_STORAGE_KEY = 'nice_app_factory_selected_repo_v1';
 
 type CenterTab = 'overview' | 'repair';
 
@@ -13,6 +15,12 @@ interface GitHubBuildCenterViewProps {
   activeProject: AndroidProject | null;
   onUpdateProject: (updated: AndroidProject) => void;
   onConnectGithub: () => void;
+  onConnectGithubDevice?: () => void;
+  onCancelDeviceFlow?: () => void;
+  onOpenDevicePage?: (url: string, userCode: string) => void;
+  deviceFlow?: GitHubDeviceFlowState | null;
+  deviceFlowError?: string | null;
+  startingDeviceFlow?: boolean;
   onFixInAgent?: (logText: string) => void;
   onNotify: (msg: string) => void;
 }
@@ -21,33 +29,118 @@ export const GitHubBuildCenterView: React.FC<GitHubBuildCenterViewProps> = ({
   activeProject,
   onUpdateProject,
   onConnectGithub,
+  onConnectGithubDevice,
+  onCancelDeviceFlow,
+  onOpenDevicePage,
+  deviceFlow,
+  deviceFlowError,
+  startingDeviceFlow,
   onFixInAgent,
   onNotify,
 }) => {
   const [tab, setTab] = useState<CenterTab>('overview');
   const [repos, setRepos] = useState<Array<{ fullName: string; isPrivate: boolean; defaultBranch: string }>>([]);
-  const [selectedRepo, setSelectedRepo] = useState<string>(activeProject?.githubRepo || '');
+  const [loadingRepos, setLoadingRepos] = useState(false);
+  const [creatingRepo, setCreatingRepo] = useState(false);
+  const [selectedRepo, setSelectedRepo] = useState<string>(() => {
+    if (activeProject?.githubRepo) return activeProject.githubRepo;
+    try {
+      return localStorage.getItem(SELECTED_REPO_STORAGE_KEY) || '';
+    } catch {
+      return '';
+    }
+  });
+  const selectedRepoRef = useRef(selectedRepo);
+  selectedRepoRef.current = selectedRepo;
+
+  const persistSelectedRepoToServer = useCallback(async (fullName: string) => {
+    if (!fullName) return false;
+    try {
+      localStorage.setItem(SELECTED_REPO_STORAGE_KEY, fullName);
+    } catch {
+      // ignore storage errors
+    }
+    try {
+      const resp = await fetch(getApiUrl('/api/cloud-build/select-repo'), {
+        method: 'POST',
+        credentials: 'include',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ repo: fullName }),
+      });
+      return resp.ok;
+    } catch {
+      return false;
+    }
+  }, []);
 
   const loadRepos = useCallback(async () => {
+    setLoadingRepos(true);
     const res = await getApiJson<{
       repos: Array<{ fullName: string; isPrivate: boolean; defaultBranch: string }>;
       selectedRepo: string | null;
     }>('/api/cloud-build/repos');
+    setLoadingRepos(false);
     if (res.ok) {
-      setRepos(res.data.repos || []);
-      if (!selectedRepo && res.data.selectedRepo) setSelectedRepo(res.data.selectedRepo);
+      const list = res.data.repos || [];
+      setRepos(list);
+      const current = selectedRepoRef.current;
+      const preferred =
+        current && list.some((r) => r.fullName === current)
+          ? current
+          : res.data.selectedRepo || list[0]?.fullName || '';
+      if (preferred && preferred !== current) {
+        setSelectedRepo(preferred);
+        await persistSelectedRepoToServer(preferred);
+      } else if (preferred && res.data.selectedRepo !== preferred) {
+        await persistSelectedRepoToServer(preferred);
+      }
     }
-  }, [selectedRepo]);
+  }, [persistSelectedRepoToServer]);
 
   useEffect(() => {
     void loadRepos();
   }, [loadRepos]);
 
-  const handleAssignRepo = (fullName: string) => {
+  const handleAssignRepo = async (fullName: string) => {
     setSelectedRepo(fullName);
     if (activeProject) {
       onUpdateProject({ ...activeProject, githubRepo: fullName, updatedAt: new Date().toISOString() });
-      onNotify(`Linked ${activeProject.name} to ${fullName}`);
+    }
+    if (!fullName) return;
+    const synced = await persistSelectedRepoToServer(fullName);
+    if (synced) {
+      onNotify(`Authorized repository set to ${fullName}`);
+    } else {
+      onNotify(`Linked ${fullName} locally (could not sync session — tap Reload).`);
+    }
+  };
+
+  const handleCreateBuildsRepo = async () => {
+    setCreatingRepo(true);
+    try {
+      const resp = await fetch(getApiUrl('/api/cloud-build/ensure-repo'), {
+        method: 'POST',
+        credentials: 'include',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({}),
+      });
+      const json = (await resp.json().catch(() => ({}))) as { ok?: boolean; repo?: string; error?: string };
+      if (!resp.ok || !json.repo) {
+        onNotify(json.error || `Could not create builds repo (${resp.status}).`);
+        return;
+      }
+      setSelectedRepo(json.repo);
+      try {
+        localStorage.setItem(SELECTED_REPO_STORAGE_KEY, json.repo);
+      } catch {
+        // ignore
+      }
+      onNotify(`Ready: ${json.repo}`);
+      await loadRepos();
+    } catch {
+      onNotify('Could not reach backend to create builds repo.');
+    } finally {
+      setCreatingRepo(false);
     }
   };
 
@@ -68,22 +161,38 @@ export const GitHubBuildCenterView: React.FC<GitHubBuildCenterViewProps> = ({
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          {repos.length > 0 && (
-            <div className="flex items-center gap-2 text-xs min-w-0 max-w-full">
-              <span className="text-slate-500 dark:text-[#848d9e] shrink-0">Repo:</span>
-              <select
-                value={selectedRepo}
-                onChange={(e) => handleAssignRepo(e.target.value)}
-                className={`min-w-0 max-w-[220px] sm:max-w-[260px] px-2.5 py-1.5 font-mono text-xs ${UI_TOKENS.input}`}
-              >
-                <option value="">Default repository</option>
-                {repos.map((r) => (
-                  <option key={r.fullName} value={r.fullName}>
-                    {r.fullName} {r.isPrivate ? '(private)' : '(public)'}
-                  </option>
-                ))}
-              </select>
-            </div>
+          <div className="flex items-center gap-2 text-xs min-w-0 max-w-full">
+            <span className="text-slate-500 dark:text-[#848d9e] shrink-0">Repo:</span>
+            <select
+              value={selectedRepo}
+              onChange={(e) => void handleAssignRepo(e.target.value)}
+              className={`min-w-0 max-w-[200px] sm:max-w-[260px] px-2.5 py-1.5 font-mono text-xs ${UI_TOKENS.input}`}
+            >
+              <option value="">Default repository</option>
+              {repos.map((r) => (
+                <option key={r.fullName} value={r.fullName}>
+                  {r.fullName} {r.isPrivate ? '(private)' : '(public)'}
+                </option>
+              ))}
+            </select>
+            <button
+              type="button"
+              onClick={() => void loadRepos()}
+              disabled={loadingRepos}
+              className={UI_TOKENS.btnSecondary}
+            >
+              {loadingRepos ? 'Loading…' : 'Reload'}
+            </button>
+          </div>
+          {repos.length === 0 && (
+            <button
+              type="button"
+              onClick={() => void handleCreateBuildsRepo()}
+              disabled={creatingRepo}
+              className={UI_TOKENS.btnSecondary}
+            >
+              {creatingRepo ? 'Creating…' : 'Create Builds Repo'}
+            </button>
           )}
           {onFixInAgent && (
             <button
@@ -134,6 +243,12 @@ export const GitHubBuildCenterView: React.FC<GitHubBuildCenterViewProps> = ({
           <GitHubIntegrationView
             activeRepo={selectedRepo || activeProject?.githubRepo}
             onConnectGithub={onConnectGithub}
+            onConnectGithubDevice={onConnectGithubDevice}
+            onCancelDeviceFlow={onCancelDeviceFlow}
+            onOpenDevicePage={onOpenDevicePage}
+            deviceFlow={deviceFlow}
+            deviceFlowError={deviceFlowError}
+            startingDeviceFlow={startingDeviceFlow}
             onNotify={onNotify}
           />
         </div>

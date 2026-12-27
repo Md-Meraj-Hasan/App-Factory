@@ -4,26 +4,56 @@ import {
   fetchGitHubPermissionsStatus,
   GitHubPermissionsStatus,
 } from '../../services/fileAccessAdapters';
-import { getApiJson, getApiUrl } from '../../services/aiClient';
+import {
+  DEFAULT_BACKEND_URL,
+  getApiBaseUrl,
+  getApiJson,
+  getApiUrl,
+  getSavedServerUrl,
+  isValidBackendUrl,
+  setSavedServerUrl,
+} from '../../services/aiClient';
 import { ACTION_ICONS } from '../../ui/iconRegistry';
 import { ICON_SIZES, UI_TOKENS } from '../../ui/designTokens';
 import { SaveStatusKind, UniversalFileViewer } from '../universal';
 
+export interface GitHubDeviceFlowState {
+  flowId: string;
+  userCode: string;
+  verificationUri: string;
+  expiresIn: number;
+  interval: number;
+}
+
 interface GitHubIntegrationViewProps {
   activeRepo?: string | null;
   onConnectGithub: () => void;
+  onConnectGithubDevice?: () => void;
+  onCancelDeviceFlow?: () => void;
+  onOpenDevicePage?: (url: string, userCode: string) => void;
+  deviceFlow?: GitHubDeviceFlowState | null;
+  deviceFlowError?: string | null;
+  startingDeviceFlow?: boolean;
   onNotify: (msg: string) => void;
 }
 
 export const GitHubIntegrationView: React.FC<GitHubIntegrationViewProps> = ({
   activeRepo,
   onConnectGithub,
+  onConnectGithubDevice,
+  onCancelDeviceFlow,
+  onOpenDevicePage,
+  deviceFlow,
+  deviceFlowError,
+  startingDeviceFlow,
   onNotify,
 }) => {
   const [perms, setPerms] = useState<GitHubPermissionsStatus | null>(null);
   const [loadingPerms, setLoadingPerms] = useState(false);
   const [branch, setBranch] = useState('main');
   const [filePath, setFilePath] = useState('README.md');
+  const [serverUrlInput, setServerUrlInput] = useState(() => getSavedServerUrl());
+  const [serverUrlError, setServerUrlError] = useState<string | null>(null);
   const [openedFile, setOpenedFile] = useState<{
     repo: string;
     branch: string;
@@ -40,15 +70,22 @@ export const GitHubIntegrationView: React.FC<GitHubIntegrationViewProps> = ({
   const [error, setError] = useState<string | null>(null);
   const [runs, setRuns] = useState<Array<{ id: number; status: string; conclusion: string | null; htmlUrl: string; title: string; commitSha: string }>>([]);
 
+  const activeBackendUrl = getApiBaseUrl();
+  const usingFlaggedDefaultHost = activeBackendUrl.includes('app-factory-c7il.onrender.com');
+
   const refreshPerms = useCallback(async () => {
     setLoadingPerms(true);
     setError(null);
-    const status = await fetchGitHubPermissionsStatus();
+    const repoArg = activeRepo?.trim() || undefined;
+    const status = await fetchGitHubPermissionsStatus(repoArg);
     setPerms(status);
+    if (status.defaultBranch) setBranch(status.defaultBranch);
     setLoadingPerms(false);
-    const runRes = await getApiJson<{ configured: boolean; runs: Array<{ id: number; status: string; conclusion: string | null; htmlUrl: string; title: string; commitSha: string }> }>('/api/cloud-build/status');
+    const effectiveRepo = repoArg || status.repo || undefined;
+    const statusQs = effectiveRepo ? `?repo=${encodeURIComponent(effectiveRepo)}` : '';
+    const runRes = await getApiJson<{ configured: boolean; runs: Array<{ id: number; status: string; conclusion: string | null; htmlUrl: string; title: string; commitSha: string }> }>(`/api/cloud-build/status${statusQs}`);
     if (runRes.ok && runRes.data.configured) setRuns(runRes.data.runs || []);
-  }, []);
+  }, [activeRepo]);
 
   useEffect(() => {
     void refreshPerms();
@@ -60,7 +97,9 @@ export const GitHubIntegrationView: React.FC<GitHubIntegrationViewProps> = ({
     if (!cleaned) return;
     setLoadingFile(true);
     setError(null);
+    const effectiveRepo = activeRepo?.trim() || perms?.repo || undefined;
     const adapter = createGitHubRepoAdapter({
+      repo: effectiveRepo,
       branch: branch.trim() || 'main',
       confirmWrite: true,
     });
@@ -71,7 +110,7 @@ export const GitHubIntegrationView: React.FC<GitHubIntegrationViewProps> = ({
       return;
     }
     setOpenedFile({
-      repo: perms?.repo || activeRepo || 'authorized-repo',
+      repo: effectiveRepo || 'authorized-repo',
       branch: branch.trim() || 'main',
       path: cleaned,
       sha: res.sha || '',
@@ -85,11 +124,16 @@ export const GitHubIntegrationView: React.FC<GitHubIntegrationViewProps> = ({
   const handleCommitRemoteFile = async () => {
     if (!openedFile) return;
     setOpenedFile((prev) => (prev ? { ...prev, saveStatus: 'saving', saveDetail: 'Committing…' } : null));
+    const effectiveRepo =
+      openedFile.repo && openedFile.repo !== 'authorized-repo'
+        ? openedFile.repo
+        : activeRepo?.trim() || perms?.repo || undefined;
     const res = await fetch(getApiUrl('/api/github/file'), {
       method: 'PUT',
       credentials: 'include',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
+        ...(effectiveRepo ? { repo: effectiveRepo } : {}),
         path: openedFile.path,
         branch: openedFile.branch,
         content: openedFile.draft,
@@ -126,6 +170,29 @@ export const GitHubIntegrationView: React.FC<GitHubIntegrationViewProps> = ({
     onNotify(`Committed ${openedFile.path} (${String(json.commitSha || '').slice(0, 7)}).`);
   };
 
+  const handleSaveServerUrl = (e: React.FormEvent) => {
+    e.preventDefault();
+    const trimmed = serverUrlInput.trim().replace(/\/+$/, '');
+    if (trimmed && !isValidBackendUrl(trimmed)) {
+      setServerUrlError('Enter a valid https:// backend URL (or http://localhost).');
+      return;
+    }
+    setServerUrlError(null);
+    setSavedServerUrl(trimmed);
+    setServerUrlInput(trimmed);
+    onNotify(trimmed ? `Backend updated to ${trimmed}` : `Reset backend to default (${DEFAULT_BACKEND_URL})`);
+    void refreshPerms();
+  };
+
+  const handleCopyCode = async (code: string) => {
+    try {
+      await navigator.clipboard.writeText(code);
+      onNotify(`Copied GitHub code: ${code}`);
+    } catch {
+      onNotify(`Code: ${code}`);
+    }
+  };
+
   const GitHubIcon = ACTION_ICONS.github;
   const RefreshIcon = ACTION_ICONS.regenerate;
   const OpenIcon = ACTION_ICONS.open;
@@ -139,10 +206,10 @@ export const GitHubIntegrationView: React.FC<GitHubIntegrationViewProps> = ({
             <span>GitHub Integration</span>
           </h2>
           <p className="text-xs text-slate-500 dark:text-[#848d9e]">
-            Authorized repository permissions, file explorer with diff preview, explicit commit confirmation, and real Actions runs.
+            Connect using GitHub Device Code (opens official github.com/login/device) or browser OAuth, inspect repo permissions, and track real Actions runs.
           </p>
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           <button
             type="button"
             onClick={() => void refreshPerms()}
@@ -152,14 +219,128 @@ export const GitHubIntegrationView: React.FC<GitHubIntegrationViewProps> = ({
             <RefreshIcon className={`${ICON_SIZES.xs} ${loadingPerms ? 'animate-spin' : ''}`} />
             <span>Refresh</span>
           </button>
-          {!perms?.connected && (
-            <button type="button" onClick={onConnectGithub} className={UI_TOKENS.btnPrimary}>
+          {!perms?.connected && onConnectGithubDevice && (
+            <button
+              type="button"
+              onClick={onConnectGithubDevice}
+              disabled={startingDeviceFlow}
+              className={UI_TOKENS.btnPrimary}
+            >
               <GitHubIcon className={ICON_SIZES.xs} />
-              <span>Connect GitHub</span>
+              <span>{startingDeviceFlow ? 'Getting code…' : 'Connect via Code'}</span>
+            </button>
+          )}
+          {!perms?.connected && (
+            <button
+              type="button"
+              onClick={onConnectGithub}
+              className={onConnectGithubDevice ? UI_TOKENS.btnSecondary : UI_TOKENS.btnPrimary}
+            >
+              <GitHubIcon className={ICON_SIZES.xs} />
+              <span>{onConnectGithubDevice ? 'Browser OAuth' : 'Connect GitHub'}</span>
             </button>
           )}
         </div>
       </div>
+
+      {/* Active GitHub Device Flow Card */}
+      {deviceFlow && !perms?.connected && (
+        <div className="rounded-xl border border-teal-500/40 bg-teal-500/8 p-4 sm:p-5 space-y-3">
+          <div className="space-y-1">
+            <div className="text-sm font-semibold text-slate-900 dark:text-[#eceef2]">
+              Authorize GitHub safely (No Render redirect)
+            </div>
+            <p className="text-xs text-slate-600 dark:text-[#b4bccb]">
+              Copy this one-time code, open official <span className="font-mono">github.com/login/device</span>, paste the code, and tap Authorize. This screen connects automatically once approved.
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-3">
+            <div className="px-4 py-2.5 rounded-lg bg-white dark:bg-[#111318] border border-slate-300 dark:border-[#343b49] font-mono text-xl sm:text-2xl font-bold tracking-[0.2em] text-slate-900 dark:text-white select-all">
+              {deviceFlow.userCode}
+            </div>
+            <button
+              type="button"
+              onClick={() => void handleCopyCode(deviceFlow.userCode)}
+              className={UI_TOKENS.btnSecondary}
+            >
+              Copy Code
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                void handleCopyCode(deviceFlow.userCode);
+                if (onOpenDevicePage) {
+                  onOpenDevicePage(deviceFlow.verificationUri, deviceFlow.userCode);
+                }
+              }}
+              className={UI_TOKENS.btnPrimary}
+            >
+              <OpenIcon className={ICON_SIZES.xs} />
+              <span>Copy &amp; Open GitHub</span>
+            </button>
+            {onCancelDeviceFlow && (
+              <button type="button" onClick={onCancelDeviceFlow} className={UI_TOKENS.btnSecondary}>
+                Cancel
+              </button>
+            )}
+          </div>
+          <p className="text-[11px] text-teal-700 dark:text-teal-300">
+            Waiting for GitHub approval…
+          </p>
+        </div>
+      )}
+
+      {deviceFlowError && !perms?.connected && (
+        <div className="rounded-xl border border-amber-500/35 bg-amber-500/10 p-3.5 text-xs text-amber-800 dark:text-amber-200 space-y-1">
+          <div className="font-semibold">Device Code Sign-In Notice</div>
+          <p>{deviceFlowError}</p>
+        </div>
+      )}
+
+      {/* Backend Server URL & Safe Browsing notice */}
+      <form onSubmit={handleSaveServerUrl} className={`rounded-xl p-4 space-y-2.5 ${UI_TOKENS.surface}`}>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="text-xs font-semibold text-slate-900 dark:text-[#eceef2]">
+            Backend Server URL
+          </div>
+          <span className="font-mono text-[11px] text-slate-500 dark:text-[#848d9e] truncate max-w-full">
+            Active: {activeBackendUrl}
+          </span>
+        </div>
+        {usingFlaggedDefaultHost && (
+          <p className="text-[11px] text-amber-700 dark:text-amber-300 leading-relaxed">
+            Chrome Safe Browsing flagged <span className="font-mono">app-factory-c7il.onrender.com</span> with a &ldquo;Dangerous site&rdquo; warning on browser redirects. Use <strong>Connect via Code</strong> above (opens official <span className="font-mono">github.com/login/device</span>), or point this APK to a clean HTTPS custom domain below.
+          </p>
+        )}
+        <div className="flex flex-col sm:flex-row gap-2">
+          <input
+            type="url"
+            value={serverUrlInput}
+            onChange={(e) => setServerUrlInput(e.target.value)}
+            placeholder="https://your-clean-domain.com"
+            className={`flex-1 px-3 py-2 text-xs font-mono ${UI_TOKENS.input}`}
+          />
+          <button type="submit" className={UI_TOKENS.btnSecondary}>
+            Save Server
+          </button>
+          {serverUrlInput && (
+            <button
+              type="button"
+              onClick={() => {
+                setSavedServerUrl('');
+                setServerUrlInput('');
+                setServerUrlError(null);
+                onNotify('Reset backend server to default.');
+                void refreshPerms();
+              }}
+              className={UI_TOKENS.btnSecondary}
+            >
+              Reset
+            </button>
+          )}
+        </div>
+        {serverUrlError && <p className="text-xs text-red-600 dark:text-red-400">{serverUrlError}</p>}
+      </form>
 
       {/* Permissions Summary */}
       <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">

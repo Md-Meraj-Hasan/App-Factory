@@ -13,6 +13,10 @@ import {
   createOAuthState,
   createNativeOAuthTicket,
   consumeNativeOAuthTicket,
+  createDeviceFlow,
+  getDeviceFlow,
+  updateDeviceFlowInterval,
+  deleteDeviceFlow,
   isNativeOAuthState,
   deleteGithubSession,
   getGithubSession,
@@ -1554,6 +1558,41 @@ ${prompt}`;
     return null;
   }
 
+  async function autoResolveBuildRepo(
+    auth: { token: string; repo: string | null; source: 'oauth' | 'env'; sid?: string }
+  ): Promise<string | null> {
+    if (auth.repo) return auth.repo;
+    if (auth.source !== 'oauth') return null;
+    try {
+      const reposRes = await githubApiFetch(
+        auth.token,
+        '/user/repos?per_page=30&sort=updated&affiliation=owner,collaborator'
+      );
+      if (!reposRes.ok) return null;
+      const reposJson = (await reposRes.json()) as Array<{
+        full_name?: string;
+        permissions?: { pull?: boolean; push?: boolean };
+      }>;
+      const valid = reposJson.filter((r) => typeof r.full_name === 'string' && isValidRepoName(r.full_name));
+      const writable = valid.filter((r) => r.permissions?.push !== false);
+      const pick =
+        writable.find((r) => r.full_name!.toLowerCase().endsWith(`/${DEFAULT_BUILDS_REPO_NAME}`)) ||
+        writable.find((r) => r.full_name!.toLowerCase().endsWith('/app-factory')) ||
+        writable[0] ||
+        valid[0];
+      const chosen = pick?.full_name || null;
+      if (chosen && auth.sid) {
+        setGithubSessionRepo(auth.sid, chosen);
+      }
+      if (chosen) {
+        auth.repo = chosen;
+      }
+      return chosen;
+    } catch {
+      return null;
+    }
+  }
+
   function readLocalWorkflowYaml(): string {
     const fullPath = path.join(ROOT_DIR, '.github', 'workflows', CLOUD_WORKFLOW_FILE);
     return fs.readFileSync(fullPath, 'utf-8');
@@ -1929,6 +1968,159 @@ ${prompt}`;
     res.json({ ok: true, user: { login: nativeSession.login, avatarUrl: nativeSession.avatarUrl } });
   });
 
+  // 2b. GitHub OAuth Device Flow (opens official github.com/login/device in Chrome; avoids redirect callback URL warnings)
+  app.post('/api/auth/device/start', async (req, res) => {
+    if (req.headers.origin && !isAllowedRequestOrigin(req.headers.origin)) {
+      res.status(403).json({ error: 'Forbidden origin' });
+      return;
+    }
+    const clientId = (process.env['GITHUB_CLIENT_ID'] || '').trim();
+    if (!clientId) {
+      res.status(503).json({ error: 'GITHUB_CLIENT_ID is not configured on the backend server yet.' });
+      return;
+    }
+    try {
+      const codeResp = await fetch('https://github.com/login/device/code', {
+        method: 'POST',
+        headers: {
+          Accept: 'application/json',
+          'Content-Type': 'application/x-www-form-urlencoded',
+        },
+        body: new URLSearchParams({
+          client_id: clientId,
+          scope: GITHUB_SCOPE,
+        }),
+      });
+      const data = (await codeResp.json().catch(() => ({}))) as {
+        device_code?: string;
+        user_code?: string;
+        verification_uri?: string;
+        expires_in?: number;
+        interval?: number;
+        error?: string;
+        error_description?: string;
+      };
+      if (!codeResp.ok || !data.device_code || !data.user_code) {
+        const msg =
+          data.error === 'device_flow_disabled'
+            ? 'Enable "Device Flow" in your GitHub OAuth App settings (github.com/settings/developers) to sign in with a code.'
+            : data.error_description || data.error || 'Could not start GitHub Device Flow.';
+        res.status(codeResp.ok ? 400 : codeResp.status).json({ error: msg, code: data.error || 'device_flow_error' });
+        return;
+      }
+      const interval = Math.max(5, Math.min(30, Number(data.interval) || 5));
+      const expiresIn = Math.max(60, Math.min(1800, Number(data.expires_in) || 900));
+      const flowId = createDeviceFlow(data.device_code, expiresIn, interval);
+      const verificationUri =
+        data.verification_uri && data.verification_uri.startsWith('https://github.com/')
+          ? data.verification_uri
+          : 'https://github.com/login/device';
+      res.json({
+        ok: true,
+        flowId,
+        userCode: data.user_code,
+        verificationUri,
+        expiresIn,
+        interval,
+      });
+    } catch (err) {
+      console.error('GitHub device flow start error:', err);
+      res.status(502).json({ error: 'Could not reach GitHub to generate a sign-in code.' });
+    }
+  });
+
+  app.post('/api/auth/device/poll', async (req, res) => {
+    if (req.headers.origin && !isAllowedRequestOrigin(req.headers.origin)) {
+      res.status(403).json({ error: 'Forbidden origin' });
+      return;
+    }
+    const flowId = typeof req.body?.flowId === 'string' ? req.body.flowId.trim() : '';
+    const entry = getDeviceFlow(flowId);
+    if (!entry) {
+      res.status(410).json({ status: 'expired', error: 'Sign-in code expired. Request a new code.' });
+      return;
+    }
+    const clientId = (process.env['GITHUB_CLIENT_ID'] || '').trim();
+    if (!clientId) {
+      deleteDeviceFlow(flowId);
+      res.status(503).json({ status: 'error', error: 'GITHUB_CLIENT_ID is not configured on the backend server.' });
+      return;
+    }
+    try {
+      const tokenResp = await fetch(GITHUB_TOKEN_URL, {
+        method: 'POST',
+        headers: {
+          Accept: 'application/json',
+          'Content-Type': 'application/x-www-form-urlencoded',
+        },
+        body: new URLSearchParams({
+          client_id: clientId,
+          device_code: entry.deviceCode,
+          grant_type: 'urn:ietf:params:oauth:grant-type:device_code',
+        }),
+      });
+      const tokenData = (await tokenResp.json().catch(() => ({}))) as {
+        access_token?: string;
+        error?: string;
+        error_description?: string;
+        interval?: number;
+      };
+      if (tokenData.access_token) {
+        deleteDeviceFlow(flowId);
+        const userResp = await githubApiFetch(tokenData.access_token, '/user');
+        if (!userResp.ok) {
+          res.status(502).json({ status: 'error', error: 'Could not verify GitHub user profile.' });
+          return;
+        }
+        const userData = (await userResp.json()) as { login?: string; avatar_url?: string };
+        const login = userData.login || 'github-user';
+        const sessionId = crypto.randomBytes(32).toString('hex');
+        saveGithubSession(sessionId, {
+          accessToken: tokenData.access_token,
+          login,
+          avatarUrl: userData.avatar_url || '',
+          selectedRepo: null,
+        });
+        res.cookie(SESSION_COOKIE_NAME, sessionId, {
+          ...BASE_COOKIE_OPTIONS,
+          maxAge: 7 * 24 * 60 * 60 * 1000,
+        });
+        res.json({ ok: true, status: 'connected', user: { login, avatarUrl: userData.avatar_url || '' } });
+        return;
+      }
+
+      if (tokenData.error === 'authorization_pending') {
+        res.json({ ok: true, status: 'pending', interval: entry.intervalSec });
+        return;
+      }
+      if (tokenData.error === 'slow_down') {
+        const nextInterval = Math.max(entry.intervalSec + 5, Number(tokenData.interval) || 10);
+        updateDeviceFlowInterval(flowId, nextInterval);
+        res.json({ ok: true, status: 'pending', interval: nextInterval });
+        return;
+      }
+      if (tokenData.error === 'expired_token') {
+        deleteDeviceFlow(flowId);
+        res.status(410).json({ status: 'expired', error: 'Sign-in code expired. Request a new code.' });
+        return;
+      }
+      if (tokenData.error === 'access_denied') {
+        deleteDeviceFlow(flowId);
+        res.status(403).json({ status: 'denied', error: 'GitHub sign-in was cancelled or denied.' });
+        return;
+      }
+
+      deleteDeviceFlow(flowId);
+      res.status(400).json({
+        status: 'error',
+        error: tokenData.error_description || tokenData.error || 'GitHub Device Flow failed.',
+      });
+    } catch (err) {
+      console.error('GitHub device flow poll error:', err);
+      res.status(502).json({ status: 'error', error: 'Network error while verifying GitHub sign-in.' });
+    }
+  });
+
   app.get('/api/auth/status', (req, res) => {
     const oauthConfigured = Boolean(
       (process.env['GITHUB_CLIENT_ID'] || '').trim() &&
@@ -2003,9 +2195,68 @@ ${prompt}`;
           isPrivate: Boolean(r.private),
           defaultBranch: r.default_branch || 'main',
         }));
-      res.json({ repos, selectedRepo: auth.repo });
+      let selectedRepo = auth.repo;
+      if (!selectedRepo && repos.length > 0) {
+        const preferred =
+          repos.find((r) => r.fullName.toLowerCase().endsWith(`/${DEFAULT_BUILDS_REPO_NAME}`)) ||
+          repos.find((r) => r.fullName.toLowerCase().endsWith('/app-factory')) ||
+          repos[0];
+        selectedRepo = preferred.fullName;
+        if (auth.sid) setGithubSessionRepo(auth.sid, selectedRepo);
+      }
+      res.json({ repos, selectedRepo });
     } catch {
       res.status(502).json({ error: 'Failed reaching GitHub API.' });
+    }
+  });
+
+  app.post('/api/cloud-build/select-repo', async (req, res) => {
+    const auth = resolveBuildAuth(req);
+    if (!auth) {
+      res.status(401).json({ error: 'Connect your GitHub account first.' });
+      return;
+    }
+    if (auth.source === 'oauth' && req.headers.origin && !isAllowedRequestOrigin(req.headers.origin)) {
+      res.status(403).json({ error: 'Forbidden origin' });
+      return;
+    }
+    const repo = typeof req.body?.repo === 'string' ? req.body.repo.trim() : '';
+    if (!isValidRepoName(repo)) {
+      res.status(400).json({ error: 'Invalid GitHub repository name (expected owner/repo).' });
+      return;
+    }
+    try {
+      const repoRes = await githubApiFetch(auth.token, `/repos/${repo}`);
+      if (!repoRes.ok) {
+        res.status(repoRes.status === 401 || repoRes.status === 403 || repoRes.status === 404 ? repoRes.status : 502).json({
+          error:
+            repoRes.status === 401
+              ? 'GitHub token expired or revoked. Please reconnect GitHub.'
+              : repoRes.status === 403
+                ? 'GitHub denied access to this repository.'
+                : `Repository "${repo}" not found or inaccessible (HTTP ${repoRes.status}).`,
+        });
+        return;
+      }
+      const repoJson = (await repoRes.json()) as {
+        full_name?: string;
+        default_branch?: string;
+        permissions?: { pull?: boolean; push?: boolean };
+      };
+      const canonical = repoJson.full_name && isValidRepoName(repoJson.full_name) ? repoJson.full_name : repo;
+      if (auth.sid) setGithubSessionRepo(auth.sid, canonical);
+      const canPull = repoJson.permissions?.pull !== false;
+      const canPush = Boolean(repoJson.permissions?.push);
+      res.json({
+        ok: true,
+        repo: canonical,
+        defaultBranch: repoJson.default_branch || 'main',
+        readAccess: canPull ? 'GRANTED' : 'DENIED',
+        writeAccess: canPush ? 'GRANTED' : 'DENIED',
+        actionsLogRead: canPull ? 'AVAILABLE' : 'UNAVAILABLE',
+      });
+    } catch {
+      res.status(502).json({ error: 'Could not reach GitHub API to verify repository.' });
     }
   });
 
@@ -2330,10 +2581,16 @@ ${prompt}`;
   app.get('/api/cloud-build/status', async (req, res) => {
     const requestedRepo = typeof req.query['repo'] === 'string' ? req.query['repo'].trim() : undefined;
     const auth = resolveBuildAuth(req, requestedRepo);
-    if (!auth || !auth.repo) {
+    if (!auth) {
       res.json({ configured: false, runs: [] });
       return;
     }
+    const targetRepo = auth.repo || (await autoResolveBuildRepo(auth));
+    if (!targetRepo) {
+      res.json({ configured: false, runs: [] });
+      return;
+    }
+    auth.repo = targetRepo;
     try {
       const runsRes = await githubApiFetch(
         auth.token,
@@ -2570,6 +2827,9 @@ ${prompt}`;
       return;
     }
     if (!auth.repo) {
+      await autoResolveBuildRepo(auth);
+    }
+    if (!auth.repo) {
       res.json({
         connected: true,
         repo: null,
@@ -2577,7 +2837,7 @@ ${prompt}`;
         writeAccess: 'DENIED',
         actionsLogRead: 'UNAVAILABLE',
         missingPermissions: [
-          'No authorized GitHub repository selected. Select a repository in GitHub Build settings.',
+          'No authorized GitHub repository selected. Select a repository in the Repo dropdown above or create one.',
         ],
       });
       return;
@@ -2638,10 +2898,20 @@ ${prompt}`;
     const ref = typeof req.query['ref'] === 'string' ? req.query['ref'].trim() : '';
 
     const auth = resolveBuildAuth(req, requestedRepo);
-    if (!auth || !auth.repo) {
+    if (!auth) {
       res.status(401).json({
-        error: 'GitHub repository READ access requires an authorized GitHub session and selected repo.',
+        error: 'GitHub repository READ access requires an authorized GitHub session.',
         missingPermission: 'GitHub OAuth (contents:read)',
+      });
+      return;
+    }
+    if (!auth.repo) {
+      await autoResolveBuildRepo(auth);
+    }
+    if (!auth.repo) {
+      res.status(401).json({
+        error: 'GitHub repository READ access requires a selected repository.',
+        missingPermission: 'GitHub repository selection',
       });
       return;
     }
@@ -2711,10 +2981,24 @@ ${prompt}`;
       return;
     }
     const auth = resolveBuildAuth(req, requestedRepo);
-    if (!auth || !auth.repo) {
+    if (!auth) {
       res.status(401).json({
-        error: 'GitHub repository WRITE access requires an authorized GitHub session and selected repo.',
+        error: 'GitHub repository WRITE access requires an authorized GitHub session.',
         missingPermission: 'GitHub OAuth (contents:write)',
+      });
+      return;
+    }
+    if (auth.source === 'oauth' && req.headers.origin && !isAllowedRequestOrigin(req.headers.origin)) {
+      res.status(403).json({ error: 'Forbidden origin' });
+      return;
+    }
+    if (!auth.repo) {
+      await autoResolveBuildRepo(auth);
+    }
+    if (!auth.repo) {
+      res.status(401).json({
+        error: 'GitHub repository WRITE access requires a selected repository.',
+        missingPermission: 'GitHub repository selection',
       });
       return;
     }
