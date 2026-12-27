@@ -32,6 +32,9 @@ jobs:
       - name: Verify Gemini retry and Retry-After handling
         run: npx tsx scripts/verify-gemini-retry.ts
 
+      - name: Verify APK Agent task checkpoint recovery
+        run: npx tsx scripts/verify-agent-checkpoint.ts
+
       - name: Build production bundle & repo ZIP
         run: npm run build
 
