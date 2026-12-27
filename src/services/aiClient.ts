@@ -31,11 +31,6 @@ export function getSavedServerUrl(): string {
   try {
     const stored = localStorage.getItem(SERVER_URL_STORAGE_KEY) || '';
     const normalized = stored.trim().replace(/\/+$/, '');
-    // Migrate the previously used AI Studio/Cloud Run backend URL to the current Render backend.
-    if (normalized.includes('.run.app')) {
-      localStorage.setItem(SERVER_URL_STORAGE_KEY, DEFAULT_BACKEND_URL);
-      return DEFAULT_BACKEND_URL;
-    }
     return isValidBackendUrl(normalized) ? normalized : '';
   } catch {
     return '';

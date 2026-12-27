@@ -4,7 +4,7 @@ import {
   fetchGitHubPermissionsStatus,
   GitHubPermissionsStatus,
 } from '../../services/fileAccessAdapters';
-import { getApiJson } from '../../services/aiClient';
+import { getApiJson, getApiUrl } from '../../services/aiClient';
 import { ACTION_ICONS } from '../../ui/iconRegistry';
 import { ICON_SIZES, UI_TOKENS } from '../../ui/designTokens';
 import { SaveStatusKind, UniversalFileViewer } from '../universal';
@@ -85,7 +85,7 @@ export const GitHubIntegrationView: React.FC<GitHubIntegrationViewProps> = ({
   const handleCommitRemoteFile = async () => {
     if (!openedFile) return;
     setOpenedFile((prev) => (prev ? { ...prev, saveStatus: 'saving', saveDetail: 'Committing…' } : null));
-    const res = await fetch('/api/github/file', {
+    const res = await fetch(getApiUrl('/api/github/file'), {
       method: 'PUT',
       credentials: 'include',
       headers: { 'Content-Type': 'application/json' },

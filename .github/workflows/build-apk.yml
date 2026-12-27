@@ -147,11 +147,11 @@ jobs:
                   if "MobileBuilderPlugin" not in src:
                       src = src.replace(
                           "import com.getcapacitor.BridgeActivity;",
-                          "import com.getcapacitor.BridgeActivity;\nimport android.os.Bundle;\nimport com.niceappfactory.studio.plugins.MobileBuilderPlugin;"
+                          "import com.getcapacitor.BridgeActivity;\nimport android.os.Bundle;\nimport android.webkit.CookieManager;\nimport com.niceappfactory.studio.plugins.MobileBuilderPlugin;"
                       )
                       src = src.replace(
                           "public class MainActivity extends BridgeActivity {}",
-                          "public class MainActivity extends BridgeActivity {\n    @Override\n    public void onCreate(Bundle savedInstanceState) {\n        registerPlugin(MobileBuilderPlugin.class);\n        super.onCreate(savedInstanceState);\n    }\n}"
+                          "public class MainActivity extends BridgeActivity {\n    @Override\n    public void onCreate(Bundle savedInstanceState) {\n        registerPlugin(MobileBuilderPlugin.class);\n        super.onCreate(savedInstanceState);\n        if (getBridge() != null && getBridge().getWebView() != null) {\n            CookieManager.getInstance().setAcceptThirdPartyCookies(getBridge().getWebView(), true);\n        }\n    }\n}"
                       )
                       main_act.write_text(src, encoding="utf-8")
 
