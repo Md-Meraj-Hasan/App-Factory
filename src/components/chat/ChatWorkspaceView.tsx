@@ -3,6 +3,7 @@ import { AndroidProject, CodeLanguage } from '../../types/factory';
 import {
   AI_MODE_OPTIONS,
   ChatAiMode,
+  AgentTaskCheckpoint,
   ChatAttachmentMeta,
   ChatConversation,
   ChatMessage,
@@ -308,6 +309,11 @@ export const ChatWorkspaceView: React.FC<ChatWorkspaceViewProps> = ({
   const [viewerFile, setViewerFile] = useState<FileOpenEntry | null>(null);
   const [tempSessionId] = useState<string>(() => createTempSessionId('apkfix'));
   const tempItemsRef = useRef<TempAttachmentItem[]>([]);
+  const taskCheckpointRef = useRef<AgentTaskCheckpoint | undefined>(conversation.agentTaskCheckpoint);
+
+  useEffect(() => {
+    taskCheckpointRef.current = conversation.agentTaskCheckpoint;
+  }, [conversation.id, conversation.agentTaskCheckpoint]);
 
   const abortRef = useRef<AbortController | null>(null);
   const generationIdRef = useRef(0);
@@ -520,7 +526,8 @@ export const ChatWorkspaceView: React.FC<ChatWorkspaceViewProps> = ({
 
   const appendAssistantMessage = (
     baseMessages: ChatMessage[],
-    msg: Omit<ChatMessage, 'id' | 'role' | 'timestamp'>
+    msg: Omit<ChatMessage, 'id' | 'role' | 'timestamp'>,
+    taskStatus: AgentTaskCheckpoint['status'] = 'completed'
   ) => {
     const assistantMsg: ChatMessage = {
       id: `msg-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
@@ -528,6 +535,11 @@ export const ChatWorkspaceView: React.FC<ChatWorkspaceViewProps> = ({
       timestamp: new Date().toISOString(),
       ...msg,
     };
+    const updatedAt = new Date().toISOString();
+    const checkpoint = taskCheckpointRef.current;
+    if (checkpoint) {
+      taskCheckpointRef.current = { ...checkpoint, status: taskStatus, updatedAt };
+    }
     onUpdateConversation({
       ...conversation,
       title:
@@ -535,7 +547,8 @@ export const ChatWorkspaceView: React.FC<ChatWorkspaceViewProps> = ({
           ? baseMessages[0].content.trim().slice(0, 48)
           : conversation.title,
       messages: [...baseMessages, assistantMsg],
-      updatedAt: new Date().toISOString(),
+      updatedAt,
+      ...(checkpoint ? { agentTaskCheckpoint: { ...checkpoint, status: taskStatus, updatedAt } } : {}),
     });
   };
 
@@ -575,12 +588,25 @@ export const ChatWorkspaceView: React.FC<ChatWorkspaceViewProps> = ({
         ? effectiveLabel.slice(0, 48)
         : conversation.title;
 
+    const startedAt = new Date().toISOString();
+    const checkpoint: AgentTaskCheckpoint = {
+      id: `task-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+      status: 'running',
+      mode: aiMode,
+      prompt: effectiveLabel.slice(0, 12000),
+      projectId: activeProject?.id || null,
+      attachmentCount: msgAttachments.length,
+      startedAt,
+      updatedAt: startedAt,
+    };
+    taskCheckpointRef.current = checkpoint;
     onUpdateConversation({
       ...conversation,
       title: nextTitle,
       projectId: conversation.projectId || activeProject?.id || null,
       messages: nextMessages,
-      updatedAt: new Date().toISOString(),
+      updatedAt: startedAt,
+      agentTaskCheckpoint: checkpoint,
     });
 
     setInput('');
@@ -615,7 +641,7 @@ export const ChatWorkspaceView: React.FC<ChatWorkspaceViewProps> = ({
             modelLabel: 'Offline APK Engine',
             source: 'local',
             error: true,
-          });
+          }, 'failed');
           return;
         }
         const isUpdate = Boolean(
@@ -698,7 +724,7 @@ export const ChatWorkspaceView: React.FC<ChatWorkspaceViewProps> = ({
           modelLabel: 'Gemini APK Agent',
           source: 'cloud',
           error: true,
-        });
+        }, 'failed');
         return;
       }
 
@@ -757,14 +783,14 @@ export const ChatWorkspaceView: React.FC<ChatWorkspaceViewProps> = ({
           content: '_Stopped by user._',
           mode: aiMode,
           stopped: true,
-        });
+        }, 'stopped');
         return;
       }
       appendAssistantMessage(nextMessages, {
         content: `**Error:** ${err instanceof Error ? err.message : 'Request failed.'}`,
         mode: aiMode,
         error: true,
-      });
+      }, 'failed');
     } finally {
       if (myGenId === generationIdRef.current) {
         abortRef.current = null;
