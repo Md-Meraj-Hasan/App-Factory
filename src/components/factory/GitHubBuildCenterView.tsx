@@ -42,6 +42,7 @@ export const GitHubBuildCenterView: React.FC<GitHubBuildCenterViewProps> = ({
   const [repos, setRepos] = useState<Array<{ fullName: string; isPrivate: boolean; defaultBranch: string }>>([]);
   const [loadingRepos, setLoadingRepos] = useState(false);
   const [creatingRepo, setCreatingRepo] = useState(false);
+  const [runsRefreshKey, setRunsRefreshKey] = useState(0);
   const [selectedRepo, setSelectedRepo] = useState<string>(() => {
     if (activeProject?.githubRepo) return activeProject.githubRepo;
     try {
@@ -235,13 +236,24 @@ export const GitHubBuildCenterView: React.FC<GitHubBuildCenterViewProps> = ({
           {activeProject && (
             <BuildStatusCard
               project={activeProject}
+              activeRepo={selectedRepo || activeProject?.githubRepo}
               onNavigate={() => setTab('repair')}
               onFixWithLog={onFixInAgent}
+              onRepoResolved={(repo) => {
+                if (repo && repo !== selectedRepo) {
+                  void handleAssignRepo(repo);
+                }
+              }}
+              onBuildStarted={() => {
+                setRunsRefreshKey((k) => k + 1);
+                void loadRepos();
+              }}
               onNotify={onNotify}
             />
           )}
           <GitHubIntegrationView
             activeRepo={selectedRepo || activeProject?.githubRepo}
+            refreshKey={runsRefreshKey}
             onConnectGithub={onConnectGithub}
             onConnectGithubDevice={onConnectGithubDevice}
             onCancelDeviceFlow={onCancelDeviceFlow}

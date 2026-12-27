@@ -2297,24 +2297,52 @@ ${prompt}`;
       }
 
       // 1. Resolve default branch and HEAD commit
+      const readGithubErr = async (resp: Response, fallback: string) => {
+        const body = (await resp.json().catch(() => null)) as { message?: string } | null;
+        return body?.message ? `${fallback} (${resp.status}: ${body.message})` : `${fallback} (${resp.status})`;
+      };
+
       const repoRes = await githubApiFetch(auth.token, `/repos/${targetRepo}`);
       if (!repoRes.ok) {
         const msg =
           repoRes.status === 401 || repoRes.status === 403
-            ? 'GitHub authorization was rejected or lacks repo/workflow permissions.'
-            : `Could not access GitHub repository (${repoRes.status}).`;
+            ? await readGithubErr(repoRes, 'GitHub authorization was rejected or lacks repo/workflow permissions')
+            : await readGithubErr(repoRes, `Could not access GitHub repository "${targetRepo}"`);
         res.status(repoRes.status >= 400 && repoRes.status < 500 ? 403 : 502).json({ error: msg });
         return;
       }
       const repoMeta = (await repoRes.json()) as { default_branch?: string };
       const defaultBranch = repoMeta.default_branch || 'main';
 
-      const refRes = await githubApiFetch(
+      let refRes = await githubApiFetch(
         auth.token,
         `/repos/${targetRepo}/git/ref/heads/${encodeURIComponent(defaultBranch)}`
       );
+      if (refRes.status === 404 || refRes.status === 409) {
+        // Empty repository with no initial commit — bootstrap README.md first.
+        const initRes = await githubApiFetch(auth.token, `/repos/${targetRepo}/contents/README.md`, {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            message: 'Initialize repository for Nice App Factory APK builds',
+            content: Buffer.from(`# ${targetRepo}\n\nAutomated Android APK builds powered by Nice App Factory.\n`).toString('base64'),
+          }),
+        });
+        if (!initRes.ok) {
+          res.status(502).json({
+            error: await readGithubErr(initRes, `Repository "${targetRepo}" has no commits and could not be initialized`),
+          });
+          return;
+        }
+        refRes = await githubApiFetch(
+          auth.token,
+          `/repos/${targetRepo}/git/ref/heads/${encodeURIComponent(defaultBranch)}`
+        );
+      }
       if (!refRes.ok) {
-        res.status(502).json({ error: `Could not read branch "${defaultBranch}" (${refRes.status}).` });
+        res.status(502).json({
+          error: await readGithubErr(refRes, `Could not read branch "${defaultBranch}" on ${targetRepo}`),
+        });
         return;
       }
       const refData = (await refRes.json()) as { object: { sha: string } };
@@ -2325,36 +2353,62 @@ ${prompt}`;
         `/repos/${targetRepo}/git/commits/${baseCommitSha}`
       );
       if (!commitMetaRes.ok) {
-        res.status(502).json({ error: 'Could not read base commit tree.' });
+        res.status(502).json({ error: await readGithubErr(commitMetaRes, 'Could not read base commit tree') });
         return;
       }
       const commitMeta = (await commitMetaRes.json()) as { tree: { sha: string } };
 
       // 2. Upload generated project files + automatically include build-generated-apk.yml workflow
-      const treeEntries: { path: string; mode: '100644'; type: 'blob'; sha: string }[] = [];
-      const workflowYaml = readLocalWorkflowYaml();
+      let workflowYaml: string;
+      try {
+        workflowYaml = readLocalWorkflowYaml();
+      } catch {
+        res.status(500).json({
+          error: `Server is missing workflow template ${CLOUD_WORKFLOW_PATH}. Redeploy backend with .github/workflows/${CLOUD_WORKFLOW_FILE}.`,
+        });
+        return;
+      }
+
       const filesToCommit = [
         ...files.map((f) => ({ repoPath: `${projectPath}/${f.path}`, content: f.content })),
         { repoPath: CLOUD_WORKFLOW_PATH, content: workflowYaml },
       ];
 
-      for (const file of filesToCommit) {
-        const blobRes = await githubApiFetch(auth.token, `/repos/${targetRepo}/git/blobs`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ content: file.content, encoding: 'utf-8' }),
-        });
-        if (!blobRes.ok) {
-          res.status(502).json({ error: `Failed uploading ${file.repoPath} to GitHub.` });
+      const treeEntries: { path: string; mode: '100644'; type: 'blob'; sha: string }[] = [];
+      const batchSize = 5;
+      for (let i = 0; i < filesToCommit.length; i += batchSize) {
+        const batch = filesToCommit.slice(i, i + batchSize);
+        const batchResults = await Promise.all(
+          batch.map(async (file) => {
+            const blobRes = await githubApiFetch(auth.token, `/repos/${targetRepo}/git/blobs`, {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ content: file.content, encoding: 'utf-8' }),
+            });
+            if (!blobRes.ok) {
+              const errMsg = await readGithubErr(blobRes, `Failed uploading ${file.repoPath} to GitHub`);
+              return { ok: false as const, error: errMsg };
+            }
+            const blobData = (await blobRes.json()) as { sha: string };
+            return {
+              ok: true as const,
+              entry: {
+                path: file.repoPath,
+                mode: '100644' as const,
+                type: 'blob' as const,
+                sha: blobData.sha,
+              },
+            };
+          })
+        );
+        const failed = batchResults.find((r) => !r.ok);
+        if (failed && !failed.ok) {
+          res.status(502).json({ error: failed.error });
           return;
         }
-        const blobData = (await blobRes.json()) as { sha: string };
-        treeEntries.push({
-          path: file.repoPath,
-          mode: '100644',
-          type: 'blob',
-          sha: blobData.sha,
-        });
+        for (const r of batchResults) {
+          if (r.ok) treeEntries.push(r.entry);
+        }
       }
 
       // 3. Create tree, commit, and update branch ref atomically
@@ -2367,7 +2421,7 @@ ${prompt}`;
         }),
       });
       if (!treeRes.ok) {
-        res.status(502).json({ error: 'Failed creating GitHub commit tree.' });
+        res.status(502).json({ error: await readGithubErr(treeRes, 'Failed creating GitHub commit tree') });
         return;
       }
       const treeData = (await treeRes.json()) as { sha: string };
@@ -2382,7 +2436,7 @@ ${prompt}`;
         }),
       });
       if (!newCommitRes.ok) {
-        res.status(502).json({ error: 'Failed creating GitHub commit.' });
+        res.status(502).json({ error: await readGithubErr(newCommitRes, 'Failed creating GitHub commit') });
         return;
       }
       const newCommit = (await newCommitRes.json()) as { sha: string };
@@ -2397,7 +2451,7 @@ ${prompt}`;
         }
       );
       if (!updateRefRes.ok) {
-        res.status(502).json({ error: 'Failed updating branch ref on GitHub.' });
+        res.status(502).json({ error: await readGithubErr(updateRefRes, 'Failed updating branch ref on GitHub') });
         return;
       }
 
@@ -2419,8 +2473,8 @@ ${prompt}`;
           body: dispatchBody,
         }
       );
-      if (dispatchRes.status === 404) {
-        await new Promise((r) => setTimeout(r, 2000));
+      if (dispatchRes.status === 404 || dispatchRes.status === 422) {
+        await new Promise((r) => setTimeout(r, 2500));
         dispatchRes = await githubApiFetch(
           auth.token,
           `/repos/${targetRepo}/actions/workflows/${CLOUD_WORKFLOW_FILE}/dispatches`,
@@ -2432,8 +2486,17 @@ ${prompt}`;
         );
       }
       if (!dispatchRes.ok) {
+        const dispatchErr = await readGithubErr(
+          dispatchRes,
+          `Committed ${files.length} files to ${targetRepo} (${newCommit.sha.slice(0, 7)}), but could not trigger workflow`
+        );
         res.status(502).json({
-          error: `Committed project to ${targetRepo}, but could not trigger workflow (${dispatchRes.status}). Check that Actions are enabled on the repo.`,
+          error: `${dispatchErr}. Ensure GitHub Actions is enabled and OAuth has "workflow" scope.`,
+          repo: targetRepo,
+          commitSha: newCommit.sha,
+          projectPath,
+          uploadedFilesCount: files.length,
+          actionsUrl: `https://github.com/${targetRepo}/actions`,
         });
         return;
       }
@@ -2444,11 +2507,13 @@ ${prompt}`;
         branch: defaultBranch,
         projectPath,
         commitSha: newCommit.sha,
+        uploadedFilesCount: files.length,
         artifactLabel,
         actionsUrl: `https://github.com/${targetRepo}/actions/workflows/${CLOUD_WORKFLOW_FILE}`,
       });
-    } catch {
-      res.status(502).json({ error: 'Could not reach GitHub API to start APK build.' });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Unknown error';
+      res.status(502).json({ error: `Could not reach GitHub API to start APK build: ${msg}` });
     }
   });
 

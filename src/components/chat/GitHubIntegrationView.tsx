@@ -27,6 +27,7 @@ export interface GitHubDeviceFlowState {
 
 interface GitHubIntegrationViewProps {
   activeRepo?: string | null;
+  refreshKey?: number;
   onConnectGithub: () => void;
   onConnectGithubDevice?: () => void;
   onCancelDeviceFlow?: () => void;
@@ -39,6 +40,7 @@ interface GitHubIntegrationViewProps {
 
 export const GitHubIntegrationView: React.FC<GitHubIntegrationViewProps> = ({
   activeRepo,
+  refreshKey,
   onConnectGithub,
   onConnectGithubDevice,
   onCancelDeviceFlow,
@@ -89,7 +91,7 @@ export const GitHubIntegrationView: React.FC<GitHubIntegrationViewProps> = ({
 
   useEffect(() => {
     void refreshPerms();
-  }, [refreshPerms]);
+  }, [refreshPerms, refreshKey]);
 
   const handleOpenRemoteFile = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -435,7 +437,7 @@ export const GitHubIntegrationView: React.FC<GitHubIntegrationViewProps> = ({
         </div>
         {runs.length === 0 ? (
           <div className="p-5 text-xs text-slate-500 dark:text-[#848d9e]">
-            No GitHub Actions runs returned yet. Connect GitHub OAuth or trigger a build from APK Generator.
+            No GitHub Actions runs yet{activeRepo || perms?.repo ? ` on ${activeRepo || perms?.repo}` : ''}. Tap <strong>Push &amp; Build APK</strong> above to upload the project and start a cloud build.
           </div>
         ) : (
           <div className="divide-y divide-slate-200 dark:divide-[#2a2f3b]">
