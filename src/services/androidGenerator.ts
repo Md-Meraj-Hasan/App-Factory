@@ -29,8 +29,8 @@ function escapeXml(str: string): string {
     .replace(/"/g, '&quot;');
 }
 
-function escapeKotlin(str: string): string {
-  return str.replace(/\\/g, '\\\\').replace(/"/g, '\\"');
+function escapeKotlin(str: string | undefined): string {
+  return String(str ?? '').replace(/\\/g, '\\\\').replace(/"/g, '\\"');
 }
 
 function safeIdentifier(raw: string, fallback: string): string {
@@ -2906,7 +2906,7 @@ ${daoImports}
 @Database(
     entities = [${entityClasses}],
     version = 1,
-    exportSchema = true
+    exportSchema = false
 )
 abstract class AppDatabase : RoomDatabase() {
 ${daoMethods}
@@ -3011,7 +3011,9 @@ export function generateProjectFiles(project: AndroidProject): GeneratedFile[] {
       'androidTestImplementation("androidx.test.ext:junit:1.2.1")',
       'androidTestImplementation("androidx.test:runner:1.6.2")',
       'androidTestImplementation("androidx.test:core:1.6.1")',
-      ...enabledPlugins.flatMap((p) => p.gradleDeps),
+      ...enabledPlugins
+        .filter((p) => p.id !== 'room' || hasRoom)
+        .flatMap((p) => p.gradleDeps),
     ])
   )
     .map((d) => `    ${d}`)
@@ -3114,6 +3116,10 @@ android {
 
     kotlinOptions {
         jvmTarget = "17"
+    }
+
+    testOptions {
+        unitTests.isReturnDefaultValues = true
     }
 }
 
@@ -3621,7 +3627,7 @@ ${project.summary}
 ${implementedNative.map((m) => `- ${m}`).join('\n') || '- Core Material 3 UI & ViewBinding starter'}
 
 ## Requested Scope
-${project.features.map((f) => `- ${f}`).join('\n')}
+${(project.features || []).map((f) => `- ${f}`).join('\n')}
 
 ## Enabled Plugins
 ${enabledPlugins.map((p) => `- **${p.name}** (${p.license})`).join('\n') || '- Core AndroidX / Material 3'}
@@ -3671,7 +3677,7 @@ ${limitsMd}
 
   const existingPaths = new Set(files.map((f) => f.path));
   const mergedFiles = files.map((file) => {
-    const override = project.fileOverrides[file.path];
+    const override = (project.fileOverrides || {})[file.path];
     if (typeof override === 'string') {
       return { ...file, content: override, modified: true };
     }

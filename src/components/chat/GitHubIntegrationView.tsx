@@ -28,6 +28,7 @@ export interface GitHubDeviceFlowState {
 interface GitHubIntegrationViewProps {
   activeRepo?: string | null;
   refreshKey?: number;
+  onAuthLost?: () => void;
   onConnectGithub: () => void;
   onConnectGithubDevice?: () => void;
   onCancelDeviceFlow?: () => void;
@@ -41,6 +42,7 @@ interface GitHubIntegrationViewProps {
 export const GitHubIntegrationView: React.FC<GitHubIntegrationViewProps> = ({
   activeRepo,
   refreshKey,
+  onAuthLost,
   onConnectGithub,
   onConnectGithubDevice,
   onCancelDeviceFlow,
@@ -71,6 +73,8 @@ export const GitHubIntegrationView: React.FC<GitHubIntegrationViewProps> = ({
   const [loadingFile, setLoadingFile] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [runs, setRuns] = useState<Array<{ id: number; status: string; conclusion: string | null; htmlUrl: string; title: string; commitSha: string }>>([]);
+  const [runLogModal, setRunLogModal] = useState<{ runId: number; title: string; content: string } | null>(null);
+  const [loadingRunLogId, setLoadingRunLogId] = useState<number | null>(null);
 
   const activeBackendUrl = getApiBaseUrl();
   const usingFlaggedDefaultHost = activeBackendUrl.includes('app-factory-c7il.onrender.com');
@@ -81,13 +85,43 @@ export const GitHubIntegrationView: React.FC<GitHubIntegrationViewProps> = ({
     const repoArg = activeRepo?.trim() || undefined;
     const status = await fetchGitHubPermissionsStatus(repoArg);
     setPerms(status);
+    if (!status.connected) {
+      onAuthLost?.();
+    }
     if (status.defaultBranch) setBranch(status.defaultBranch);
     setLoadingPerms(false);
     const effectiveRepo = repoArg || status.repo || undefined;
     const statusQs = effectiveRepo ? `?repo=${encodeURIComponent(effectiveRepo)}` : '';
     const runRes = await getApiJson<{ configured: boolean; runs: Array<{ id: number; status: string; conclusion: string | null; htmlUrl: string; title: string; commitSha: string }> }>(`/api/cloud-build/status${statusQs}`);
     if (runRes.ok && runRes.data.configured) setRuns(runRes.data.runs || []);
-  }, [activeRepo]);
+    else if (runRes.ok && !runRes.data.configured) setRuns([]);
+  }, [activeRepo, onAuthLost]);
+
+  const handleOpenRunLogs = async (runId: number) => {
+    setLoadingRunLogId(runId);
+    const effectiveRepo = activeRepo?.trim() || perms?.repo || undefined;
+    const repoQs = effectiveRepo ? `?repo=${encodeURIComponent(effectiveRepo)}` : '';
+    const res = await getApiJson<{ ok: boolean; log?: string; logText?: string; jobName?: string; error?: string }>(
+      `/api/cloud-build/run/${runId}/logs${repoQs}`
+    );
+    setLoadingRunLogId(null);
+    const text = res.ok ? res.data.log || res.data.logText || '' : '';
+    if (res.ok && text) {
+      setRunLogModal({
+        runId,
+        title: `run-${runId}-${(res.data.jobName || 'build').replace(/[^a-zA-Z0-9_-]+/g, '-')}.log`,
+        content: text,
+      });
+    } else {
+      onNotify(
+        res.ok
+          ? 'No log text returned for this run yet.'
+          : res.fallbackToLocal
+            ? res.reason
+            : res.error
+      );
+    }
+  };
 
   useEffect(() => {
     void refreshPerms();
@@ -449,19 +483,42 @@ export const GitHubIntegrationView: React.FC<GitHubIntegrationViewProps> = ({
                     Run #{r.id} · {r.commitSha?.slice(0, 7) || '—'} · {r.status}{r.conclusion ? ` (${r.conclusion})` : ''}
                   </div>
                 </div>
-                <a
-                  href={r.htmlUrl}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className={UI_TOKENS.btnSecondary}
-                >
-                  Open on GitHub
-                </a>
+                <div className="flex items-center gap-1.5 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => void handleOpenRunLogs(r.id)}
+                    disabled={loadingRunLogId === r.id}
+                    className={UI_TOKENS.btnSecondary}
+                  >
+                    {loadingRunLogId === r.id ? 'Loading…' : 'Logs'}
+                  </button>
+                  <a
+                    href={r.htmlUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className={UI_TOKENS.btnSecondary}
+                  >
+                    Open on GitHub
+                  </a>
+                </div>
               </div>
             ))}
           </div>
         )}
       </div>
+
+      {runLogModal && (
+        <UniversalFileViewer
+          asModal
+          filePath={runLogModal.title}
+          locationLabel={`GitHub Actions run #${runLogModal.runId}`}
+          content={runLogModal.content}
+          readOnly
+          initialMode="read"
+          onClose={() => setRunLogModal(null)}
+          onCopyNotify={onNotify}
+        />
+      )}
     </div>
   );
 };

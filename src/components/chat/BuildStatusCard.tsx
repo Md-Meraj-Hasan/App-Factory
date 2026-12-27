@@ -36,6 +36,8 @@ interface BuildStatusCardProps {
   onFixWithLog?: (logText: string) => void;
   onBuildStarted?: (repo: string) => void;
   onRepoResolved?: (repo: string) => void;
+  onAuthLost?: () => void;
+  onConnectGithub?: () => void;
   onNotify: (msg: string) => void;
 }
 
@@ -54,6 +56,8 @@ export const BuildStatusCard: React.FC<BuildStatusCardProps> = ({
   onFixWithLog,
   onBuildStarted,
   onRepoResolved,
+  onAuthLost,
+  onConnectGithub,
   onNotify,
 }) => {
   const [runs, setRuns] = useState<CloudRun[]>([]);
@@ -94,7 +98,11 @@ export const BuildStatusCard: React.FC<BuildStatusCardProps> = ({
       if (!silent) setLoading(false);
       if (res.ok) {
         setStatusError(null);
-        setConfigured(Boolean(res.data.configured));
+        const isConnected = Boolean(res.data.configured);
+        setConfigured(isConnected);
+        if (!isConnected) {
+          onAuthLost?.();
+        }
         if (res.data.repo) {
           setResolvedRepo(res.data.repo);
         }
@@ -114,7 +122,7 @@ export const BuildStatusCard: React.FC<BuildStatusCardProps> = ({
         setStatusError(res.fallbackToLocal ? res.reason : res.error);
       }
     },
-    [effectiveRepo, resolvedRepo]
+    [effectiveRepo, onAuthLost, resolvedRepo]
   );
 
   useEffect(() => {
@@ -231,6 +239,10 @@ export const BuildStatusCard: React.FC<BuildStatusCardProps> = ({
         window.setTimeout(() => void loadStatus(true), 3500);
       } else {
         const msg = res.fallbackToLocal ? res.reason : res.error;
+        if (!res.fallbackToLocal && /connect your github/i.test(msg || '')) {
+          setConfigured(false);
+          onAuthLost?.();
+        }
         setBuildError(msg || 'Could not start GitHub Actions build.');
         onNotify(msg || 'Build trigger failed.');
       }
@@ -361,22 +373,32 @@ export const BuildStatusCard: React.FC<BuildStatusCardProps> = ({
           </div>
 
           <div className="flex flex-wrap items-center gap-1.5 shrink-0">
-            <button
-              type="button"
-              onClick={() => void handleStartBuild()}
-              disabled={startingBuild}
-              className={UI_TOKENS.btnPrimary}
-              title="Upload project files to GitHub and start the cloud APK build workflow"
-            >
-              <BuildIcon className={`${ICON_SIZES.xs} ${startingBuild ? 'animate-spin' : ''}`} />
-              <span>
-                {startingBuild
-                  ? 'Uploading…'
-                  : latest || dispatched
-                    ? 'Rebuild APK'
-                    : 'Push & Build APK'}
-              </span>
-            </button>
+            {configured === false && onConnectGithub ? (
+              <button
+                type="button"
+                onClick={onConnectGithub}
+                className={UI_TOKENS.btnPrimary}
+              >
+                <span>Connect GitHub</span>
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={() => void handleStartBuild()}
+                disabled={startingBuild}
+                className={UI_TOKENS.btnPrimary}
+                title="Upload project files to GitHub and start the cloud APK build workflow"
+              >
+                <BuildIcon className={`${ICON_SIZES.xs} ${startingBuild ? 'animate-spin' : ''}`} />
+                <span>
+                  {startingBuild
+                    ? 'Uploading…'
+                    : latest || dispatched
+                      ? 'Rebuild APK'
+                      : 'Push & Build APK'}
+                </span>
+              </button>
+            )}
 
             <button
               type="button"

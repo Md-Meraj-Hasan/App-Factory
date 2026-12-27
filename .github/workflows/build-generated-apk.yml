@@ -186,6 +186,16 @@ jobs:
           print(json.dumps(entry, indent=2))
           PY
 
+      - name: Write Failure Summary
+        if: failure()
+        run: |
+          {
+            echo "### Build Failure Summary"
+            echo '```text'
+            grep -hE "(^e: |FAILURE:|BUILD FAILED|ERROR:|What went wrong|Unresolved reference|FAILED$)" build-diagnostics/*.log 2>/dev/null | head -n 60 || echo "Check full uploaded diagnostics log."
+            echo '```'
+          } | tee build-diagnostics/failure-summary.txt >> "$GITHUB_STEP_SUMMARY"
+
       - name: Upload Build Logs & Verification Diagnostics (Always)
         if: always()
         uses: actions/upload-artifact@v4

@@ -22,6 +22,7 @@ interface GitHubBuildCenterViewProps {
   deviceFlowError?: string | null;
   startingDeviceFlow?: boolean;
   onFixInAgent?: (logText: string) => void;
+  onAuthLost?: () => void;
   onNotify: (msg: string) => void;
 }
 
@@ -36,6 +37,7 @@ export const GitHubBuildCenterView: React.FC<GitHubBuildCenterViewProps> = ({
   deviceFlowError,
   startingDeviceFlow,
   onFixInAgent,
+  onAuthLost,
   onNotify,
 }) => {
   const [tab, setTab] = useState<CenterTab>('overview');
@@ -239,6 +241,8 @@ export const GitHubBuildCenterView: React.FC<GitHubBuildCenterViewProps> = ({
               activeRepo={selectedRepo || activeProject?.githubRepo}
               onNavigate={() => setTab('repair')}
               onFixWithLog={onFixInAgent}
+              onAuthLost={onAuthLost}
+              onConnectGithub={onConnectGithubDevice || onConnectGithub}
               onRepoResolved={(repo) => {
                 if (repo && repo !== selectedRepo) {
                   void handleAssignRepo(repo);
@@ -254,6 +258,7 @@ export const GitHubBuildCenterView: React.FC<GitHubBuildCenterViewProps> = ({
           <GitHubIntegrationView
             activeRepo={selectedRepo || activeProject?.githubRepo}
             refreshKey={runsRefreshKey}
+            onAuthLost={onAuthLost}
             onConnectGithub={onConnectGithub}
             onConnectGithubDevice={onConnectGithubDevice}
             onCancelDeviceFlow={onCancelDeviceFlow}

@@ -187,10 +187,68 @@ export function deleteDeviceFlow(flowId: string | undefined): void {
   if (flowId) deviceFlows.delete(flowId);
 }
 
+let cachedEphemeralSecret: Buffer | null = null;
+
+function getSessionEncryptionKey(): Buffer {
+  const secret = (process.env['SESSION_SECRET'] || process.env['GITHUB_CLIENT_SECRET'] || '').trim();
+  if (secret) {
+    return crypto.createHash('sha256').update(`naf-session-v1:${secret}`, 'utf8').digest();
+  }
+  if (!cachedEphemeralSecret) {
+    cachedEphemeralSecret = crypto.randomBytes(32);
+  }
+  return cachedEphemeralSecret;
+}
+
+export function sealGithubSessionToken(entry: GithubSessionEntry): string {
+  const key = getSessionEncryptionKey();
+  const iv = crypto.randomBytes(12);
+  const cipher = crypto.createCipheriv('aes-256-gcm', key, iv);
+  const payload = JSON.stringify({
+    t: entry.accessToken,
+    l: entry.login,
+    a: entry.avatarUrl,
+    r: entry.selectedRepo,
+    e: entry.expiresAt,
+  });
+  const encrypted = Buffer.concat([cipher.update(payload, 'utf8'), cipher.final()]);
+  const tag = cipher.getAuthTag();
+  return `v1.${iv.toString('base64url')}.${tag.toString('base64url')}.${encrypted.toString('base64url')}`;
+}
+
+export function unsealGithubSessionToken(token: string | undefined): GithubSessionEntry | null {
+  if (!token || !token.startsWith('v1.')) return null;
+  const parts = token.split('.');
+  if (parts.length !== 4) return null;
+  try {
+    const iv = Buffer.from(parts[1], 'base64url');
+    const tag = Buffer.from(parts[2], 'base64url');
+    const ciphertext = Buffer.from(parts[3], 'base64url');
+    if (iv.length !== 12 || tag.length !== 16 || ciphertext.length === 0) return null;
+    const decipher = crypto.createDecipheriv('aes-256-gcm', getSessionEncryptionKey(), iv);
+    decipher.setAuthTag(tag);
+    const json = Buffer.concat([decipher.update(ciphertext), decipher.final()]).toString('utf8');
+    const parsed = JSON.parse(json) as { t?: unknown; l?: unknown; a?: unknown; r?: unknown; e?: unknown };
+    if (typeof parsed.t !== 'string' || typeof parsed.l !== 'string' || typeof parsed.e !== 'number') {
+      return null;
+    }
+    if (parsed.e <= Date.now()) return null;
+    return {
+      accessToken: parsed.t,
+      login: parsed.l,
+      avatarUrl: typeof parsed.a === 'string' ? parsed.a : '',
+      selectedRepo: typeof parsed.r === 'string' ? parsed.r : null,
+      expiresAt: parsed.e,
+    };
+  } catch {
+    return null;
+  }
+}
+
 export function saveGithubSession(
   sessionId: string,
   data: { accessToken: string; login: string; avatarUrl: string; selectedRepo?: string | null }
-): void {
+): string {
   const now = Date.now();
   for (const [key, entry] of sessions.entries()) {
     if (entry.expiresAt <= now) sessions.delete(key);
@@ -200,31 +258,43 @@ export function saveGithubSession(
     if (!oldestKey) break;
     sessions.delete(oldestKey);
   }
-  sessions.set(sessionId, {
+  const entry: GithubSessionEntry = {
     accessToken: data.accessToken,
     login: data.login,
     avatarUrl: data.avatarUrl,
     selectedRepo: data.selectedRepo ?? null,
     expiresAt: now + SESSION_TTL_MS,
-  });
+  };
+  sessions.set(sessionId, entry);
+  return sealGithubSessionToken(entry);
 }
 
 export function getGithubSession(sessionId: string | undefined): GithubSessionEntry | null {
   if (!sessionId) return null;
-  const entry = sessions.get(sessionId);
-  if (!entry) return null;
-  if (entry.expiresAt <= Date.now()) {
-    sessions.delete(sessionId);
-    return null;
+  const cached = sessions.get(sessionId);
+  if (cached) {
+    if (cached.expiresAt <= Date.now()) {
+      sessions.delete(sessionId);
+      return null;
+    }
+    return cached;
   }
-  return entry;
+  // Recover statelessly after Render restarts/redeploys/spin-downs
+  const recovered = unsealGithubSessionToken(sessionId);
+  if (recovered) {
+    sessions.set(sessionId, recovered);
+    return recovered;
+  }
+  return null;
 }
 
-export function setGithubSessionRepo(sessionId: string | undefined, repo: string): void {
+export function setGithubSessionRepo(sessionId: string | undefined, repo: string): string | null {
   const entry = getGithubSession(sessionId);
   if (entry) {
     entry.selectedRepo = repo;
+    return sealGithubSessionToken(entry);
   }
+  return null;
 }
 
 export function deleteGithubSession(sessionId: string | undefined): void {

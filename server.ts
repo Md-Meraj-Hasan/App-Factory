@@ -1792,13 +1792,13 @@ ${prompt}`;
         return;
       }
       const sessionId = crypto.randomBytes(32).toString('hex');
-      saveGithubSession(sessionId, {
+      const sealedCookie = saveGithubSession(sessionId, {
         accessToken: tokenData.access_token,
         login,
         avatarUrl: userData.avatar_url || '',
         selectedRepo: null,
       });
-      res.cookie(SESSION_COOKIE_NAME, sessionId, {
+      res.cookie(SESSION_COOKIE_NAME, sealedCookie, {
         ...BASE_COOKIE_OPTIONS,
         maxAge: 7 * 24 * 60 * 60 * 1000,
       });
@@ -1824,8 +1824,8 @@ ${prompt}`;
       return;
     }
     const sessionId = crypto.randomBytes(32).toString('hex');
-    saveGithubSession(sessionId, nativeSession);
-    res.cookie(SESSION_COOKIE_NAME, sessionId, {
+    const sealedCookie = saveGithubSession(sessionId, nativeSession);
+    res.cookie(SESSION_COOKIE_NAME, sealedCookie, {
       ...BASE_COOKIE_OPTIONS,
       maxAge: 7 * 24 * 60 * 60 * 1000,
     });
@@ -1939,13 +1939,13 @@ ${prompt}`;
         const userData = (await userResp.json()) as { login?: string; avatar_url?: string };
         const login = userData.login || 'github-user';
         const sessionId = crypto.randomBytes(32).toString('hex');
-        saveGithubSession(sessionId, {
+        const sealedCookie = saveGithubSession(sessionId, {
           accessToken: tokenData.access_token,
           login,
           avatarUrl: userData.avatar_url || '',
           selectedRepo: null,
         });
-        res.cookie(SESSION_COOKIE_NAME, sessionId, {
+        res.cookie(SESSION_COOKIE_NAME, sealedCookie, {
           ...BASE_COOKIE_OPTIONS,
           maxAge: 7 * 24 * 60 * 60 * 1000,
         });
@@ -2118,7 +2118,15 @@ ${prompt}`;
         permissions?: { pull?: boolean; push?: boolean };
       };
       const canonical = repoJson.full_name && isValidRepoName(repoJson.full_name) ? repoJson.full_name : repo;
-      if (auth.sid) setGithubSessionRepo(auth.sid, canonical);
+      if (auth.sid) {
+        const refreshed = setGithubSessionRepo(auth.sid, canonical);
+        if (refreshed) {
+          res.cookie(SESSION_COOKIE_NAME, refreshed, {
+            ...BASE_COOKIE_OPTIONS,
+            maxAge: 7 * 24 * 60 * 60 * 1000,
+          });
+        }
+      }
       const canPull = repoJson.permissions?.pull !== false;
       const canPush = Boolean(repoJson.permissions?.push);
       res.json({
@@ -2190,7 +2198,13 @@ ${prompt}`;
       }
 
       if (auth.sid) {
-        setGithubSessionRepo(auth.sid, fullName);
+        const refreshed = setGithubSessionRepo(auth.sid, fullName);
+        if (refreshed) {
+          res.cookie(SESSION_COOKIE_NAME, refreshed, {
+            ...BASE_COOKIE_OPTIONS,
+            maxAge: 7 * 24 * 60 * 60 * 1000,
+          });
+        }
       }
 
       res.json({ ok: true, repo: fullName });
@@ -2293,7 +2307,13 @@ ${prompt}`;
       }
 
       if (auth.sid) {
-        setGithubSessionRepo(auth.sid, targetRepo);
+        const refreshed = setGithubSessionRepo(auth.sid, targetRepo);
+        if (refreshed) {
+          res.cookie(SESSION_COOKIE_NAME, refreshed, {
+            ...BASE_COOKIE_OPTIONS,
+            maxAge: 7 * 24 * 60 * 60 * 1000,
+          });
+        }
       }
 
       // 1. Resolve default branch and HEAD commit

@@ -216,6 +216,12 @@ export default function App() {
     if (settings.autoCleanupTempFiles) void runLaunchTempCleanup();
   }, [checkGithubStatus, settings.autoCleanupTempFiles]);
 
+  useEffect(() => {
+    if (section === 'github-center') {
+      void checkGithubStatus();
+    }
+  }, [section, checkGithubStatus]);
+
   // Native APK OAuth deep-link handler
   useEffect(() => {
     if (!isNativeApk()) return;
@@ -1078,6 +1084,7 @@ export default function App() {
                 <GitHubBuildCenterView
                   activeProject={activeProject}
                   onUpdateProject={handleUpdateProject}
+                  onAuthLost={() => setGithubUser(null)}
                   onConnectGithub={() => void handleConnectGithubBrowser()}
                   onConnectGithubDevice={() => void handleStartGithubDeviceFlow()}
                   onCancelDeviceFlow={handleCancelDeviceFlow}
