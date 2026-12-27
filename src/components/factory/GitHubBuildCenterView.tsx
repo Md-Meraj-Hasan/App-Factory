@@ -29,8 +29,10 @@ export const GitHubBuildCenterView: React.FC<GitHubBuildCenterViewProps> = ({
   const [selectedRepo, setSelectedRepo] = useState<string>(activeProject?.githubRepo || '');
   const [repoLoadError, setRepoLoadError] = useState('');
   const [savingRepo, setSavingRepo] = useState(false);
+  const [loadingRepos, setLoadingRepos] = useState(false);
 
   const loadRepos = useCallback(async () => {
+    setLoadingRepos(true);
     const res = await getApiJson<{
       repos: Array<{ fullName: string; isPrivate: boolean; defaultBranch: string }>;
       selectedRepo: string | null;
@@ -42,6 +44,7 @@ export const GitHubBuildCenterView: React.FC<GitHubBuildCenterViewProps> = ({
     } else {
       setRepoLoadError(res.fallbackToLocal ? res.reason : res.error);
     }
+    setLoadingRepos(false);
   }, []);
 
   useEffect(() => {
@@ -109,6 +112,15 @@ export const GitHubBuildCenterView: React.FC<GitHubBuildCenterViewProps> = ({
                   </option>
                 ))}
               </select>
+              <button
+                type="button"
+                onClick={() => void loadRepos()}
+                disabled={loadingRepos || savingRepo}
+                className={UI_TOKENS.btnSecondary}
+                aria-label="Reload GitHub repositories"
+              >
+                {loadingRepos ? 'Loading…' : 'Reload'}
+              </button>
             </div>
           )}
           {repoLoadError && (
