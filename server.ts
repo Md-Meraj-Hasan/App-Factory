@@ -47,6 +47,7 @@ import {
 
 import type { ServerAiProviderId } from './server/aiProviders.ts';
 import { MOBILE_EXCEL_AGENT_TRAINING } from './server/mobileExcelBlueprint.ts';
+import { withGeminiRetry } from './server/geminiRetry.ts';
 
 const PORT = Number(process.env.PORT) || 3000;
 const ROOT_DIR = process.cwd();
@@ -1287,7 +1288,7 @@ ${prompt}`;
           let modelLabel: string = providerId;
           if (providerId === 'gemini') {
             const ai = getGeminiClient();
-            const interaction = await ai.interactions.create({
+            const interaction = await withGeminiRetry(() => ai.interactions.create({
               model: 'gemini-helium',
               store: false,
               generation_config: { thinking_level: 'high' },
@@ -1334,7 +1335,7 @@ ${prompt}`;
                   required: ['summary', 'chosenStack', 'issues', 'changes', 'notes'],
                 },
               },
-            });
+            }));
             rawText = interaction.output_text?.trim() || '';
             if (!rawText) throw new Error('Empty response received from Gemini Programming Assistant.');
             recordProviderUsage('gemini', { ok: true, latencyMs: Date.now() - t0 });
@@ -2006,6 +2007,53 @@ ${prompt}`;
       res.json({ repos, selectedRepo: auth.repo });
     } catch {
       res.status(502).json({ error: 'Failed reaching GitHub API.' });
+    }
+  });
+
+  // Persist the user's explicit repository choice in their OAuth session.
+  app.post('/api/cloud-build/select-repo', async (req, res) => {
+    const auth = resolveBuildAuth(req);
+    if (!auth || auth.source !== 'oauth' || !auth.sid) {
+      res.status(401).json({ error: 'A connected GitHub OAuth session is required to select a repository.' });
+      return;
+    }
+    if (!isAllowedRequestOrigin(req.headers.origin)) {
+      res.status(403).json({ error: 'Forbidden origin' });
+      return;
+    }
+    const repo = typeof req.body?.repo === 'string' ? req.body.repo.trim() : '';
+    if (!repo) {
+      setGithubSessionRepo(auth.sid, '');
+      res.json({ ok: true, selectedRepo: null });
+      return;
+    }
+    if (!isValidRepoName(repo)) {
+      res.status(400).json({ error: 'Invalid repository name. Expected owner/repository.' });
+      return;
+    }
+    try {
+      const repoRes = await githubApiFetch(auth.token, `/repos/${repo}`);
+      if (!repoRes.ok) {
+        res.status(repoRes.status === 401 || repoRes.status === 403 || repoRes.status === 404 ? repoRes.status : 502).json({
+          error: repoRes.status === 404
+            ? 'Repository not found or this GitHub account has no access.'
+            : repoRes.status === 403
+              ? 'GitHub denied access to this repository.'
+              : repoRes.status === 401
+                ? 'GitHub session expired. Reconnect GitHub.'
+                : `Could not verify repository access (HTTP ${repoRes.status}).`,
+        });
+        return;
+      }
+      const data = (await repoRes.json()) as { full_name?: string; permissions?: { pull?: boolean; push?: boolean } };
+      if (!data.permissions?.pull || !data.permissions?.push) {
+        res.status(403).json({ error: 'Repository requires both read and write (push) access.' });
+        return;
+      }
+      setGithubSessionRepo(auth.sid, data.full_name || repo);
+      res.json({ ok: true, selectedRepo: data.full_name || repo });
+    } catch {
+      res.status(502).json({ error: 'Could not reach GitHub API to verify repository access.' });
     }
   });
 

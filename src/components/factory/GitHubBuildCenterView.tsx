@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { AndroidProject } from '../../types/factory';
-import { getApiJson } from '../../services/aiClient';
+import { getApiJson, getApiUrl } from '../../services/aiClient';
 import { BuildStatusCard } from '../chat/BuildStatusCard';
 import { GitHubIntegrationView } from '../chat/GitHubIntegrationView';
 import { RepairView } from './RepairView';
@@ -27,27 +27,55 @@ export const GitHubBuildCenterView: React.FC<GitHubBuildCenterViewProps> = ({
   const [tab, setTab] = useState<CenterTab>('overview');
   const [repos, setRepos] = useState<Array<{ fullName: string; isPrivate: boolean; defaultBranch: string }>>([]);
   const [selectedRepo, setSelectedRepo] = useState<string>(activeProject?.githubRepo || '');
+  const [repoLoadError, setRepoLoadError] = useState('');
+  const [savingRepo, setSavingRepo] = useState(false);
+  const [loadingRepos, setLoadingRepos] = useState(false);
 
   const loadRepos = useCallback(async () => {
+    setLoadingRepos(true);
     const res = await getApiJson<{
       repos: Array<{ fullName: string; isPrivate: boolean; defaultBranch: string }>;
       selectedRepo: string | null;
     }>('/api/cloud-build/repos');
     if (res.ok) {
       setRepos(res.data.repos || []);
-      if (!selectedRepo && res.data.selectedRepo) setSelectedRepo(res.data.selectedRepo);
+      setRepoLoadError('');
+      setSelectedRepo(res.data.selectedRepo || '');
+    } else {
+      setRepoLoadError(res.fallbackToLocal ? res.reason : res.error);
     }
-  }, [selectedRepo]);
+    setLoadingRepos(false);
+  }, []);
 
   useEffect(() => {
     void loadRepos();
   }, [loadRepos]);
 
-  const handleAssignRepo = (fullName: string) => {
-    setSelectedRepo(fullName);
-    if (activeProject) {
-      onUpdateProject({ ...activeProject, githubRepo: fullName, updatedAt: new Date().toISOString() });
-      onNotify(`Linked ${activeProject.name} to ${fullName}`);
+  const handleAssignRepo = async (fullName: string) => {
+    setSavingRepo(true);
+    setRepoLoadError('');
+    try {
+      const response = await fetch(getApiUrl('/api/cloud-build/select-repo'), {
+        method: 'POST',
+        credentials: 'include',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ repo: fullName }),
+      });
+      const data = await response.json().catch(() => ({})) as { ok?: boolean; selectedRepo?: string | null; error?: string };
+      if (!response.ok || !data.ok) {
+        setRepoLoadError(data.error || `Could not save repository selection (HTTP ${response.status}).`);
+        return;
+      }
+      const selected = data.selectedRepo || '';
+      setSelectedRepo(selected);
+      if (activeProject) {
+        onUpdateProject({ ...activeProject, githubRepo: selected || undefined, updatedAt: new Date().toISOString() });
+      }
+      onNotify(selected ? `Authorized repository selected: ${selected}` : 'Default repository selection cleared.');
+    } catch (error) {
+      setRepoLoadError(error instanceof Error ? error.message : 'Could not save repository selection.');
+    } finally {
+      setSavingRepo(false);
     }
   };
 
@@ -68,12 +96,13 @@ export const GitHubBuildCenterView: React.FC<GitHubBuildCenterViewProps> = ({
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          {repos.length > 0 && (
+          {(
             <div className="flex items-center gap-2 text-xs min-w-0 max-w-full">
               <span className="text-slate-500 dark:text-[#848d9e] shrink-0">Repo:</span>
               <select
                 value={selectedRepo}
-                onChange={(e) => handleAssignRepo(e.target.value)}
+                disabled={savingRepo || repos.length === 0}
+                onChange={(e) => void handleAssignRepo(e.target.value)}
                 className={`min-w-0 max-w-[220px] sm:max-w-[260px] px-2.5 py-1.5 font-mono text-xs ${UI_TOKENS.input}`}
               >
                 <option value="">Default repository</option>
@@ -83,7 +112,22 @@ export const GitHubBuildCenterView: React.FC<GitHubBuildCenterViewProps> = ({
                   </option>
                 ))}
               </select>
+              <button
+                type="button"
+                onClick={() => void loadRepos()}
+                disabled={loadingRepos || savingRepo}
+                className={UI_TOKENS.btnSecondary}
+                aria-label="Reload GitHub repositories"
+              >
+                {loadingRepos ? 'Loading…' : 'Reload'}
+              </button>
             </div>
+          )}
+          {repoLoadError && (
+            <p role="alert" className="w-full text-xs text-amber-700 dark:text-amber-300">{repoLoadError}</p>
+          )}
+          {repos.length === 0 && !repoLoadError && (
+            <p className="w-full text-xs text-slate-500 dark:text-[#9ca3af]">No writable repositories returned by GitHub. Refresh after connecting or check repository access.</p>
           )}
           {onFixInAgent && (
             <button

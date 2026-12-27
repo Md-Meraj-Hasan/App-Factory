@@ -39,6 +39,19 @@ export interface ChatMessage {
   stopped?: boolean;
 }
 
+export type AgentTaskStatus = 'running' | 'completed' | 'failed' | 'stopped' | 'interrupted';
+
+export interface AgentTaskCheckpoint {
+  id: string;
+  status: AgentTaskStatus;
+  mode: ChatAiMode;
+  prompt: string;
+  projectId: string | null;
+  attachmentCount: number;
+  startedAt: string;
+  updatedAt: string;
+}
+
 export interface ChatConversation {
   id: string;
   title: string;
@@ -48,6 +61,7 @@ export interface ChatConversation {
   archived: boolean;
   createdAt: string;
   updatedAt: string;
+  agentTaskCheckpoint?: AgentTaskCheckpoint;
 }
 
 export interface AppSettings {
@@ -133,6 +147,17 @@ export function createConversation(projectId: string | null = null, title = 'New
   };
 }
 
+export function recoverAgentTaskCheckpoint(
+  checkpoint: AgentTaskCheckpoint | undefined
+): AgentTaskCheckpoint | undefined {
+  if (!checkpoint || checkpoint.status !== 'running') return checkpoint;
+  return {
+    ...checkpoint,
+    status: 'interrupted',
+    updatedAt: new Date().toISOString(),
+  };
+}
+
 export function loadConversations(): ChatConversation[] {
   try {
     const raw = localStorage.getItem(CHAT_CONVERSATIONS_KEY);
@@ -145,6 +170,7 @@ export function loadConversations(): ChatConversation[] {
       pinned: Boolean(c.pinned),
       archived: Boolean(c.archived),
       projectId: c.projectId || null,
+      agentTaskCheckpoint: recoverAgentTaskCheckpoint(c.agentTaskCheckpoint),
     }));
   } catch {
     return [];
