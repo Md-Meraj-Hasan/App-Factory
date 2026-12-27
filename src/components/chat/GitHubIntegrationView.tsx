@@ -43,12 +43,12 @@ export const GitHubIntegrationView: React.FC<GitHubIntegrationViewProps> = ({
   const refreshPerms = useCallback(async () => {
     setLoadingPerms(true);
     setError(null);
-    const status = await fetchGitHubPermissionsStatus();
+    const status = await fetchGitHubPermissionsStatus(activeRepo || undefined);
     setPerms(status);
     setLoadingPerms(false);
     const runRes = await getApiJson<{ configured: boolean; runs: Array<{ id: number; status: string; conclusion: string | null; htmlUrl: string; title: string; commitSha: string }> }>('/api/cloud-build/status');
     if (runRes.ok && runRes.data.configured) setRuns(runRes.data.runs || []);
-  }, []);
+  }, [activeRepo]);
 
   useEffect(() => {
     void refreshPerms();
@@ -61,6 +61,7 @@ export const GitHubIntegrationView: React.FC<GitHubIntegrationViewProps> = ({
     setLoadingFile(true);
     setError(null);
     const adapter = createGitHubRepoAdapter({
+      repo: activeRepo || undefined,
       branch: branch.trim() || 'main',
       confirmWrite: true,
     });
