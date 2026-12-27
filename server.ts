@@ -155,8 +155,53 @@ async function startServer() {
   });
 
 
+  // Bounded in-memory cache so backgrounded mobile APKs can recover completed AI jobs if Android drops the POST socket
+  const AGENT_JOB_TTL_MS = 10 * 60 * 1000;
+  const MAX_AGENT_JOBS = 100;
+  const agentJobs = new Map<
+    string,
+    { status: 'running' | 'done' | 'error'; result?: unknown; error?: string; statusCode?: number; updatedAt: number }
+  >();
+  const isValidJobId = (id: string): boolean => /^[a-zA-Z0-9_-]{8,80}$/.test(id);
+  const pruneAgentJobs = () => {
+    const now = Date.now();
+    for (const [k, v] of agentJobs.entries()) {
+      if (now - v.updatedAt > AGENT_JOB_TTL_MS) agentJobs.delete(k);
+    }
+    while (agentJobs.size >= MAX_AGENT_JOBS) {
+      const oldest = agentJobs.keys().next().value;
+      if (!oldest) break;
+      agentJobs.delete(oldest);
+    }
+  };
+
+  app.get('/api/ai/agent/job/:requestId', (req, res) => {
+    const requestId = String(req.params.requestId || '').trim();
+    if (!isValidJobId(requestId)) {
+      res.status(400).json({ error: 'Invalid job ID.' });
+      return;
+    }
+    pruneAgentJobs();
+    const job = agentJobs.get(requestId);
+    if (!job) {
+      res.status(404).json({ status: 'not_found', error: 'Job not found or expired.' });
+      return;
+    }
+    if (job.status === 'running') {
+      res.json({ status: 'running' });
+      return;
+    }
+    if (job.status === 'error') {
+      res.status(job.statusCode || 500).json({ status: 'error', error: job.error || 'APK Agent job failed.' });
+      return;
+    }
+    res.json({ status: 'done', result: job.result });
+  });
+
   // Command & Screenshot-driven AI Agent: Create, Update, or Fix Android APKs (supports multimodal screenshots)
   app.post('/api/ai/agent', async (req, res) => {
+    const rawRequestId = typeof req.body?.requestId === 'string' ? req.body.requestId.trim() : '';
+    const requestId = isValidJobId(rawRequestId) ? rawRequestId : '';
     try {
       const command = typeof req.body?.command === 'string' ? req.body.command.trim().slice(0, 12000) : '';
       const rawMode = typeof req.body?.mode === 'string' ? req.body.mode : 'create';
@@ -167,6 +212,11 @@ async function startServer() {
       const errorLog = typeof req.body?.errorLog === 'string' ? req.body.errorLog.trim().slice(0, 20000) : '';
       const rawScreenshots = Array.isArray(req.body?.screenshots) ? req.body.screenshots : [];
       const rawProjectFiles = Array.isArray(req.body?.projectFiles) ? req.body.projectFiles : [];
+
+      if (requestId) {
+        pruneAgentJobs();
+        agentJobs.set(requestId, { status: 'running', updatedAt: Date.now() });
+      }
 
       // Validate optional multimodal screenshots (PNG / JPEG / WebP, max 4 images)
       const ALLOWED_IMG_MIMES = new Set(['image/png', 'image/jpeg', 'image/webp']);
@@ -310,10 +360,14 @@ ${command || (validatedScreenshots.length > 0 ? 'Analyze the attached screenshot
             ]
           : userInput;
 
-      const interaction = await ai.interactions.create({
+      const aiTimeoutMs = 55000;
+      let aiTimer: ReturnType<typeof setTimeout> | undefined;
+      const interactionPromise = ai.interactions.create({
         model: 'gemini-helium',
         store: false,
-        generation_config: { thinking_level: 'high' },
+        generation_config: {
+          thinking_level: isFix || validatedScreenshots.length > 0 ? 'medium' : 'low',
+        },
         system_instruction: systemInstruction,
         input: interactionInput,
         response_format: {
@@ -486,6 +540,17 @@ ${command || (validatedScreenshots.length > 0 ? 'Analyze the attached screenshot
         },
       });
 
+      const interaction = await Promise.race([
+        interactionPromise,
+        new Promise<never>((_, reject) => {
+          aiTimer = setTimeout(() => {
+            reject(new Error('Gemini APK Agent timed out after 55s. Please try again.'));
+          }, aiTimeoutMs);
+        }),
+      ]).finally(() => {
+        if (aiTimer) clearTimeout(aiTimer);
+      });
+
       const rawText = interaction.output_text?.trim();
       if (!rawText) {
         throw new Error('Empty response received from Gemini APK Agent.');
@@ -503,16 +568,32 @@ ${command || (validatedScreenshots.length > 0 ? 'Analyze the attached screenshot
         );
       });
 
-      res.json({
+      const responsePayload = {
         mode,
         source: 'cloud',
         screenshotsAnalyzed: validatedScreenshots.length,
         ...parsed,
         filePatches: safeFilePatches,
-      });
+      };
+      if (requestId) {
+        agentJobs.set(requestId, { status: 'done', result: responsePayload, updatedAt: Date.now() });
+      }
+      if (!res.headersSent && !res.writableEnded) {
+        res.json(responsePayload);
+      }
     } catch (err) {
       const mapped = extractGeminiError(err);
-      res.status(mapped.status).json({ error: mapped.message });
+      if (requestId) {
+        agentJobs.set(requestId, {
+          status: 'error',
+          error: mapped.message,
+          statusCode: mapped.status,
+          updatedAt: Date.now(),
+        });
+      }
+      if (!res.headersSent && !res.writableEnded) {
+        res.status(mapped.status).json({ error: mapped.message });
+      }
     }
   });
 

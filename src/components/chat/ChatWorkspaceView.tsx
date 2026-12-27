@@ -7,7 +7,12 @@ import {
   ChatConversation,
   ChatMessage,
 } from '../../services/chatStore';
-import { getApiJson, getApiUrl } from '../../services/aiClient';
+import {
+  getApiJson,
+  getApiUrl,
+  isTransientFetchError,
+  waitForForeground,
+} from '../../services/aiClient';
 import {
   AgentApiPayload,
   buildLocalAgentResponse,
@@ -587,7 +592,7 @@ export const ChatWorkspaceView: React.FC<ChatWorkspaceViewProps> = ({
     setAttachments([]);
     setAttachError(null);
     setSending(true);
-    setStreamingLabel(
+    const baseStreamingLabel =
       imageAtts.length > 0
         ? `Inspecting ${imageAtts.length} screenshot(s) & generating APK fix…`
         : aiMode === 'apk-fix'
@@ -596,13 +601,72 @@ export const ChatWorkspaceView: React.FC<ChatWorkspaceViewProps> = ({
             ? 'Updating active APK project…'
             : aiMode === 'offline'
               ? 'Running offline APK generator…'
-              : 'Creating Android APK project…'
-    );
+              : 'Creating Android APK project…';
+    setStreamingLabel(baseStreamingLabel);
+
+    const startedAtMs = Date.now();
+    let timedOut = false;
+    const progressTimer =
+      aiMode === 'offline'
+        ? null
+        : window.setInterval(() => {
+            const elapsedSec = Math.floor((Date.now() - startedAtMs) / 1000);
+            if (elapsedSec >= 30 && imageAtts.length === 0) {
+              setStreamingLabel(`${baseStreamingLabel} (${elapsedSec}s — will auto-fallback if slow)`);
+            } else {
+              setStreamingLabel(`${baseStreamingLabel} (${elapsedSec}s)`);
+            }
+          }, 1000);
+    const requestTimeoutMs = imageAtts.length > 0 ? 75000 : 55000;
+    const timeoutId =
+      aiMode === 'offline'
+        ? null
+        : window.setTimeout(() => {
+            timedOut = true;
+            controller.abort();
+          }, requestTimeoutMs);
 
     const attachedTextContext = msgAttachments
       .filter((a) => a.textPreview)
       .map((a) => `\n--- Attached file: ${a.name} ---\n${a.textPreview}\n`)
       .join('');
+
+    const runLocalFallback = (reason: string) => {
+      const isUpdate = Boolean(
+        (aiMode === 'apk-update' || (aiMode !== 'apk-create' && activeProject)) &&
+          activeProject &&
+          /\b(update|modify|change|add|fix|edit)\b/i.test(trimmed)
+      );
+      const payload = buildLocalAgentResponse(
+        `${trimmed}${attachedTextContext}`.trim(),
+        isUpdate ? 'modify' : 'create',
+        language,
+        activeProject
+      );
+      const mapped = mapSpecToProject(payload.spec, language, activeProject, isUpdate);
+      if (isUpdate) onUpdateProject(mapped);
+      else onCreateProjectFromAgent(mapped);
+      appendAssistantMessage(nextMessages, {
+        content: [
+          `_${reason}_`,
+          '',
+          `**${payload.actionTaken}**`,
+          `APK: **${mapped.name}** (\`${mapped.packageName}\`) · ${mapped.screens.length} screen(s)`,
+          '',
+          ...(payload.agentSteps || []).slice(0, 6).map((s) => `- ${s}`),
+        ].join('\n'),
+        mode: aiMode,
+        modelLabel: 'Built-in APK Engine (Fallback)',
+        source: 'local',
+        projectId: mapped.id,
+        projectAction: isUpdate ? 'updated' : 'created',
+      });
+      onNotify(
+        isUpdate
+          ? `Updated ${mapped.name} via Built-in Engine`
+          : `Created ${mapped.name} via Built-in Engine`
+      );
+    };
 
     try {
       // Offline mode — zero cloud calls, honestly refuses screenshot vision
@@ -662,97 +726,191 @@ export const ChatWorkspaceView: React.FC<ChatWorkspaceViewProps> = ({
           ? selectRelevantSourceFiles(activeProject, `${trimmed}\n${attachedTextContext}`)
           : [];
 
-      const response = await fetch(getApiUrl('/api/ai/agent'), {
-        method: 'POST',
-        credentials: 'include',
-        headers: { 'Content-Type': 'application/json' },
-        signal: controller.signal,
-        body: JSON.stringify({
-          command: trimmed,
-          mode: apiMode,
-          language,
-          activeProject: apiMode === 'create' ? null : activeProject,
-          errorLog: attachedTextContext || (apiMode === 'fix' ? trimmed : ''),
-          projectFiles,
-          screenshots: imageAtts.map((a) => ({
-            name: a.name,
-            mimeType: a.mimeType,
-            dataBase64: a.base64,
-          })),
-        }),
-      });
-      if (myGenId !== generationIdRef.current) return;
+      const requestId = `apk_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
 
-      const raw = await response.text();
+      const applyCloudPayload = (parsed: AgentApiPayload) => {
+        const isUpdateOrFix = Boolean((apiMode === 'modify' || apiMode === 'fix') && activeProject);
+        const patches = Array.isArray(parsed.filePatches) ? parsed.filePatches : [];
+        const mapped = mapSpecToProject(
+          parsed.spec,
+          language,
+          activeProject,
+          isUpdateOrFix,
+          patches
+        );
+
+        if (isUpdateOrFix) onUpdateProject(mapped);
+        else onCreateProjectFromAgent(mapped);
+
+        const md = [
+          `**${parsed.actionTaken || (isUpdateOrFix ? 'APK updated' : 'New APK created')}**`,
+          `APK: **${mapped.name}** (\`${mapped.packageName}\`) · ${mapped.screens.length} screen(s)${
+            patches.length > 0 ? ` · ${patches.length} source patch(es) applied` : ''
+          }`,
+          '',
+          ...(parsed.agentSteps || []).slice(0, 8).map((s) => `- ${s}`),
+        ].join('\n');
+
+        appendAssistantMessage(nextMessages, {
+          content: md,
+          mode: aiMode,
+          modelLabel: imageAtts.length > 0 ? 'Gemini Vision APK Agent' : 'Gemini APK Agent',
+          source: 'cloud',
+          projectId: mapped.id,
+          projectAction: apiMode === 'fix' ? 'fixed' : isUpdateOrFix ? 'updated' : 'created',
+          diagnosis: parsed.diagnosis || undefined,
+          screenshotsAnalyzed: parsed.screenshotsAnalyzed || imageAtts.length,
+          appliedPatches: patches.map((p) => ({ path: p.path, reason: p.reason })),
+          codeFiles:
+            patches.length > 0
+              ? patches.map((p) => ({
+                  path: p.path,
+                  language: inferExtFromLang(p.path.split('.').pop() || 'txt'),
+                  content: p.content,
+                }))
+              : undefined,
+        });
+
+        onNotify(
+          apiMode === 'fix'
+            ? `Fixed ${mapped.name}${patches.length > 0 ? ` (${patches.length} patch)` : ''}`
+            : isUpdateOrFix
+              ? `Updated ${mapped.name}`
+              : `Created new APK: ${mapped.name}`
+        );
+      };
+
+      const recoverBackgroundJob = async (): Promise<(AgentApiPayload & { error?: string }) | null> => {
+        setStreamingLabel('Connection paused in background — recovering APK result…');
+        await waitForForeground(25000);
+        const deadline = Date.now() + 45000;
+        while (Date.now() < deadline && myGenId === generationIdRef.current && !controller.signal.aborted) {
+          try {
+            const jobResp = await fetch(getApiUrl(`/api/ai/agent/job/${encodeURIComponent(requestId)}`), {
+              credentials: 'include',
+              signal: controller.signal,
+            });
+            if (jobResp.status === 404) return null;
+            const jobData = (await jobResp.json().catch(() => null)) as
+              | { status?: 'running' | 'done' | 'error'; result?: AgentApiPayload; error?: string }
+              | null;
+            if (jobData?.status === 'done' && jobData.result?.spec) {
+              return jobData.result;
+            }
+            if (jobData?.status === 'error') {
+              return { error: jobData.error || 'APK Agent job failed.' } as AgentApiPayload & { error?: string };
+            }
+          } catch {
+            if (controller.signal.aborted || myGenId !== generationIdRef.current) return null;
+            await waitForForeground(10000);
+          }
+          await new Promise((r) => setTimeout(r, 2000));
+        }
+        return null;
+      };
+
       let parsed: (AgentApiPayload & { error?: string }) | null = null;
+      let httpStatus = 200;
+      let hadBackgroundDrop = false;
+
       try {
-        parsed = raw ? JSON.parse(raw) : null;
-      } catch {
-        parsed = null;
+        const response = await fetch(getApiUrl('/api/ai/agent'), {
+          method: 'POST',
+          credentials: 'include',
+          headers: { 'Content-Type': 'application/json' },
+          signal: controller.signal,
+          body: JSON.stringify({
+            requestId,
+            command: trimmed,
+            mode: apiMode,
+            language,
+            activeProject: apiMode === 'create' ? null : activeProject,
+            errorLog: attachedTextContext || (apiMode === 'fix' ? trimmed : ''),
+            projectFiles,
+            screenshots: imageAtts.map((a) => ({
+              name: a.name,
+              mimeType: a.mimeType,
+              dataBase64: a.base64,
+            })),
+          }),
+        });
+        if (myGenId !== generationIdRef.current) return;
+        httpStatus = response.status;
+        const raw = await response.text();
+        try {
+          parsed = raw ? JSON.parse(raw) : null;
+        } catch {
+          parsed = null;
+        }
+        if (!response.ok || !parsed || !parsed.spec) {
+          const errText = parsed?.error || `Server returned HTTP ${httpStatus}.`;
+          const canFallback = imageAtts.length === 0 && (httpStatus >= 500 || !parsed?.spec);
+          if (canFallback) {
+            runLocalFallback(
+              `Cloud AI unavailable (${errText}) — switched to Built-in APK Engine so your project is ready right away.`
+            );
+            return;
+          }
+          appendAssistantMessage(nextMessages, {
+            content: `**APK Agent error:** ${errText}`,
+            mode: aiMode,
+            modelLabel: 'Gemini APK Agent',
+            source: 'cloud',
+            error: true,
+          });
+          return;
+        }
+      } catch (fetchErr) {
+        if (myGenId !== generationIdRef.current) return;
+        if (!isTransientFetchError(fetchErr) || timedOut) {
+          throw fetchErr;
+        }
+        // Android likely dropped the socket while app was backgrounded; try recovering the completed server job.
+        hadBackgroundDrop = true;
+        const recovered = await recoverBackgroundJob();
+        if (myGenId !== generationIdRef.current) return;
+        if (recovered && recovered.spec) {
+          parsed = recovered;
+        } else {
+          const errMsg =
+            recovered?.error || 'Connection paused while app was in background.';
+          if (imageAtts.length === 0) {
+            runLocalFallback(`${errMsg} Generated right away using Built-in APK Engine.`);
+            return;
+          }
+          appendAssistantMessage(nextMessages, {
+            content: `**Connection interrupted in background:** ${errMsg} Please keep the app open for a few seconds and tap Regenerate.`,
+            mode: aiMode,
+            modelLabel: 'Gemini Vision APK Agent',
+            source: 'cloud',
+            error: true,
+          });
+          return;
+        }
       }
 
-      if (!response.ok || !parsed || !parsed.spec) {
+      if (hadBackgroundDrop && !parsed?.spec) return;
+      applyCloudPayload(parsed!);
+    } catch (err) {
+      if (myGenId !== generationIdRef.current) return;
+      if (timedOut) {
+        if (imageAtts.length === 0) {
+          runLocalFallback(
+            'Cloud AI timed out after 55s — generated immediately using Built-in APK Engine.'
+          );
+          return;
+        }
         appendAssistantMessage(nextMessages, {
-          content: `**APK Agent error:** ${parsed?.error || `Server returned HTTP ${response.status}. Check backend connection.`}`,
+          content:
+            '**APK Agent timeout:** Cloud AI did not respond within 75s while inspecting screenshots. Please check backend connection and try again.',
           mode: aiMode,
-          modelLabel: 'Gemini APK Agent',
+          modelLabel: 'Gemini Vision APK Agent',
           source: 'cloud',
           error: true,
         });
         return;
       }
-
-      const isUpdateOrFix = Boolean((apiMode === 'modify' || apiMode === 'fix') && activeProject);
-      const patches = Array.isArray(parsed.filePatches) ? parsed.filePatches : [];
-      const mapped = mapSpecToProject(
-        parsed.spec,
-        language,
-        activeProject,
-        isUpdateOrFix,
-        patches
-      );
-
-      if (isUpdateOrFix) onUpdateProject(mapped);
-      else onCreateProjectFromAgent(mapped);
-
-      const md = [
-        `**${parsed.actionTaken || (isUpdateOrFix ? 'APK updated' : 'New APK created')}**`,
-        `APK: **${mapped.name}** (\`${mapped.packageName}\`) · ${mapped.screens.length} screen(s)${
-          patches.length > 0 ? ` · ${patches.length} source patch(es) applied` : ''
-        }`,
-        '',
-        ...(parsed.agentSteps || []).slice(0, 8).map((s) => `- ${s}`),
-      ].join('\n');
-
-      appendAssistantMessage(nextMessages, {
-        content: md,
-        mode: aiMode,
-        modelLabel: imageAtts.length > 0 ? 'Gemini Vision APK Agent' : 'Gemini APK Agent',
-        source: 'cloud',
-        projectId: mapped.id,
-        projectAction: apiMode === 'fix' ? 'fixed' : isUpdateOrFix ? 'updated' : 'created',
-        diagnosis: parsed.diagnosis || undefined,
-        screenshotsAnalyzed: parsed.screenshotsAnalyzed || imageAtts.length,
-        appliedPatches: patches.map((p) => ({ path: p.path, reason: p.reason })),
-        codeFiles:
-          patches.length > 0
-            ? patches.map((p) => ({
-                path: p.path,
-                language: inferExtFromLang(p.path.split('.').pop() || 'txt'),
-                content: p.content,
-              }))
-            : undefined,
-      });
-
-      onNotify(
-        apiMode === 'fix'
-          ? `Fixed ${mapped.name}${patches.length > 0 ? ` (${patches.length} patch)` : ''}`
-          : isUpdateOrFix
-            ? `Updated ${mapped.name}`
-            : `Created new APK: ${mapped.name}`
-      );
-    } catch (err) {
-      if ((err as Error)?.name === 'AbortError' || myGenId !== generationIdRef.current) {
+      if ((err as Error)?.name === 'AbortError') {
         appendAssistantMessage(nextMessages, {
           content: '_Stopped by user._',
           mode: aiMode,
@@ -760,12 +918,23 @@ export const ChatWorkspaceView: React.FC<ChatWorkspaceViewProps> = ({
         });
         return;
       }
+      const friendlyError = isTransientFetchError(err)
+        ? 'Network dropped while app was in background or offline.'
+        : err instanceof Error
+          ? err.message
+          : 'Request failed.';
+      if (imageAtts.length === 0) {
+        runLocalFallback(`${friendlyError} Generated using Built-in APK Engine.`);
+        return;
+      }
       appendAssistantMessage(nextMessages, {
-        content: `**Error:** ${err instanceof Error ? err.message : 'Request failed.'}`,
+        content: `**Error:** ${friendlyError}`,
         mode: aiMode,
         error: true,
       });
     } finally {
+      if (progressTimer !== null) window.clearInterval(progressTimer);
+      if (timeoutId !== null) window.clearTimeout(timeoutId);
       if (myGenId === generationIdRef.current) {
         abortRef.current = null;
         setSending(false);

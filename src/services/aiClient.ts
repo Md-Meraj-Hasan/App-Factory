@@ -75,7 +75,43 @@ export function getApiUrl(endpoint: string): string {
   return baseUrl ? `${baseUrl}${endpoint}` : endpoint;
 }
 
-export async function getApiJson<T>(endpoint: string): Promise<ApiCallResult<T>> {
+export function isTransientFetchError(err: unknown): boolean {
+  if (!(err instanceof Error)) return false;
+  const msg = err.message.toLowerCase();
+  return (
+    err.name === 'TypeError' &&
+    (msg.includes('failed to fetch') ||
+      msg.includes('network') ||
+      msg.includes('load failed') ||
+      msg.includes('fetch'))
+  );
+}
+
+export function waitForForeground(maxWaitMs = 15000): Promise<void> {
+  if (typeof document === 'undefined' || document.visibilityState === 'visible') {
+    return Promise.resolve();
+  }
+  return new Promise((resolve) => {
+    let settled = false;
+    const finish = () => {
+      if (settled) return;
+      settled = true;
+      document.removeEventListener('visibilitychange', onChange);
+      window.removeEventListener('online', onOnline);
+      clearTimeout(timer);
+      resolve();
+    };
+    const onChange = () => {
+      if (document.visibilityState === 'visible') finish();
+    };
+    const onOnline = () => finish();
+    const timer = setTimeout(finish, maxWaitMs);
+    document.addEventListener('visibilitychange', onChange);
+    window.addEventListener('online', onOnline);
+  });
+}
+
+export async function getApiJson<T>(endpoint: string, timeoutMs = 30000): Promise<ApiCallResult<T>> {
   const baseUrl = getApiBaseUrl();
   if (isNativeApk() && !baseUrl) {
     return {
@@ -84,34 +120,60 @@ export async function getApiJson<T>(endpoint: string): Promise<ApiCallResult<T>>
       reason: 'Running offline inside the Android APK.',
     };
   }
-  try {
-    const res = await fetch(getApiUrl(endpoint), { credentials: 'include' });
-    const contentType = res.headers.get('content-type') || '';
-    const rawText = await res.text();
-    const trimmed = rawText.trim();
-    if (
-      contentType.includes('text/html') ||
-      trimmed.startsWith('<!doctype') ||
-      trimmed.startsWith('<!DOCTYPE') ||
-      trimmed.startsWith('<html')
-    ) {
-      return { ok: false, fallbackToLocal: true, reason: 'Backend returned HTML instead of JSON.' };
+  const runOnce = async (): Promise<ApiCallResult<T> | { retry: true }> => {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    try {
+      const res = await fetch(getApiUrl(endpoint), { credentials: 'include', signal: controller.signal });
+      const contentType = res.headers.get('content-type') || '';
+      const rawText = await res.text();
+      const trimmed = rawText.trim();
+      if (
+        contentType.includes('text/html') ||
+        trimmed.startsWith('<!doctype') ||
+        trimmed.startsWith('<!DOCTYPE') ||
+        trimmed.startsWith('<html')
+      ) {
+        return { ok: false, fallbackToLocal: true, reason: 'Backend returned HTML instead of JSON.' };
+      }
+      const parsed = trimmed ? JSON.parse(trimmed) : null;
+      if (!res.ok) {
+        return { ok: false, fallbackToLocal: false, error: parsed?.error || `Request failed (${res.status}).` };
+      }
+      return { ok: true, data: parsed as T };
+    } catch (err) {
+      if (isTransientFetchError(err)) {
+        return { retry: true };
+      }
+      const isTimeout = (err as Error)?.name === 'AbortError';
+      return {
+        ok: false,
+        fallbackToLocal: true,
+        reason: isTimeout
+          ? 'Backend request timed out.'
+          : err instanceof Error
+            ? err.message
+            : 'Network error.',
+      };
+    } finally {
+      clearTimeout(timer);
     }
-    const parsed = trimmed ? JSON.parse(trimmed) : null;
-    if (!res.ok) {
-      return { ok: false, fallbackToLocal: false, error: parsed?.error || `Request failed (${res.status}).` };
-    }
-    return { ok: true, data: parsed as T };
-  } catch (err) {
-    return {
-      ok: false,
-      fallbackToLocal: true,
-      reason: err instanceof Error ? err.message : 'Network error.',
-    };
-  }
+  };
+
+  const first = await runOnce();
+  if (!('retry' in first)) return first;
+  await waitForForeground(10000);
+  await new Promise((r) => setTimeout(r, 800));
+  const second = await runOnce();
+  if (!('retry' in second)) return second;
+  return {
+    ok: false,
+    fallbackToLocal: true,
+    reason: 'Connection paused while app was in background. Please try again when online.',
+  };
 }
 
-export async function postAiJson<T>(endpoint: string, body: unknown): Promise<ApiCallResult<T>> {
+export async function postAiJson<T>(endpoint: string, body: unknown, timeoutMs = 60000): Promise<ApiCallResult<T>> {
   const baseUrl = getApiBaseUrl();
 
   // Inside an installed Capacitor APK with no remote backend URL configured,
@@ -125,12 +187,15 @@ export async function postAiJson<T>(endpoint: string, body: unknown): Promise<Ap
   }
 
   const url = baseUrl ? `${baseUrl}${endpoint}` : endpoint;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
 
   try {
     const res = await fetch(url, {
       method: 'POST',
       credentials: 'include',
       headers: { 'Content-Type': 'application/json' },
+      signal: controller.signal,
       body: JSON.stringify(body),
     });
 
@@ -184,11 +249,18 @@ export async function postAiJson<T>(endpoint: string, body: unknown): Promise<Ap
 
     return { ok: true, data: parsed as T };
   } catch (err) {
+    const isTimeout = (err as Error)?.name === 'AbortError';
     return {
       ok: false,
       fallbackToLocal: true,
-      reason: err instanceof Error ? err.message : 'Network error reaching backend API.',
+      reason: isTimeout
+        ? 'Backend AI request timed out.'
+        : err instanceof Error
+          ? err.message
+          : 'Network error reaching backend API.',
     };
+  } finally {
+    clearTimeout(timer);
   }
 }
 
