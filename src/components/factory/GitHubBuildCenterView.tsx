@@ -98,7 +98,8 @@ export const GitHubBuildCenterView: React.FC<GitHubBuildCenterViewProps> = ({
               <span className="text-slate-500 dark:text-[#848d9e] shrink-0">Repo:</span>
               <select
                 value={selectedRepo}
-                onChange={(e) => handleAssignRepo(e.target.value)}
+                disabled={savingRepo || repos.length === 0}
+                onChange={(e) => void handleAssignRepo(e.target.value)}
                 className={`min-w-0 max-w-[220px] sm:max-w-[260px] px-2.5 py-1.5 font-mono text-xs ${UI_TOKENS.input}`}
               >
                 <option value="">Default repository</option>
