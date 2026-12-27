@@ -39,6 +39,7 @@ import { UniversalEditor } from '../universal';
 
 interface RepairViewProps {
   project: AndroidProject;
+  activeRepo?: string;
   onUpdateProject: (updated: AndroidProject) => void;
   onNotify: (msg: string) => void;
 }
@@ -79,9 +80,11 @@ function hashPatchText(text: string): string {
 
 export const RepairView: React.FC<RepairViewProps> = ({
   project,
+  activeRepo,
   onUpdateProject,
   onNotify,
 }) => {
+  const effectiveRepo = activeRepo?.trim() || project.githubRepo?.trim() || undefined;
   const files = useMemo(() => generateProjectFiles(project), [project]);
   const [errorLog, setErrorLog] = useState('');
   const [selectedFilePath, setSelectedFilePath] = useState(
@@ -291,15 +294,26 @@ export const RepairView: React.FC<RepairViewProps> = ({
     }
   }, []);
 
+  // Automatically verify GitHub permissions for the selected repository on open / repo switch
+  useEffect(() => {
+    let active = true;
+    void fetchGitHubPermissionsStatus(effectiveRepo).then((status) => {
+      if (active) setGhPerms(status);
+    });
+    return () => {
+      active = false;
+    };
+  }, [effectiveRepo]);
+
   const handleCheckGitHubPerms = async () => {
     setIsFetchingLog(true);
     try {
-      const status = await fetchGitHubPermissionsStatus();
+      const status = await fetchGitHubPermissionsStatus(effectiveRepo);
       setGhPerms(status);
       onNotify(
         status.connected
-          ? `GitHub permissions checked: Read=${status.readAccess}, Write=${status.writeAccess}.`
-          : 'GitHub not connected. Connect OAuth in Settings to enable repo & Actions access.'
+          ? `GitHub permissions checked${status.repo ? ` (${status.repo})` : ''}: Read=${status.readAccess}, Write=${status.writeAccess}.`
+          : 'GitHub not connected. Connect OAuth in Build & GitHub to enable repo & Actions access.'
       );
     } finally {
       setIsFetchingLog(false);
@@ -323,7 +337,8 @@ export const RepairView: React.FC<RepairViewProps> = ({
     setLogFetchError(null);
     setApiError(null);
     try {
-      const statusRes = await fetch(getApiUrl('/api/cloud-build/status'), { credentials: 'include' });
+      const repoQs = effectiveRepo ? `?repo=${encodeURIComponent(effectiveRepo)}` : '';
+      const statusRes = await fetch(getApiUrl(`/api/cloud-build/status${repoQs}`), { credentials: 'include' });
       if (!statusRes.ok) {
         const msg = `Could not query GitHub Actions status (HTTP ${statusRes.status}). Connect GitHub OAuth in Settings.`;
         setLogFetchError(msg);
@@ -341,7 +356,7 @@ export const RepairView: React.FC<RepairViewProps> = ({
         return;
       }
       const targetRun = statusJson.runs.find((r) => r.conclusion === 'failure') || statusJson.runs[0];
-      const logRes = await fetch(getApiUrl(`/api/cloud-build/run/${targetRun.id}/logs`), {
+      const logRes = await fetch(getApiUrl(`/api/cloud-build/run/${targetRun.id}/logs${repoQs}`), {
         credentials: 'include',
       });
       const logJson = (await logRes.json()) as { ok?: boolean; log?: string; jobName?: string; error?: string };

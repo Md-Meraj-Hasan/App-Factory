@@ -258,6 +258,7 @@ export const GitHubBuildCenterView: React.FC<GitHubBuildCenterViewProps> = ({
         (activeProject ? (
           <RepairView
             project={activeProject}
+            activeRepo={selectedRepo || activeProject?.githubRepo}
             onUpdateProject={onUpdateProject}
             onNotify={onNotify}
           />
