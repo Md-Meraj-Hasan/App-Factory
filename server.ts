@@ -26,11 +26,6 @@ import {
   renderOAuthCallbackHtml,
   saveGithubSession,
   setGithubSessionRepo,
-  createGithubDeviceFlow,
-  getGithubDeviceFlow,
-  markGithubDeviceFlowPolled,
-  slowDownGithubDeviceFlow,
-  deleteGithubDeviceFlow,
 } from './server/oauthHelpers.ts';
 import {
   DEFAULT_TEMP_TTL_MS,
@@ -1620,218 +1615,6 @@ ${prompt}`;
     });
   }
 
-  // GitHub Device Flow: Android APK uses server-side token exchange.
-  app.post('/api/auth/device/start', async (req, res) => {
-    if (!isAllowedRequestOrigin(req.headers.origin)) {
-      res.status(403).json({ error: 'Forbidden origin' });
-      return;
-    }
-
-    const clientId = (process.env['GITHUB_CLIENT_ID'] || '').trim();
-    if (!clientId) {
-      res.status(503).json({ error: 'GITHUB_CLIENT_ID is not configured.' });
-      return;
-    }
-
-    try {
-      const response = await fetch('https://github.com/login/device/code', {
-        method: 'POST',
-        headers: {
-          Accept: 'application/json',
-          'Content-Type': 'application/x-www-form-urlencoded',
-        },
-        body: new URLSearchParams({
-          client_id: clientId,
-          scope: GITHUB_SCOPE,
-        }),
-      });
-
-      const data = await response.json() as {
-        device_code?: string;
-        user_code?: string;
-        verification_uri?: string;
-        expires_in?: number;
-        interval?: number;
-        error?: string;
-      };
-
-      if (!response.ok || !data.device_code || !data.user_code ||
-          !data.verification_uri || !data.expires_in) {
-        res.status(502).json({ error: data.error || 'Could not start GitHub Device Flow.' });
-        return;
-      }
-
-      const verificationUrl = new URL(data.verification_uri);
-      if (verificationUrl.protocol !== 'https:' ||
-          verificationUrl.hostname !== 'github.com') {
-        res.status(502).json({ error: 'GitHub returned an invalid verification URL.' });
-        return;
-      }
-
-      const flowId = createGithubDeviceFlow({
-        deviceCode: data.device_code,
-        userCode: data.user_code,
-        verificationUri: verificationUrl.toString(),
-        expiresIn: data.expires_in,
-        intervalSeconds: data.interval || 5,
-      });
-
-      res.json({
-        flowId,
-        userCode: data.user_code,
-        verificationUri: verificationUrl.toString(),
-        expiresIn: data.expires_in,
-        interval: data.interval || 5,
-      });
-    } catch (err) {
-      console.error('GitHub Device Flow start error:', err);
-      res.status(502).json({ error: 'Could not contact GitHub. Please try again.' });
-    }
-  });
-
-  app.post('/api/auth/device/poll', async (req, res) => {
-    if (!isAllowedRequestOrigin(req.headers.origin)) {
-      res.status(403).json({ error: 'Forbidden origin' });
-      return;
-    }
-
-    const flowId = typeof req.body?.flowId === 'string' ? req.body.flowId : '';
-    const flow = getGithubDeviceFlow(flowId);
-
-    if (!flow) {
-      res.status(410).json({ error: 'Device login expired. Please start again.' });
-      return;
-    }
-
-    const pollCheck = markGithubDeviceFlowPolled(flowId);
-    if (!pollCheck) {
-      res.status(410).json({ error: 'Device login expired. Please start again.' });
-      return;
-    }
-    if (!pollCheck.allowed) {
-      res.status(429).json({
-        status: 'pending',
-        retryAfter: pollCheck.retryAfter,
-      });
-      return;
-    }
-
-    const clientId = (process.env['GITHUB_CLIENT_ID'] || '').trim();
-    if (!clientId) {
-      deleteGithubDeviceFlow(flowId);
-      res.status(503).json({ error: 'GitHub OAuth is not configured.' });
-      return;
-    }
-
-    try {
-      const tokenResponse = await fetch(GITHUB_TOKEN_URL, {
-        method: 'POST',
-        headers: {
-          Accept: 'application/json',
-          'Content-Type': 'application/x-www-form-urlencoded',
-        },
-        body: new URLSearchParams({
-          client_id: clientId,
-          device_code: flow.deviceCode,
-          grant_type: 'urn:ietf:params:oauth:grant-type:device_code',
-        }),
-      });
-
-      const tokenData = await tokenResponse.json() as {
-        access_token?: string;
-        error?: string;
-        error_description?: string;
-      };
-
-      if (tokenData.error === 'authorization_pending') {
-        res.status(202).json({ status: 'pending', retryAfter: flow.intervalSeconds });
-        return;
-      }
-
-      if (tokenData.error === 'slow_down') {
-        slowDownGithubDeviceFlow(flowId);
-        const updated = getGithubDeviceFlow(flowId);
-        res.status(202).json({
-          status: 'pending',
-          retryAfter: updated?.intervalSeconds || 10,
-        });
-        return;
-      }
-
-      if (tokenData.error === 'access_denied' ||
-          tokenData.error === 'expired_token') {
-        deleteGithubDeviceFlow(flowId);
-        res.status(400).json({
-          error: tokenData.error === 'access_denied'
-            ? 'GitHub authorization was denied.'
-            : 'Device code expired. Please connect again.',
-        });
-        return;
-      }
-
-      if (!tokenResponse.ok || !tokenData.access_token) {
-        deleteGithubDeviceFlow(flowId);
-        res.status(502).json({ error: 'GitHub token exchange failed. Please try again.' });
-        return;
-      }
-
-      const userResponse = await githubApiFetch(tokenData.access_token, '/user');
-      if (!userResponse.ok) {
-        deleteGithubDeviceFlow(flowId);
-        res.status(502).json({ error: 'Could not verify your GitHub profile.' });
-        return;
-      }
-
-      const userData = await userResponse.json() as {
-        login?: string;
-        avatar_url?: string;
-      };
-
-      if (!userData.login) {
-        deleteGithubDeviceFlow(flowId);
-        res.status(502).json({ error: 'GitHub returned an invalid user profile.' });
-        return;
-      }
-
-      const sessionId = crypto.randomBytes(32).toString('hex');
-      saveGithubSession(sessionId, {
-        accessToken: tokenData.access_token,
-        login: userData.login,
-        avatarUrl: userData.avatar_url || '',
-        selectedRepo: null,
-      });
-
-      deleteGithubDeviceFlow(flowId);
-
-      res.cookie(SESSION_COOKIE_NAME, sessionId, {
-        ...BASE_COOKIE_OPTIONS,
-        maxAge: 7 * 24 * 60 * 60 * 1000,
-      });
-
-      res.json({
-        status: 'complete',
-        user: {
-          login: userData.login,
-          avatarUrl: userData.avatar_url || '',
-        },
-      });
-    } catch (err) {
-      console.error('GitHub Device Flow poll error:', err);
-      res.status(502).json({ error: 'GitHub connection failed. Please try again.' });
-    }
-  });
-
-  app.post('/api/auth/device/cancel', (req, res) => {
-    if (!isAllowedRequestOrigin(req.headers.origin)) {
-      res.status(403).json({ error: 'Forbidden origin' });
-      return;
-    }
-
-    const flowId = typeof req.body?.flowId === 'string' ? req.body.flowId : '';
-    deleteGithubDeviceFlow(flowId);
-    res.json({ ok: true });
-  });
-
   // 1. OAuth popup URL endpoint (returns GitHub authorize URL directly)
   app.get('/api/auth/url', (req, res) => {
     const clientId = (process.env['GITHUB_CLIENT_ID'] || '').trim();
@@ -2119,6 +1902,16 @@ ${prompt}`;
       console.error('GitHub device flow poll error:', err);
       res.status(502).json({ status: 'error', error: 'Network error while verifying GitHub sign-in.' });
     }
+  });
+
+  app.post('/api/auth/device/cancel', (req, res) => {
+    if (req.headers.origin && !isAllowedRequestOrigin(req.headers.origin)) {
+      res.status(403).json({ error: 'Forbidden origin' });
+      return;
+    }
+    const flowId = typeof req.body?.flowId === 'string' ? req.body.flowId.trim() : '';
+    deleteDeviceFlow(flowId);
+    res.json({ ok: true });
   });
 
   app.get('/api/auth/status', (req, res) => {

@@ -315,11 +315,12 @@ export default function App() {
           const payload = (await resp.json().catch(() => ({}))) as {
             status?: string;
             interval?: number;
+            retryAfter?: number;
             error?: string;
             user?: { login?: string };
           };
           if (!devicePollActiveRef.current) return;
-          if (payload.status === 'connected') {
+          if (payload.status === 'connected' || payload.status === 'complete') {
             stopDeviceFlowPoll();
             setDeviceFlow(null);
             setDeviceFlowError(null);
@@ -330,14 +331,20 @@ export default function App() {
             void checkGithubStatus();
             return;
           }
-          if (payload.status === 'pending') {
-            scheduleDevicePoll(flowId, Math.max(5, Number(payload.interval) || intervalSec));
+          if (payload.status === 'pending' || resp.status === 202 || resp.status === 429) {
+            const nextWait = Math.max(5, Number(payload.interval ?? payload.retryAfter) || intervalSec);
+            scheduleDevicePoll(flowId, nextWait);
             return;
           }
           stopDeviceFlowPoll();
           setDeviceFlow(null);
           setConnectingGithub(false);
-          setDeviceFlowError(payload.error || 'GitHub Device Flow failed. Please try again.');
+          setDeviceFlowError(
+            payload.error ||
+              (resp.ok
+                ? 'Unexpected GitHub Device Flow response. Please try again.'
+                : `GitHub Device Flow failed (HTTP ${resp.status}). Please try again.`)
+          );
         } catch {
           if (devicePollActiveRef.current) {
             scheduleDevicePoll(flowId, Math.max(8, intervalSec));
@@ -349,11 +356,20 @@ export default function App() {
   );
 
   const handleCancelDeviceFlow = useCallback(() => {
+    const activeFlowId = deviceFlow?.flowId;
     stopDeviceFlowPoll();
     setDeviceFlow(null);
     setDeviceFlowError(null);
     setConnectingGithub(false);
-  }, [stopDeviceFlowPoll]);
+    if (activeFlowId) {
+      void fetch(getApiUrl('/api/auth/device/cancel'), {
+        method: 'POST',
+        credentials: 'include',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ flowId: activeFlowId }),
+      }).catch(() => undefined);
+    }
+  }, [deviceFlow?.flowId, stopDeviceFlowPoll]);
 
   const handleOpenDevicePage = useCallback(async (url: string) => {
     if (isNativeApk()) {
