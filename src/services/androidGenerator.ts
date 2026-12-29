@@ -2009,10 +2009,11 @@ function generateActivityClassKt(
   const isJoinScreen = hasMedia3 && /join|merge/.test(sMeta);
   const isHistoryScreen = hasMedia3 && (isMain || /export|recent|history/.test(sMeta));
 
+  const compKey = (c: UiComponent) => c.id || c.viewId;
   const resolvedActions = new Map<string, string>();
   for (const c of interactive) {
     const act = resolveEffectiveAudioAction(screen, c, hasMedia3, hasSaf);
-    if (act) resolvedActions.set(c.id, act);
+    if (act) resolvedActions.set(compKey(c), act);
   }
   const hasResolved = (target: string) =>
     Array.from(resolvedActions.values()).includes(target);
@@ -2059,7 +2060,7 @@ function generateActivityClassKt(
     .join(',\n');
 
   let needsIntent = interactive.some((c) => c.actionType === 'navigate' || c.actionType === 'share');
-  let needsDialog = interactive.some((c) => c.actionType === 'add_record' && !resolvedActions.has(c.id)) && lists.length > 0;
+  let needsDialog = interactive.some((c) => c.actionType === 'add_record' && !resolvedActions.has(compKey(c))) && lists.length > 0;
   const needsNightMode = switches.length > 0;
 
   const runtimePerms: string[] = [];
@@ -2170,7 +2171,7 @@ ${sampleRecords}
 
   for (const c of interactive) {
     const vid = toBindingField(c.viewId, c.id);
-    const resolved = resolvedActions.get(c.id) || '';
+    const resolved = resolvedActions.get(compKey(c)) || '';
     const navTarget = c.actionTarget || '';
 
     if (c.actionType === 'navigate' && navTarget) {
@@ -2382,7 +2383,7 @@ ${sampleRecords}
   if (usesAudioControl || usesMediaStoreScan) imports.add(`import ${pkg}.media.AudioPlaybackHelper`);
   if (usesMediaStoreScan) imports.add(`import ${pkg}.media.MediaStoreAudioScanner`);
   if (usesMp3Cut || usesMp3Join) imports.add(`import ${pkg}.media.Mp3FrameProcessor`);
-  if (usesMp3Cut || usesMp3Join || isHistoryScreen) imports.add(`import ${pkg}.storage.LocalHistoryStore`);
+  if (hasMedia3 && (usesMp3Cut || usesMp3Join || usesSafCreateAudio || isHistoryScreen)) imports.add(`import ${pkg}.storage.LocalHistoryStore`);
   if (usesBackgroundExecutor) imports.add('import java.util.concurrent.Executors');
 
   const properties: string[] = [`    private lateinit var binding: ${bindingClass}`];
@@ -2588,14 +2589,17 @@ ${sampleRecords}
         if (targetUri != null && sourceUri != null) {
             val result = SafStorageManager.copyUriSafely(this, sourceUri, targetUri)
             result.onSuccess { bytes ->
-                val outInfo = SafStorageManager.readFileInfo(this, targetUri)
-                LocalHistoryStore.record(
+                val outInfo = SafStorageManager.readFileInfo(this, targetUri)${
+                  hasMedia3
+                    ? `\n                LocalHistoryStore.record(
                     this,
                     outInfo.displayName,
                     "Exported Copy · \${SafStorageManager.formatFileSize(bytes)}",
                     targetUri.toString(),
                     bytes
-                )${
+                )`
+                    : ''
+                }${
                   lists.length > 0
                     ? '\n                adapter?.addItem(outInfo.displayName, SafStorageManager.formatFileSize(bytes), targetUri.toString())'
                     : ''
