@@ -489,13 +489,35 @@ export function useCloudBuildWorkflow({
 
         const buildLog = extractErrorDigest(rawLog, 14000);
         const allFiles = generateProjectFiles(currentProject);
+        const projectPrefix = `${projectPath}/`;
         const eligibleFiles: Record<string, string> = {};
+        const localEligibleFiles: Record<string, string> = {};
         for (const f of allFiles) {
           if (f.path.startsWith('.github/')) continue;
           if (!/\.(kt|java|kts|gradle|xml|properties)$/.test(f.path)) continue;
           if (f.content.length > 180000) continue;
-          eligibleFiles[f.path] = f.content;
+          const cleanLocal = f.path.replace(/\\/g, '/').replace(/^\/+/, '');
+          const remotePath = cleanLocal.startsWith(projectPrefix)
+            ? cleanLocal
+            : `${projectPrefix}${cleanLocal}`;
+          // Send generated-apps/<slug>/... keys so both deployed Render backends and updated local server.ts accept them.
+          eligibleFiles[remotePath] = f.content;
+          localEligibleFiles[cleanLocal] = f.content;
           if (Object.keys(eligibleFiles).length >= 80) break;
+        }
+
+        if (Object.keys(eligibleFiles).length === 0) {
+          pushAutoFixStep({
+            attempt,
+            stage: 'AI Repair',
+            detail: 'No eligible Android source files (.kt, .java, .xml, .gradle, .kts, .properties) found.',
+            tone: 'error',
+          });
+          setAutoFixBanner({
+            tone: 'error',
+            text: 'Auto-fix stopped: no eligible Android source files found in this project.',
+          });
+          return;
         }
 
         if (autoFixCancelRef.current || !mountedRef.current) {
@@ -547,15 +569,20 @@ export function useCloudBuildWorkflow({
           return;
         }
 
+        const toLocalPath = (rawPath: string): string => {
+          const clean = (rawPath || '').replace(/\\/g, '/').replace(/^\/+/, '');
+          return clean.startsWith(projectPrefix) ? clean.slice(projectPrefix.length) : clean;
+        };
+
         const comboHash = fingerprintContent(
           patches
-            .map((p) => `${p.path}:${fingerprintContent(p.content)}`)
+            .map((p) => `${toLocalPath(p.path)}:${fingerprintContent(p.content)}`)
             .sort()
             .join('|')
         );
         if (seenPatchHashes.has(comboHash)) {
           appendRepairAttemptHistory(startProject.id, {
-            filePath: patches[0].path,
+            filePath: toLocalPath(patches[0].path),
             errorCategory: 'auto-fix-duplicate',
             patchHash: comboHash,
             status: 'duplicate-blocked',
@@ -580,19 +607,21 @@ export function useCloudBuildWorkflow({
         const validApplied: Array<{ path: string; reason: string; hash: string }> = [];
 
         for (const patch of patches) {
-          const prev = eligibleFiles[patch.path] ?? nextOverrides[patch.path] ?? '';
+          const localPath = toLocalPath(patch.path);
+          if (!localPath || localPath.split('/').some((seg) => seg === '..' || seg === '.')) continue;
+          const prev = localEligibleFiles[localPath] ?? nextOverrides[localPath] ?? '';
           if (!patch.content || patch.content === prev) continue;
           const pHash = fingerprintContent(patch.content);
-          nextOverrides[patch.path] = patch.content;
+          nextOverrides[localPath] = patch.content;
           newSnapshots.unshift({
             id: `snap-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
             timestamp: new Date().toISOString(),
-            filePath: patch.path,
+            filePath: localPath,
             reason: `Auto-Fix #${attempt}: ${patch.reason} (#${pHash})`,
             previousContent: prev,
             newContent: patch.content,
           });
-          validApplied.push({ path: patch.path, reason: patch.reason, hash: pHash });
+          validApplied.push({ path: localPath, reason: patch.reason, hash: pHash });
         }
 
         if (validApplied.length === 0) {
