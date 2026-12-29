@@ -33,7 +33,7 @@ import {
   SafeMarkdownRenderer,
   UniversalFileViewer,
 } from '../universal';
-import { BuildStatusCard } from './BuildStatusCard';
+import { useCloudBuildWorkflow } from '../../hooks/useCloudBuildWorkflow';
 
 interface ChatWorkspaceViewProps {
   conversation: ChatConversation;
@@ -48,6 +48,8 @@ interface ChatWorkspaceViewProps {
   onUpdateProject: (project: AndroidProject) => void;
   onOpenBuildCenter: () => void;
   onExportAndroidZip: (project: AndroidProject) => void;
+  onAuthLost?: () => void;
+  onConnectGithub?: () => void;
   onNotify: (msg: string) => void;
 }
 
@@ -319,10 +321,20 @@ export const ChatWorkspaceView: React.FC<ChatWorkspaceViewProps> = ({
   onUpdateProject,
   onOpenBuildCenter,
   onExportAndroidZip,
+  onAuthLost,
+  onConnectGithub,
   onNotify,
 }) => {
   const [input, setInput] = useState('');
   const [aiMode, setAiMode] = useState<ChatAiMode>(defaultAiMode);
+  const [primaryChoice, setPrimaryChoice] = useState<'create' | 'update' | null>(() => {
+    if (activeProject) return defaultAiMode === 'apk-create' ? 'create' : 'update';
+    if (defaultAiMode === 'apk-create') return 'create';
+    if (defaultAiMode === 'apk-update' || defaultAiMode === 'apk-fix') return 'update';
+    return null;
+  });
+  const [showBuildPanel, setShowBuildPanel] = useState(false);
+  const [showFilesPanel, setShowFilesPanel] = useState(false);
   const [language, setLanguage] = useState<CodeLanguage>('kotlin');
   const [sending, setSending] = useState(false);
   const [streamingLabel, setStreamingLabel] = useState('Working on APK…');
@@ -347,12 +359,34 @@ export const ChatWorkspaceView: React.FC<ChatWorkspaceViewProps> = ({
   const imageInputRef = useRef<HTMLInputElement | null>(null);
   const modeRef = useRef<HTMLDivElement | null>(null);
 
+  const workflow = useCloudBuildWorkflow({
+    project: activeProject,
+    activeRepo: activeProject?.githubRepo || null,
+    onUpdateProject,
+    onAuthLost,
+    onNotify,
+  });
+
+  const projectFilesList = useMemo(
+    () => (activeProject ? generateProjectFiles(activeProject) : []),
+    [activeProject]
+  );
+
   useEffect(() => {
     setAiMode(defaultAiMode);
+    if (defaultAiMode === 'apk-create') setPrimaryChoice('create');
+    else if (defaultAiMode === 'apk-update' || defaultAiMode === 'apk-fix') setPrimaryChoice('update');
   }, [defaultAiMode]);
 
   useEffect(() => {
+    if (activeProject && primaryChoice === null) {
+      setPrimaryChoice('update');
+    }
+  }, [activeProject, primaryChoice]);
+
+  useEffect(() => {
     if (pendingFixLog === null || pendingFixLog === undefined) return;
+    setPrimaryChoice('update');
     setAiMode('apk-fix');
     onChangeMode('apk-fix');
     if (pendingFixLog.trim()) {
@@ -373,7 +407,7 @@ export const ChatWorkspaceView: React.FC<ChatWorkspaceViewProps> = ({
     void checkBackend();
   }, [checkBackend]);
 
-  // Keep composer above mobile keyboard
+  // Keep always-open composer above Android soft keyboard
   useEffect(() => {
     const vv = typeof window !== 'undefined' ? window.visualViewport : null;
     if (!vv) return;
@@ -382,7 +416,11 @@ export const ChatWorkspaceView: React.FC<ChatWorkspaceViewProps> = ({
       setComposerBottomInset(offset > 40 ? offset : 0);
     };
     vv.addEventListener('resize', onResize);
-    return () => vv.removeEventListener('resize', onResize);
+    vv.addEventListener('scroll', onResize);
+    return () => {
+      vv.removeEventListener('resize', onResize);
+      vv.removeEventListener('scroll', onResize);
+    };
   }, []);
 
   useEffect(() => {
@@ -424,7 +462,7 @@ export const ChatWorkspaceView: React.FC<ChatWorkspaceViewProps> = ({
     const el = textareaRef.current;
     if (!el) return;
     el.style.height = 'auto';
-    el.style.height = `${Math.min(el.scrollHeight, 180)}px`;
+    el.style.height = `${Math.max(60, Math.min(el.scrollHeight, 160))}px`;
   }, [input]);
 
   useEffect(() => {
@@ -987,6 +1025,110 @@ export const ChatWorkspaceView: React.FC<ChatWorkspaceViewProps> = ({
   const activeModeObj = AI_MODE_OPTIONS.find((m) => m.id === aiMode) || AI_MODE_OPTIONS[0];
   const hasImageAttached = attachments.some((a) => a.kind === 'image');
 
+  const handleSelectPrimaryOption = (choice: 'create' | 'update') => {
+    setPrimaryChoice(choice);
+    const nextMode: ChatAiMode = choice === 'create' ? 'apk-create' : 'apk-update';
+    setAiMode(nextMode);
+    onChangeMode(nextMode);
+    textareaRef.current?.focus();
+  };
+
+  const handleToolbarPushFile = async () => {
+    setShowBuildPanel(true);
+    if (!activeProject) {
+      onNotify('Create or select an APK project first before pushing files.');
+      textareaRef.current?.focus();
+      return;
+    }
+    if (workflow.configured === false && onConnectGithub) {
+      onConnectGithub();
+      return;
+    }
+    await workflow.handleStartBuild();
+  };
+
+  const handleToolbarBuildStatus = async () => {
+    setShowBuildPanel(true);
+    scrollRef.current?.scrollTo({ top: 0, behavior: 'smooth' });
+    await workflow.loadStatus();
+  };
+
+  const handleToolbarBuildResult = async () => {
+    setShowBuildPanel(true);
+    scrollRef.current?.scrollTo({ top: 0, behavior: 'smooth' });
+    if (workflow.latest) {
+      await workflow.fetchRunLog(workflow.latest);
+    } else {
+      await workflow.loadStatus();
+    }
+  };
+
+  const handleToolbarFixErrors = async () => {
+    setPrimaryChoice('update');
+    setAiMode('apk-fix');
+    onChangeMode('apk-fix');
+    setShowBuildPanel(true);
+    if (workflow.latest) {
+      const digest = await workflow.fetchErrorDigestForFix();
+      if (digest) {
+        setInput(`Fix this APK build error:\n\n${digest}`);
+      }
+    } else {
+      setInput('Analyze the error log or attached screenshot and fix all APK issues.');
+    }
+    setTimeout(() => textareaRef.current?.focus(), 50);
+  };
+
+  const handleToolbarFixAndRebuild = async () => {
+    setShowBuildPanel(true);
+    scrollRef.current?.scrollTo({ top: 0, behavior: 'smooth' });
+    if (!activeProject) {
+      onNotify('Create or select an APK project first.');
+      return;
+    }
+    if (workflow.configured === false && onConnectGithub) {
+      onConnectGithub();
+      return;
+    }
+    await workflow.handleAutoFixAndRebuild();
+  };
+
+  const outcomeButtonLabel = (() => {
+    switch (workflow.outcome) {
+      case 'uploading':
+        return 'Uploading…';
+      case 'building':
+        return 'Building…';
+      case 'success':
+        return 'Build Success';
+      case 'failed':
+        return 'Build Failed';
+      case 'cancelled':
+        return 'Build Cancelled';
+      case 'error':
+        return 'Build Error';
+      case 'disconnected':
+        return 'Not Connected';
+      default:
+        return 'Ready';
+    }
+  })();
+
+  const outcomeButtonClass = (() => {
+    switch (workflow.outcome) {
+      case 'success':
+        return 'border-emerald-500/45 bg-emerald-500/12 text-emerald-800 dark:text-emerald-300';
+      case 'failed':
+      case 'error':
+        return 'border-red-500/45 bg-red-500/12 text-red-700 dark:text-red-300';
+      case 'uploading':
+      case 'building':
+        return 'border-amber-500/45 bg-amber-500/12 text-amber-800 dark:text-amber-300';
+      default:
+        return 'border-slate-200 dark:border-[#2a2f3b] bg-white dark:bg-[#181b22] text-slate-700 dark:text-[#d1d5db]';
+    }
+  })();
+
   const SendIcon = ACTION_ICONS.send;
   const StopIcon = ACTION_ICONS.stop;
   const AttachIcon = ACTION_ICONS.attach;
@@ -1001,6 +1143,22 @@ export const ChatWorkspaceView: React.FC<ChatWorkspaceViewProps> = ({
   const FileIcon = ACTION_ICONS.file;
   const BuildIcon = ACTION_ICONS.build;
   const DownloadIcon = ACTION_ICONS.download;
+  const RepairIcon = ACTION_ICONS.repair;
+  const SuccessIcon = ACTION_ICONS.success;
+  const ErrorIcon = ACTION_ICONS.error;
+  const PushIcon = ACTION_ICONS.github;
+  const AndroidIcon = ACTION_ICONS.android;
+
+  const hasBuildInfo =
+    showBuildPanel ||
+    workflow.startingBuild ||
+    workflow.isAutoFixing ||
+    Boolean(workflow.dispatched) ||
+    Boolean(workflow.buildError) ||
+    Boolean(workflow.statusError) ||
+    Boolean(workflow.autoFixBanner) ||
+    workflow.autoFixSteps.length > 0 ||
+    Boolean(workflow.latestLog);
 
   return (
     <div
@@ -1022,108 +1180,378 @@ export const ChatWorkspaceView: React.FC<ChatWorkspaceViewProps> = ({
         </div>
       )}
 
-      {/* Conversation Scroll Area */}
+      {/* TOP REGION (Fixed): Primary Create/Update options + ONE Fixed Workflow Toolbar */}
+      <div className="shrink-0 z-10 border-b border-slate-200 dark:border-[#2a2f3b] bg-white/95 dark:bg-[#111318]/95 backdrop-blur px-2.5 sm:px-6 py-2 space-y-2">
+        <div className="max-w-[960px] mx-auto space-y-2">
+          {/* Row 1: Two Main Options */}
+          <div className="grid grid-cols-2 gap-2" role="tablist" aria-label="APK Workflow Mode">
+            <button
+              type="button"
+              role="tab"
+              aria-selected={primaryChoice === 'create'}
+              onClick={() => handleSelectPrimaryOption('create')}
+              className={`min-h-[42px] px-3 py-2 text-xs sm:text-[13px] font-semibold rounded-lg border transition-colors whitespace-nowrap flex items-center justify-center gap-1.5 cursor-pointer ${
+                primaryChoice === 'create'
+                  ? 'border-teal-600 bg-teal-600 text-white'
+                  : 'border-slate-200 dark:border-[#2a2f3b] bg-slate-50 dark:bg-[#181b22] text-slate-700 dark:text-[#d1d5db] hover:border-teal-500/50'
+              }`}
+            >
+              <AndroidIcon className={ICON_SIZES.xs} />
+              <span className="truncate">Create New APK</span>
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={primaryChoice === 'update'}
+              onClick={() => handleSelectPrimaryOption('update')}
+              className={`min-h-[42px] px-3 py-2 text-xs sm:text-[13px] font-semibold rounded-lg border transition-colors whitespace-nowrap flex items-center justify-center gap-1.5 cursor-pointer ${
+                primaryChoice === 'update'
+                  ? 'border-teal-600 bg-teal-600 text-white'
+                  : 'border-slate-200 dark:border-[#2a2f3b] bg-slate-50 dark:bg-[#181b22] text-slate-700 dark:text-[#d1d5db] hover:border-teal-500/50'
+              }`}
+            >
+              <EditIcon className={ICON_SIZES.xs} />
+              <span className="truncate">Update Existing APK</span>
+            </button>
+          </div>
+
+          {/* Row 2: ONE Fixed Workflow Toolbar (shown ONLY here after selecting Create or Update) */}
+          {primaryChoice !== null && (
+            <div
+              role="toolbar"
+              aria-label="APK Workflow Toolbar"
+              className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-0.5"
+            >
+              <button
+                type="button"
+                onClick={() => void handleToolbarPushFile()}
+                disabled={workflow.startingBuild || workflow.isAutoFixing}
+                className="min-h-[38px] inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg border border-teal-600/60 bg-teal-600 text-white hover:bg-teal-500 disabled:opacity-45 whitespace-nowrap shrink-0 cursor-pointer"
+                title="Upload project files to GitHub and trigger cloud APK build"
+              >
+                <PushIcon className={`${ICON_SIZES.xs} ${workflow.startingBuild ? 'animate-spin' : ''}`} />
+                <span>{workflow.startingBuild ? 'Pushing…' : 'Push File'}</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => void handleToolbarBuildStatus()}
+                disabled={workflow.loading}
+                className="min-h-[38px] inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg border border-slate-200 dark:border-[#2a2f3b] bg-white dark:bg-[#181b22] text-slate-700 dark:text-[#d1d5db] hover:bg-slate-100 dark:hover:bg-[#232833] disabled:opacity-45 whitespace-nowrap shrink-0 cursor-pointer"
+                title="Check live GitHub Actions build status and view details"
+              >
+                <RegenIcon className={`${ICON_SIZES.xs} ${workflow.loading ? 'animate-spin' : ''}`} />
+                <span>Build Status</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => void handleToolbarBuildResult()}
+                disabled={workflow.loadingLogs}
+                className={`min-h-[38px] inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg border whitespace-nowrap shrink-0 cursor-pointer transition-colors disabled:opacity-50 ${outcomeButtonClass}`}
+                title="Live build result — tap to view build logs"
+              >
+                {workflow.outcome === 'success' ? (
+                  <SuccessIcon className={ICON_SIZES.xs} />
+                ) : workflow.outcome === 'failed' || workflow.outcome === 'error' ? (
+                  <ErrorIcon className={ICON_SIZES.xs} />
+                ) : (
+                  <BuildIcon
+                    className={`${ICON_SIZES.xs} ${
+                      workflow.outcome === 'uploading' || workflow.outcome === 'building' ? 'animate-spin' : ''
+                    }`}
+                  />
+                )}
+                <span>{outcomeButtonLabel}</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => void handleToolbarFixErrors()}
+                disabled={workflow.isAutoFixing}
+                className="min-h-[38px] inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg border border-slate-200 dark:border-[#2a2f3b] bg-white dark:bg-[#181b22] text-slate-700 dark:text-[#d1d5db] hover:bg-slate-100 dark:hover:bg-[#232833] disabled:opacity-45 whitespace-nowrap shrink-0 cursor-pointer"
+                title="Load failed build error digest into the instruction input below"
+              >
+                <RepairIcon className={ICON_SIZES.xs} />
+                <span>Fix Errors</span>
+              </button>
+
+              {workflow.isAutoFixing ? (
+                <button
+                  type="button"
+                  onClick={workflow.handleStopAutoFix}
+                  className="min-h-[38px] inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg border border-rose-500/60 bg-rose-500/15 text-rose-700 dark:text-rose-300 whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  <StopIcon className="w-3 h-3 fill-current" />
+                  <span>Stop Fix</span>
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => void handleToolbarFixAndRebuild()}
+                  disabled={workflow.startingBuild}
+                  className="min-h-[38px] inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg border border-amber-500/60 bg-amber-600 text-white hover:bg-amber-500 disabled:opacity-45 whitespace-nowrap shrink-0 cursor-pointer"
+                  title="Auto-fetch error log, apply AI patches with backup, push files, and rebuild APK"
+                >
+                  <RepairIcon className={ICON_SIZES.xs} />
+                  <span>Fix and Rebuild</span>
+                </button>
+              )}
+            </div>
+          )}
+        </div>
+      </div>
+
+      {/* MIDDLE REGION (Scrollable): Project details, files, build logs, errors & conversation (NO workflow toolbar buttons) */}
       <div
         ref={scrollRef}
         onScroll={handleScroll}
-        className="flex-1 overflow-y-auto px-3 sm:px-6 pt-4 pb-6"
+        className="flex-1 min-h-0 overflow-y-auto px-3 sm:px-6 pt-3 pb-4"
       >
-        <div className="max-w-[820px] mx-auto space-y-5">
+        <div className="max-w-[960px] mx-auto space-y-4">
+          {/* Quiet unboxed Project Details line */}
           {activeProject && (
-            <BuildStatusCard
-              project={activeProject}
-              onNavigate={() => onOpenBuildCenter()}
-              onUpdateProject={onUpdateProject}
-              onFixWithLog={(logText) => {
-                setAiMode('apk-fix');
-                onChangeMode('apk-fix');
-                setInput(
-                  logText
-                    ? `Fix this APK build error:\n\n${extractErrorDigest(logText, 8000)}`
-                    : 'Analyze the attached APK screenshot and fix the error, GUI, tool, or logic issue.'
-                );
-                textareaRef.current?.focus();
-              }}
-              onNotify={onNotify}
-            />
+            <div className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1 pb-2.5 border-b border-slate-200/80 dark:border-[#222631] text-xs">
+              <div className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5 min-w-0">
+                <span className="font-semibold text-slate-900 dark:text-[#eceef2] truncate">
+                  {activeProject.name}
+                </span>
+                <span aria-hidden="true" className="text-slate-400">·</span>
+                <span className="font-mono text-[11px] text-slate-500 dark:text-[#848d9e] truncate">
+                  {activeProject.packageName}
+                </span>
+                <span aria-hidden="true" className="text-slate-400">·</span>
+                <span className="text-slate-500 dark:text-[#848d9e] tabular-nums">
+                  {activeProject.screens.length} screens
+                </span>
+                <span aria-hidden="true" className="text-slate-400">·</span>
+                <span className="text-slate-500 dark:text-[#848d9e] tabular-nums">
+                  {projectFilesList.length} files
+                </span>
+                {workflow.repoForCalls && (
+                  <>
+                    <span aria-hidden="true" className="text-slate-400">·</span>
+                    <span className="font-mono text-[11px] text-slate-500 dark:text-[#848d9e] truncate">
+                      {workflow.repoForCalls}
+                    </span>
+                  </>
+                )}
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowFilesPanel((v) => !v)}
+                className="text-[11px] font-medium text-teal-700 dark:text-teal-400 hover:underline whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                {showFilesPanel ? 'Hide files' : 'View files'}
+              </button>
+            </div>
+          )}
+
+          {/* Read-only Project Files Explorer */}
+          {activeProject && showFilesPanel && (
+            <div className={`rounded-xl p-3 space-y-2 ${UI_TOKENS.surface}`}>
+              <div className="flex items-center justify-between gap-2 text-xs">
+                <span className="font-semibold text-slate-800 dark:text-[#eceef2]">
+                  Project Files ({projectFilesList.length})
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setShowFilesPanel(false)}
+                  className="text-[11px] text-slate-500 hover:text-slate-900 dark:hover:text-white cursor-pointer"
+                >
+                  Close
+                </button>
+              </div>
+              <div className="max-h-52 overflow-y-auto divide-y divide-slate-200/60 dark:divide-[#252a36]">
+                {projectFilesList.map((f) => (
+                  <button
+                    key={f.path}
+                    type="button"
+                    onClick={() =>
+                      setViewerFile({
+                        path: f.path,
+                        content: f.content,
+                        source: 'project',
+                        readOnly: true,
+                      })
+                    }
+                    className="w-full py-1.5 px-1 text-left font-mono text-[11px] text-slate-700 dark:text-[#b4bac6] hover:text-teal-700 dark:hover:text-teal-300 flex items-center gap-2 truncate cursor-pointer"
+                  >
+                    <FileIcon className={`${ICON_SIZES.xs} shrink-0 text-slate-400`} />
+                    <span className="truncate">{f.path}</span>
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {/* Read-only Build Details, Errors, Auto-Fix Trace & Logs Panel (NO workflow buttons inside) */}
+          {hasBuildInfo && (
+            <div className={`rounded-xl p-3 sm:p-3.5 space-y-2.5 text-xs ${UI_TOKENS.surface}`}>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 min-w-0">
+                  <span className="font-semibold text-slate-900 dark:text-[#eceef2]">
+                    Build Output &amp; Logs
+                  </span>
+                  <span aria-hidden="true" className="text-slate-400">·</span>
+                  <span className={`font-medium ${workflow.statusTone}`}>{workflow.statusText}</span>
+                  {(workflow.dispatched?.commitSha || workflow.latest?.commitSha) && (
+                    <>
+                      <span aria-hidden="true" className="text-slate-400">·</span>
+                      <span className="font-mono text-[11px] text-slate-500 dark:text-[#848d9e] tabular-nums">
+                        {(workflow.dispatched?.commitSha || workflow.latest?.commitSha || '').slice(0, 7)}
+                      </span>
+                    </>
+                  )}
+                  <span aria-hidden="true" className="text-slate-400">·</span>
+                  <span className="text-[11px] text-slate-500 dark:text-[#848d9e] tabular-nums">
+                    Repairs {workflow.repairAttempts.length}/3
+                  </span>
+                </div>
+                <div className="flex items-center gap-3 text-[11px]">
+                  {workflow.apkArtifact && (
+                    <a
+                      href={getApiUrl(`/api/cloud-build/artifact/${workflow.apkArtifact.id}${workflow.repoQs}`)}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="font-medium text-teal-700 dark:text-teal-400 underline"
+                    >
+                      Download APK
+                    </a>
+                  )}
+                  {(workflow.latest?.htmlUrl || workflow.dispatched?.actionsUrl) && (
+                    <a
+                      href={workflow.latest?.htmlUrl || workflow.dispatched?.actionsUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="text-slate-500 hover:text-slate-900 dark:hover:text-white underline"
+                    >
+                      GitHub Actions
+                    </a>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowBuildPanel(false);
+                      workflow.setLatestLog(null);
+                    }}
+                    className="text-slate-500 hover:text-slate-900 dark:hover:text-white cursor-pointer"
+                    aria-label="Hide build output"
+                  >
+                    Hide
+                  </button>
+                </div>
+              </div>
+
+              {workflow.dispatched && (
+                <p className="text-[11.5px] text-teal-800 dark:text-teal-200 leading-relaxed">
+                  Uploaded {workflow.dispatched.uploadedFilesCount ?? ''} files to{' '}
+                  <span className="font-mono">{workflow.dispatched.repo}</span> ({workflow.dispatched.projectPath}). Auto-checking status every 8s.
+                </p>
+              )}
+
+              {workflow.buildError && (
+                <div className="rounded-lg border border-red-500/30 bg-red-500/10 px-3 py-2 text-[11.5px] text-red-700 dark:text-red-300">
+                  <span className="font-semibold">Error:</span> {workflow.buildError}
+                </div>
+              )}
+
+              {!workflow.buildError && workflow.statusError && (
+                <div className="rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-[11.5px] text-amber-800 dark:text-amber-200">
+                  {workflow.statusError}
+                </div>
+              )}
+
+              {workflow.autoFixBanner && (
+                <div
+                  className={`rounded-lg px-3 py-2 text-[11.5px] border ${
+                    workflow.autoFixBanner.tone === 'ok'
+                      ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-800 dark:text-emerald-200'
+                      : workflow.autoFixBanner.tone === 'error'
+                        ? 'border-red-500/35 bg-red-500/10 text-red-700 dark:text-red-300'
+                        : 'border-teal-500/35 bg-teal-500/10 text-teal-800 dark:text-teal-200'
+                  }`}
+                >
+                  {workflow.autoFixBanner.text}
+                </div>
+              )}
+
+              {workflow.autoFixSteps.length > 0 && (
+                <div className="rounded-lg border border-slate-200 dark:border-[#2a2f3b] bg-slate-50/70 dark:bg-[#11141a] px-3 py-2 space-y-1 font-mono text-[10.5px]">
+                  <div className="font-semibold text-slate-700 dark:text-slate-200 flex items-center justify-between">
+                    <span>Auto-Fix Trace</span>
+                    {workflow.isAutoFixing && <span className="text-amber-600 dark:text-amber-400">Running…</span>}
+                  </div>
+                  {workflow.autoFixSteps.map((st, idx) => (
+                    <div key={idx} className="flex items-start gap-1.5">
+                      <span
+                        className={
+                          st.tone === 'ok'
+                            ? 'text-emerald-600 dark:text-emerald-400'
+                            : st.tone === 'error'
+                              ? 'text-rose-600 dark:text-rose-400'
+                              : st.tone === 'warn'
+                                ? 'text-amber-600 dark:text-amber-400'
+                                : 'text-teal-600 dark:text-teal-400'
+                        }
+                      >
+                        {st.tone === 'ok' ? '✓' : st.tone === 'error' ? '✕' : st.tone === 'warn' ? '!' : '•'}
+                      </span>
+                      <span className="text-slate-700 dark:text-slate-300 break-words">
+                        {st.attempt > 0 ? `[#${st.attempt}] ` : ''}
+                        <strong>{st.stage}:</strong> {st.detail}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              {workflow.loadingLogs && (
+                <div className="flex items-center gap-2 text-[11px] text-slate-500">
+                  <LoadingIcon className={`${ICON_SIZES.xs} animate-spin`} />
+                  <span>Loading build logs…</span>
+                </div>
+              )}
+
+              {workflow.latestLog && (
+                <div className="rounded-lg border border-slate-200 dark:border-[#2a2f3b] bg-slate-950 text-slate-200 overflow-hidden">
+                  <div className="px-3 py-1.5 border-b border-slate-800 flex items-center justify-between gap-2 text-[10.5px] font-mono">
+                    <span className="truncate">{workflow.latestLog.title}</span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setViewerFile({
+                          path: workflow.latestLog!.title,
+                          content: workflow.latestLog!.content,
+                          source: 'project',
+                          readOnly: true,
+                        });
+                      }}
+                      className="text-teal-400 hover:underline shrink-0 cursor-pointer"
+                    >
+                      Open full log
+                    </button>
+                  </div>
+                  <pre className="p-3 text-[10.5px] leading-relaxed font-mono max-h-56 overflow-auto whitespace-pre-wrap break-words">
+                    {extractErrorDigest(workflow.latestLog.content, 5000)}
+                  </pre>
+                </div>
+              )}
+            </div>
           )}
 
           {conversation.messages.length === 0 ? (
-            <div className="pt-8 sm:pt-14 pb-6 space-y-8 text-center">
-              <div className="space-y-2.5 max-w-xl mx-auto">
-                <h1 className="text-2xl sm:text-3xl font-semibold tracking-tight text-slate-900 dark:text-[#eceef2] text-balance">
-                  APK Create, Update &amp; Screenshot Fix Agent
-                </h1>
-                <p className="text-sm text-slate-500 dark:text-[#848d9e]">
-                  Naya Android APK banayein, purana APK update karein, ya error / GUI / tools / logic issue ka screenshot bhej kar seedha fix karwayein.
-                </p>
-              </div>
-
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-left max-w-2xl mx-auto">
-                {[
-                  {
-                    title: 'Create New APK',
-                    desc: 'Hindi, Hinglish ya English mein apna app describe karein — screens, tools aur Gradle ready.',
-                    icon: 'android' as const,
-                    onClick: () => {
-                      setAiMode('apk-create');
-                      onChangeMode('apk-create');
-                      setInput('Ek clean offline MP3 Editor Android APK banao jisme cut, join, preview aur save ho.');
-                      textareaRef.current?.focus();
-                    },
-                  },
-                  {
-                    title: 'Update Existing APK',
-                    desc: activeProject
-                      ? `"${activeProject.name}" mein naya screen, tool, GUI change ya logic add karein.`
-                      : 'Active APK ke buttons, layout, colors ya features ko update karein.',
-                    icon: 'edit' as const,
-                    onClick: () => {
-                      setAiMode('apk-update');
-                      onChangeMode('apk-update');
-                      setInput('Active APK ke GUI ko clean karo aur dark mode toggle add karo.');
-                      textareaRef.current?.focus();
-                    },
-                  },
-                  {
-                    title: 'Fix Error from Screenshot',
-                    desc: 'Gradle, Kotlin, ViewBinding ya Play Protect error ka screenshot attach karein.',
-                    icon: 'image' as const,
-                    onClick: () => {
-                      setAiMode('apk-fix');
-                      onChangeMode('apk-fix');
-                      imageInputRef.current?.click();
-                    },
-                  },
-                  {
-                    title: 'Fix GUI / Tool / Logic Bug',
-                    desc: 'Naye bane APK mein overlap, broken button ya galat logic ka screenshot bhej kar fix karein.',
-                    icon: 'fix' as const,
-                    onClick: () => {
-                      setAiMode('apk-fix');
-                      onChangeMode('apk-fix');
-                      setInput('Is screenshot mein jo GUI/tool/logic problem dikh rahi hai usko diagnose aur fix karo.');
-                      imageInputRef.current?.click();
-                    },
-                  },
-                ].map((card) => {
-                  const Icon = ACTION_ICONS[card.icon];
-                  return (
-                    <button
-                      key={card.title}
-                      type="button"
-                      onClick={card.onClick}
-                      className={`p-4 rounded-2xl transition-colors cursor-pointer hover:border-teal-500/60 text-left space-y-1.5 min-h-[48px] ${UI_TOKENS.surface}`}
-                    >
-                      <div className="flex items-center gap-2 text-sm font-semibold text-slate-900 dark:text-[#eceef2]">
-                        <Icon className={`${ICON_SIZES.sm} text-teal-600 dark:text-teal-400 shrink-0`} />
-                        <span>{card.title}</span>
-                      </div>
-                      <p className="text-xs text-slate-500 dark:text-[#848d9e] leading-relaxed">{card.desc}</p>
-                    </button>
-                  );
-                })}
-              </div>
+            <div className="py-6 sm:py-10 space-y-3 text-center max-w-xl mx-auto">
+              <h2 className="text-lg sm:text-2xl font-semibold tracking-tight text-slate-900 dark:text-[#eceef2] text-balance">
+                {primaryChoice === 'update' && activeProject
+                  ? `Updating ${activeProject.name}`
+                  : 'Create or Update your Android APK'}
+              </h2>
+              <p className="text-xs sm:text-sm text-slate-500 dark:text-[#848d9e] leading-relaxed">
+                {primaryChoice === null
+                  ? 'Select Create New APK or Update Existing APK at the top to open the workflow toolbar. Type your instructions in the box below and tap Send.'
+                  : 'Use the fixed workflow toolbar at the top for Push File, Build Status, Build Result, Fix Errors, and Fix and Rebuild. Type your instructions below and tap Send.'}
+              </p>
             </div>
           ) : (
             conversation.messages.map((msg, idx) => {
@@ -1290,27 +1718,17 @@ export const ChatWorkspaceView: React.FC<ChatWorkspaceViewProps> = ({
                         </div>
                       )}
 
-                      {/* Focused APK Actions */}
+                      {/* Quiet message utilities (no APK workflow toolbar buttons in the middle) */}
                       <div className="flex flex-wrap items-center gap-1.5 pt-0.5 text-[11.5px] text-slate-500 dark:text-[#848d9e]">
                         {!msg.error && msg.projectId && activeProject && (
-                          <>
-                            <button
-                              type="button"
-                              onClick={onOpenBuildCenter}
-                              className={UI_TOKENS.btnPrimary}
-                            >
-                              <BuildIcon className={ICON_SIZES.xs} />
-                              <span>Build APK</span>
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => onExportAndroidZip(activeProject)}
-                              className={UI_TOKENS.btnSecondary}
-                            >
-                              <DownloadIcon className={ICON_SIZES.xs} />
-                              <span>Export ZIP</span>
-                            </button>
-                          </>
+                          <button
+                            type="button"
+                            onClick={() => onExportAndroidZip(activeProject)}
+                            className={UI_TOKENS.btnSecondary}
+                          >
+                            <DownloadIcon className={ICON_SIZES.xs} />
+                            <span>Export ZIP</span>
+                          </button>
                         )}
                         <button
                           type="button"
@@ -1353,25 +1771,25 @@ export const ChatWorkspaceView: React.FC<ChatWorkspaceViewProps> = ({
         <button
           type="button"
           onClick={() => scrollRef.current?.scrollTo({ top: scrollRef.current.scrollHeight, behavior: 'smooth' })}
-          className="absolute right-4 sm:right-8 bottom-36 z-20 h-9 w-9 rounded-full border border-slate-200 dark:border-[#2a2f3b] bg-white dark:bg-[#1e222b] text-slate-700 dark:text-[#eceef2] shadow-md flex items-center justify-center hover:bg-slate-100 dark:hover:bg-[#2a2f3b] cursor-pointer"
+          className="absolute right-4 sm:right-8 bottom-40 z-20 h-9 w-9 rounded-full border border-slate-200 dark:border-[#2a2f3b] bg-white dark:bg-[#1e222b] text-slate-700 dark:text-[#eceef2] shadow-md flex items-center justify-center hover:bg-slate-100 dark:hover:bg-[#2a2f3b] cursor-pointer"
           aria-label="Scroll to latest message"
         >
           <ScrollDownIcon className={ICON_SIZES.sm} />
         </button>
       )}
 
-      {/* Bottom APK Agent Composer */}
+      {/* BOTTOM REGION (Fixed, Always Open): Multiline Instruction TXT Input + Visible SEND Button */}
       <div
-        className="shrink-0 px-3 sm:px-6 pt-2 pb-safe bg-[#f8fafc] dark:bg-[#111318]"
+        className="shrink-0 border-t border-slate-200 dark:border-[#2a2f3b] px-3 sm:px-6 pt-2.5 pb-safe bg-white dark:bg-[#111318]"
         style={composerBottomInset > 0 ? { paddingBottom: `${composerBottomInset + 8}px` } : undefined}
       >
-        <div className="max-w-[820px] mx-auto space-y-2">
+        <div className="max-w-[960px] mx-auto space-y-2">
           {attachments.length > 0 && (
             <div className="flex flex-wrap gap-2">
               {attachments.map((att) => (
                 <div
                   key={att.id}
-                  className="inline-flex items-center gap-2 pl-1.5 pr-1.5 py-1 rounded-xl border border-slate-200 dark:border-[#2a2f3b] bg-white dark:bg-[#181b22] text-xs"
+                  className="inline-flex items-center gap-2 pl-1.5 pr-1.5 py-1 rounded-xl border border-slate-200 dark:border-[#2a2f3b] bg-slate-50 dark:bg-[#181b22] text-xs"
                 >
                   {att.previewUrl ? (
                     <img
@@ -1406,7 +1824,7 @@ export const ChatWorkspaceView: React.FC<ChatWorkspaceViewProps> = ({
             </div>
           )}
 
-          <div className="rounded-2xl border border-slate-200 dark:border-[#2a2f3b] bg-white dark:bg-[#181b22] shadow-sm focus-within:border-teal-500/60 transition-colors">
+          <div className="rounded-xl border border-slate-300 dark:border-[#323846] bg-slate-50 dark:bg-[#181b22] focus-within:border-teal-500 transition-colors">
             <textarea
               ref={textareaRef}
               value={input}
@@ -1418,37 +1836,37 @@ export const ChatWorkspaceView: React.FC<ChatWorkspaceViewProps> = ({
                   void executePrompt(input, attachments);
                 }
               }}
-              rows={1}
+              rows={2}
+              aria-label="APK instruction input"
               placeholder={
                 aiMode === 'apk-fix'
-                  ? 'Screenshot attach karein ya error log paste karein (GUI / tool / logic issue)…'
+                  ? 'Type fix instructions, paste error log, or attach screenshot…'
                   : aiMode === 'apk-update'
                     ? activeProject
-                      ? `${activeProject.name} mein kya update karna hai?`
-                      : 'Pehle koi APK select karein ya naya create karein…'
+                      ? `Type update instructions for ${activeProject.name}…`
+                      : 'Select an APK project or type instructions…'
                     : aiMode === 'offline'
-                      ? 'Offline APK engine — app describe karein (no screenshots)…'
-                      : 'Naya Android APK describe karein ya UI screenshot paste karein…'
+                      ? 'Offline APK engine — describe your app…'
+                      : 'Type instructions to create a new Android APK…'
               }
-              className="w-full px-4 pt-3.5 pb-2 bg-transparent text-[14.5px] text-slate-900 dark:text-[#eceef2] placeholder:text-slate-400 dark:placeholder:text-[#6b7280] focus:outline-none resize-none max-h-[180px]"
+              className="w-full px-3.5 pt-2.5 pb-1.5 bg-transparent text-[14px] leading-relaxed text-slate-900 dark:text-[#eceef2] placeholder:text-slate-400 dark:placeholder:text-[#6b7280] focus:outline-none resize-none min-h-[60px] max-h-[160px]"
             />
 
-            <div className="px-2.5 pb-2.5 flex items-center justify-between gap-2 flex-wrap">
-              <div className="flex items-center gap-1 flex-wrap">
-                {/* Primary Screenshot Attach Button */}
+            <div className="px-2.5 pb-2 flex items-center justify-between gap-2">
+              <div className="flex items-center gap-1 overflow-x-auto no-scrollbar min-w-0">
                 <button
                   type="button"
                   onClick={() => imageInputRef.current?.click()}
-                  className={`min-h-[38px] inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-lg transition-colors cursor-pointer ${
+                  className={`min-h-[38px] inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                     hasImageAttached
                       ? 'bg-teal-500/15 text-teal-800 dark:text-teal-300'
-                      : 'text-slate-700 dark:text-[#d1d5db] hover:bg-slate-100 dark:hover:bg-[#232833]'
+                      : 'text-slate-700 dark:text-[#d1d5db] hover:bg-slate-200/70 dark:hover:bg-[#232833]'
                   }`}
                   title="Attach screenshot of APK error, GUI, tool, or logic issue"
                   aria-label="Attach screenshot"
                 >
                   <ImageIcon className={ICON_SIZES.sm} />
-                  <span>Screenshot</span>
+                  <span className="hidden sm:inline">Screenshot</span>
                 </button>
                 <input
                   ref={imageInputRef}
@@ -1462,11 +1880,10 @@ export const ChatWorkspaceView: React.FC<ChatWorkspaceViewProps> = ({
                   }}
                 />
 
-                {/* Attach Log / Source File */}
                 <button
                   type="button"
                   onClick={() => fileInputRef.current?.click()}
-                  className={UI_TOKENS.iconBtn}
+                  className={`${UI_TOKENS.iconBtn} shrink-0`}
                   title="Attach build log, XML, Kotlin, or Gradle file"
                   aria-label="Attach log or file"
                 >
@@ -1484,17 +1901,16 @@ export const ChatWorkspaceView: React.FC<ChatWorkspaceViewProps> = ({
                   }}
                 />
 
-                {/* Focused APK Mode Selector */}
-                <div ref={modeRef} className="relative">
+                <div ref={modeRef} className="relative shrink-0">
                   <button
                     type="button"
                     onClick={() => setShowModeMenu((v) => !v)}
-                    className={`min-h-[38px] inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium rounded-lg transition-colors cursor-pointer ${
+                    className={`min-h-[38px] inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium rounded-lg transition-colors whitespace-nowrap cursor-pointer ${
                       aiMode === 'offline'
                         ? 'bg-amber-500/15 text-amber-800 dark:text-amber-300'
                         : aiMode === 'apk-fix'
                           ? 'bg-teal-500/12 text-teal-800 dark:text-teal-300'
-                          : 'text-slate-600 dark:text-[#9ca3af] hover:bg-slate-100 dark:hover:bg-[#232833]'
+                          : 'text-slate-600 dark:text-[#9ca3af] hover:bg-slate-200/70 dark:hover:bg-[#232833]'
                     }`}
                   >
                     <span>{activeModeObj.label}</span>
@@ -1509,6 +1925,8 @@ export const ChatWorkspaceView: React.FC<ChatWorkspaceViewProps> = ({
                           onClick={() => {
                             setAiMode(opt.id);
                             onChangeMode(opt.id);
+                            if (opt.id === 'apk-create') setPrimaryChoice('create');
+                            else if (opt.id === 'apk-update' || opt.id === 'apk-fix') setPrimaryChoice('update');
                             setShowModeMenu(false);
                           }}
                           className={`w-full px-3 py-2.5 rounded-xl text-left cursor-pointer ${
@@ -1531,42 +1949,52 @@ export const ChatWorkspaceView: React.FC<ChatWorkspaceViewProps> = ({
                   <button
                     type="button"
                     onClick={() => setLanguage((l) => (l === 'kotlin' ? 'java' : 'kotlin'))}
-                    className="min-h-[34px] px-2.5 py-1 text-[11px] font-mono rounded-lg border border-slate-200 dark:border-[#2a2f3b] text-slate-600 dark:text-[#b4bac6] cursor-pointer"
+                    className="min-h-[34px] px-2 py-1 text-[11px] font-mono rounded-lg border border-slate-200 dark:border-[#2a2f3b] text-slate-600 dark:text-[#b4bac6] whitespace-nowrap shrink-0 cursor-pointer"
                     title="Switch generated Android language"
                   >
                     {language === 'kotlin' ? 'Kotlin' : 'Java'}
                   </button>
                 )}
+
+                <button
+                  type="button"
+                  onClick={onOpenBuildCenter}
+                  className="hidden sm:inline-flex min-h-[34px] px-2 py-1 text-[11px] font-medium text-slate-500 dark:text-[#848d9e] hover:text-teal-700 dark:hover:text-teal-300 whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  GitHub
+                </button>
               </div>
 
               {sending ? (
                 <button
                   type="button"
                   onClick={stopGeneration}
-                  className="h-10 w-10 inline-flex items-center justify-center rounded-full bg-slate-900 dark:bg-white text-white dark:text-slate-900 hover:opacity-85 transition-opacity cursor-pointer shrink-0"
+                  className="min-h-[40px] inline-flex items-center justify-center gap-1.5 px-4 rounded-lg bg-slate-900 dark:bg-white text-white dark:text-slate-900 text-xs font-semibold hover:opacity-85 transition-opacity whitespace-nowrap shrink-0 cursor-pointer"
                   aria-label="Stop APK Agent"
                 >
                   <StopIcon className="w-3.5 h-3.5 fill-current" />
+                  <span>Stop</span>
                 </button>
               ) : (
                 <button
                   type="button"
                   disabled={!input.trim() && attachments.length === 0}
                   onClick={() => void executePrompt(input, attachments)}
-                  className="h-10 w-10 inline-flex items-center justify-center rounded-full bg-teal-600 text-white hover:bg-teal-700 dark:hover:bg-teal-500 disabled:opacity-35 disabled:cursor-not-allowed transition-colors cursor-pointer shrink-0"
+                  className="min-h-[40px] inline-flex items-center justify-center gap-1.5 px-4 rounded-lg bg-teal-600 text-white text-xs font-semibold hover:bg-teal-700 dark:hover:bg-teal-500 disabled:opacity-35 disabled:cursor-not-allowed transition-colors whitespace-nowrap shrink-0 cursor-pointer"
                   aria-label="Send to APK Agent"
                 >
-                  <SendIcon className="w-4 h-4" />
+                  <SendIcon className="w-3.5 h-3.5" />
+                  <span>Send</span>
                 </button>
               )}
             </div>
           </div>
 
-          <p className="text-[11px] text-center text-slate-400 dark:text-[#6b7280]">
-            {backendOnline === false
-              ? 'Backend unreachable — switch to Offline Engine or reconnect server for screenshot vision.'
-              : 'Temporary screenshots are auto-cleaned · Paste or drop screenshots anytime'}
-          </p>
+          {backendOnline === false && (
+            <p className="text-[11px] text-center text-amber-700 dark:text-amber-300">
+              Backend unreachable — switch to Offline Engine or reconnect server for screenshot vision.
+            </p>
+          )}
         </div>
       </div>
 

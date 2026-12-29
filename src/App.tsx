@@ -690,7 +690,8 @@ export default function App() {
             sidebarOpenMobile ? 'translate-x-0 w-[276px]' : '-translate-x-full lg:translate-x-0'
           }`}
         >
-          <div className="h-14 px-3.5 flex items-center justify-between gap-2 shrink-0 border-b border-slate-200/70 dark:border-[#20242e]">
+          <div className="pt-safe shrink-0 border-b border-slate-200/70 dark:border-[#20242e]">
+            <div className="h-14 px-3.5 flex items-center justify-between gap-2">
             <button
               type="button"
               onClick={() => navigateToSection('chat')}
@@ -725,6 +726,7 @@ export default function App() {
               >
                 <CloseIcon className={ICON_SIZES.sm} />
               </button>
+            </div>
             </div>
           </div>
 
@@ -930,7 +932,7 @@ export default function App() {
         </aside>
 
         <div className="flex-1 min-w-0 h-[100dvh] flex flex-col overflow-hidden">
-          <div className={`sticky top-0 z-20 shrink-0 ${UI_TOKENS.header}`}>
+          <div className={`sticky top-0 z-20 shrink-0 pt-safe ${UI_TOKENS.header}`}>
             <header className="h-12 sm:h-14 px-2 sm:px-5 flex items-center justify-between gap-2 min-w-0">
               <div className="flex items-center gap-1.5 sm:gap-2 min-w-0 flex-1">
                 <button
@@ -1049,6 +1051,8 @@ export default function App() {
                 onUpdateProject={handleUpdateProject}
                 onOpenBuildCenter={() => navigateToSection('github-center')}
                 onExportAndroidZip={(proj) => void handleExportAndroidZip(proj)}
+                onAuthLost={() => setGithubUser(null)}
+                onConnectGithub={() => void handleConnectGithub()}
                 onNotify={notify}
               />
             </div>
@@ -1111,7 +1115,7 @@ export default function App() {
         </div>
 
         {toast && (
-          <div className="fixed bottom-4 right-3 sm:right-5 left-3 sm:left-auto max-w-sm z-50 flex items-center gap-2 px-3.5 py-2.5 rounded-xl bg-slate-900 dark:bg-[#232833] border border-slate-700 text-white text-xs font-medium shadow-lg">
+          <div className="fixed bottom-[max(1rem,env(safe-area-inset-bottom))] right-3 sm:right-5 left-3 sm:left-auto max-w-sm z-50 flex items-center gap-2 px-3.5 py-2.5 rounded-xl bg-slate-900 dark:bg-[#232833] border border-slate-700 text-white text-xs font-medium shadow-lg pointer-events-none">
             <SuccessIcon className="w-4 h-4 text-teal-400 shrink-0" />
             <span className="break-words">{toast}</span>
           </div>
