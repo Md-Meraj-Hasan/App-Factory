@@ -285,6 +285,13 @@ export interface AndroidProject {
   instructions?: string;
   archived?: boolean;
   githubRepo?: string;
+  importedFromGithub?: {
+    repo: string;
+    branch: string;
+    subPath?: string;
+    importedAt: string;
+    fileCount: number;
+  };
   updatedAt: string;
 }
 

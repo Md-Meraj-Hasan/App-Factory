@@ -3125,6 +3125,333 @@ ${prompt}`;
     }
   });
 
+  // Strict parser accepting https://github.com/owner/repo, .../tree/branch/subpath, or owner/repo.
+  function parseGitHubRepoUrl(
+    rawInput: string,
+    branchHint?: string,
+    subPathHint?: string
+  ): { owner: string; repo: string; branch?: string; subPath?: string } | null {
+    const trimmed = (rawInput || '').trim();
+    if (!trimmed) return null;
+
+    let owner = '';
+    let repo = '';
+    let branch = branchHint?.trim() || undefined;
+    let subPath = subPathHint?.trim().replace(/^\/+|\/+$/g, '') || undefined;
+
+    if (/^https?:\/\//i.test(trimmed)) {
+      let parsed: URL;
+      try {
+        parsed = new URL(trimmed);
+      } catch {
+        return null;
+      }
+      if (parsed.hostname.toLowerCase() !== 'github.com' && parsed.hostname.toLowerCase() !== 'www.github.com') {
+        return null;
+      }
+      const parts = parsed.pathname.split('/').filter(Boolean);
+      if (parts.length < 2) return null;
+      owner = parts[0];
+      repo = parts[1].replace(/\.git$/i, '');
+      if ((parts[2] === 'tree' || parts[2] === 'blob') && parts.length >= 4) {
+        if (!branch) branch = parts[3];
+        if (!subPath && parts.length > 4) {
+          subPath = parts.slice(4).join('/').replace(/^\/+|\/+$/g, '');
+        }
+      }
+    } else {
+      const cleaned = trimmed.replace(/^github\.com\//i, '').replace(/\.git$/i, '');
+      const parts = cleaned.split('/').filter(Boolean);
+      if (parts.length < 2) return null;
+      owner = parts[0];
+      repo = parts[1];
+      if (!subPath && parts.length > 2) {
+        subPath = parts.slice(2).join('/').replace(/^\/+|\/+$/g, '');
+      }
+    }
+
+    if (!/^[A-Za-z0-9_.-]{1,100}$/.test(owner) || !/^[A-Za-z0-9_.-]{1,100}$/.test(repo)) {
+      return null;
+    }
+    if (branch && !isSafeBranchName(branch)) return null;
+    if (subPath) {
+      if (subPath.includes('..') || subPath.includes('\\') || subPath.includes('\0') || subPath.length > 160) {
+        return null;
+      }
+    }
+    return { owner, repo, branch, subPath };
+  }
+
+  const githubImportRate = new Map<string, { count: number; resetAt: number }>();
+  const IMPORT_ALLOWED_EXT = /\.(kt|java|xml|kts|gradle|properties|pro|md|txt|json)$/i;
+  const IMPORT_SKIP_SEGMENTS = new Set(['.git', '.github', 'node_modules', 'build', '.gradle', '.idea', 'dist', 'captures']);
+
+  async function githubPublicOrAuthedFetch(token: string | null, apiPath: string): Promise<Response> {
+    if (token) {
+      return githubApiFetch(token, apiPath);
+    }
+    return fetch(`https://api.github.com${apiPath}`, {
+      headers: {
+        Accept: 'application/vnd.github+json',
+        'X-GitHub-Api-Version': '2022-11-28',
+        'User-Agent': 'Nice-App-Factory-Import',
+      },
+    });
+  }
+
+  // Import an existing Android project from a GitHub repo URL (or owner/repo + optional subfolder/branch).
+  app.post('/api/github/import-repo', async (req, res) => {
+    const ip = req.ip || req.socket.remoteAddress || 'unknown';
+    const now = Date.now();
+    const cur = githubImportRate.get(ip);
+    if (cur && cur.resetAt > now && cur.count >= 10) {
+      res.status(429).json({ error: 'Too many GitHub imports. Please wait a few minutes and try again.' });
+      return;
+    }
+    const win = cur && cur.resetAt > now ? cur : { count: 0, resetAt: now + 10 * 60 * 1000 };
+    win.count += 1;
+    githubImportRate.set(ip, win);
+
+    const rawUrl = typeof req.body?.url === 'string' ? req.body.url : '';
+    const branchHint = typeof req.body?.branch === 'string' ? req.body.branch : undefined;
+    const subPathHint = typeof req.body?.subPath === 'string' ? req.body.subPath : undefined;
+
+    const target = parseGitHubRepoUrl(rawUrl, branchHint, subPathHint);
+    if (!target) {
+      res.status(400).json({
+        error: 'Enter a valid GitHub repository URL (e.g. https://github.com/owner/repo or owner/repo).',
+      });
+      return;
+    }
+
+    const fullRepo = `${target.owner}/${target.repo}`;
+    const auth = resolveBuildAuth(req, fullRepo);
+    const token = auth?.token || null;
+
+    try {
+      const repoRes = await githubPublicOrAuthedFetch(token, `/repos/${fullRepo}`);
+      if (!repoRes.ok) {
+        if (repoRes.status === 404) {
+          res.status(404).json({
+            error: token
+              ? `Repository "${fullRepo}" not found or your GitHub account lacks access.`
+              : `Repository "${fullRepo}" not found or is private. Connect GitHub first to import private repos.`,
+          });
+          return;
+        }
+        res.status(repoRes.status === 401 || repoRes.status === 403 ? repoRes.status : 502).json({
+          error:
+            repoRes.status === 401
+              ? 'GitHub session expired. Re-connect GitHub and try again.'
+              : repoRes.status === 403
+                ? 'GitHub denied access or rate limit reached. Connect GitHub and try again.'
+                : `Could not read repository metadata (HTTP ${repoRes.status}).`,
+        });
+        return;
+      }
+
+      const repoJson = (await repoRes.json()) as {
+        full_name?: string;
+        default_branch?: string;
+        description?: string | null;
+        private?: boolean;
+      };
+      const resolvedBranch = target.branch || repoJson.default_branch || 'main';
+      const prefix = target.subPath ? `${target.subPath}/` : '';
+
+      const treeRes = await githubPublicOrAuthedFetch(
+        token,
+        `/repos/${fullRepo}/git/trees/${encodeURIComponent(resolvedBranch)}?recursive=1`
+      );
+      if (!treeRes.ok) {
+        res.status(treeRes.status === 404 ? 404 : 502).json({
+          error:
+            treeRes.status === 404
+              ? `Branch "${resolvedBranch}" not found in ${fullRepo}.`
+              : `Could not list files in ${fullRepo} (HTTP ${treeRes.status}).`,
+        });
+        return;
+      }
+
+      const treeJson = (await treeRes.json()) as {
+        tree?: Array<{ path?: string; type?: string; size?: number }>;
+      };
+      const allEntries = Array.isArray(treeJson.tree) ? treeJson.tree : [];
+
+      const candidates: Array<{ fullPath: string; relPath: string; size: number; priority: number }> = [];
+      let skippedCount = 0;
+
+      for (const item of allEntries) {
+        if (item.type !== 'blob' || typeof item.path !== 'string') continue;
+        if (prefix && !item.path.startsWith(prefix)) continue;
+        const relPath = prefix ? item.path.slice(prefix.length) : item.path;
+        if (!relPath || relPath.includes('..') || relPath.startsWith('/')) continue;
+        const segs = relPath.split('/');
+        if (segs.some((s) => IMPORT_SKIP_SEGMENTS.has(s))) continue;
+        if (!IMPORT_ALLOWED_EXT.test(relPath)) {
+          skippedCount += 1;
+          continue;
+        }
+        const size = Number(item.size || 0);
+        if (size <= 0 || size > 120 * 1024) {
+          skippedCount += 1;
+          continue;
+        }
+        const lower = relPath.toLowerCase();
+        let priority = 50;
+        if (lower === 'app/build.gradle.kts' || lower === 'app/build.gradle') priority = 1;
+        else if (lower === 'build.gradle.kts' || lower === 'build.gradle' || lower === 'settings.gradle.kts' || lower === 'settings.gradle') priority = 2;
+        else if (lower.endsWith('androidmanifest.xml')) priority = 3;
+        else if (lower.includes('mainactivity.')) priority = 4;
+        else if (lower.endsWith('strings.xml') || lower.endsWith('colors.xml') || lower.endsWith('themes.xml')) priority = 5;
+        else if (lower.includes('/res/layout/')) priority = 6;
+        else if (lower.endsWith('.kt') || lower.endsWith('.java')) priority = 10;
+        else if (lower.endsWith('.xml')) priority = 20;
+        candidates.push({ fullPath: item.path, relPath, size, priority });
+      }
+
+      if (candidates.length === 0) {
+        res.status(400).json({
+          error: target.subPath
+            ? `No readable Android source files found under "${target.subPath}" in ${fullRepo}.`
+            : `No readable Android source files (.kt, .java, .xml, .gradle, .kts) found in ${fullRepo}.`,
+        });
+        return;
+      }
+
+      candidates.sort((a, b) => a.priority - b.priority || a.relPath.localeCompare(b.relPath));
+      const maxFiles = 60;
+      const truncated = candidates.length > maxFiles;
+      const selected = candidates.slice(0, maxFiles);
+
+      const files: Record<string, string> = {};
+      const batchSize = 6;
+      for (let i = 0; i < selected.length; i += batchSize) {
+        const batch = selected.slice(i, i + batchSize);
+        const results = await Promise.all(
+          batch.map(async (entry) => {
+            const cRes = await githubPublicOrAuthedFetch(
+              token,
+              `/repos/${fullRepo}/contents/${encodeRepoPath(entry.fullPath)}?ref=${encodeURIComponent(resolvedBranch)}`
+            );
+            if (!cRes.ok) return null;
+            const json = (await cRes.json()) as { content?: string; encoding?: string };
+            if (typeof json.content !== 'string') return null;
+            const decoded = Buffer.from(json.content.replace(/\n/g, ''), 'base64').toString('utf8');
+            return { relPath: entry.relPath, decoded };
+          })
+        );
+        for (const r of results) {
+          if (r) files[r.relPath] = r.decoded;
+        }
+      }
+
+      const fileEntries = Object.entries(files);
+      if (fileEntries.length === 0) {
+        res.status(502).json({ error: 'GitHub returned no readable file contents for this repository.' });
+        return;
+      }
+
+      // Extract real Android project metadata from the imported files
+      const stringsXml = fileEntries.find(([p]) => /res\/values\/strings\.xml$/i.test(p))?.[1] || '';
+      const colorsXml = fileEntries.find(([p]) => /res\/values\/colors\.xml$/i.test(p))?.[1] || '';
+      const appGradle =
+        fileEntries.find(([p]) => /^app\/build\.gradle(\.kts)?$/i.test(p))?.[1] ||
+        fileEntries.find(([p]) => /build\.gradle(\.kts)?$/i.test(p))?.[1] ||
+        '';
+      const settingsGradle = fileEntries.find(([p]) => /^settings\.gradle(\.kts)?$/i.test(p))?.[1] || '';
+      const manifestXml = fileEntries.find(([p]) => /AndroidManifest\.xml$/i.test(p))?.[1] || '';
+
+      const fallbackName = (target.subPath ? target.subPath.split('/').pop() : target.repo) || target.repo;
+      const appName =
+        stringsXml.match(/<string\s+name="app_name"[^>]*>([^<]+)<\/string>/i)?.[1]?.trim() ||
+        settingsGradle.match(/rootProject\.name\s*=?\s*["']([^"']+)["']/i)?.[1]?.trim() ||
+        fallbackName.replace(/[-_]+/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase());
+
+      const safeOwnerPkg = target.owner.toLowerCase().replace(/[^a-z0-9]/g, '') || 'user';
+      const safeRepoPkg = target.repo.toLowerCase().replace(/[^a-z0-9]/g, '') || 'app';
+      const packageName =
+        appGradle.match(/applicationId\s*=?\s*["']([^"']+)["']/i)?.[1]?.trim() ||
+        appGradle.match(/namespace\s*=?\s*["']([^"']+)["']/i)?.[1]?.trim() ||
+        manifestXml.match(/package\s*=\s*["']([^"']+)["']/i)?.[1]?.trim() ||
+        `com.github.${safeOwnerPkg}.${safeRepoPkg}`;
+
+      const minSdk = Number(appGradle.match(/minSdk(?:Version)?\s*=?\s*(\d{2})/i)?.[1]) || 24;
+      const targetSdk = Number(appGradle.match(/targetSdk(?:Version)?\s*=?\s*(\d{2})/i)?.[1]) || 35;
+      const primaryColor =
+        colorsXml.match(/<color\s+name="(?:colorPrimary|md_theme_primary|primary)"[^>]*>(#[0-9a-fA-F]{6})<\/color>/i)?.[1] ||
+        '#0D9488';
+
+      const ktCount = fileEntries.filter(([p]) => p.endsWith('.kt')).length;
+      const javaCount = fileEntries.filter(([p]) => p.endsWith('.java')).length;
+      const language: 'kotlin' | 'java' = javaCount > ktCount && ktCount === 0 ? 'java' : 'kotlin';
+
+      const screens = fileEntries
+        .filter(([p]) => /\/res\/layout\/[a-z0-9_]+\.xml$/i.test(p))
+        .slice(0, 12)
+        .map(([p], idx) => {
+          const base = (p.split('/').pop() || `screen_${idx}`).replace(/\.xml$/i, '');
+          const label = base
+            .replace(/^(activity_|fragment_|screen_)/i, '')
+            .replace(/_/g, ' ')
+            .replace(/\b\w/g, (c) => c.toUpperCase()) || `Screen ${idx + 1}`;
+          return {
+            id: `scr-gh-${idx}`,
+            name: label,
+            layoutName: base,
+            description: `Imported layout ${p}`,
+            components: [],
+          };
+        });
+
+      const plugins: string[] = [];
+      const features: string[] = [];
+      if (/androidx\.room/i.test(appGradle)) {
+        plugins.push('room');
+        features.push('Room local database');
+      }
+      if (/androidx\.media3|exoplayer/i.test(appGradle)) {
+        plugins.push('media3');
+        features.push('Media3 audio/video playback');
+      }
+      if (/androidx\.camera/i.test(appGradle)) {
+        plugins.push('camerax');
+        features.push('CameraX integration');
+      }
+      if (/POST_NOTIFICATIONS|NotificationCompat/i.test(manifestXml)) {
+        plugins.push('notifications');
+        features.push('Notifications support');
+      }
+      if (features.length === 0) {
+        features.push(`Imported ${fileEntries.length} source files from ${fullRepo}`);
+      }
+
+      res.json({
+        ok: true,
+        repo: repoJson.full_name || fullRepo,
+        branch: resolvedBranch,
+        subPath: target.subPath || undefined,
+        isPrivate: Boolean(repoJson.private),
+        appName,
+        packageName,
+        description: repoJson.description || `Imported from GitHub (${fullRepo}${target.subPath ? `/${target.subPath}` : ''})`,
+        language,
+        minSdk,
+        targetSdk,
+        primaryColor,
+        screens,
+        plugins,
+        features,
+        fileCount: fileEntries.length,
+        skippedCount,
+        truncated,
+        files,
+      });
+    } catch {
+      res.status(502).json({ error: 'Could not reach GitHub API to import repository.' });
+    }
+  });
+
   const isProd = process.env.NODE_ENV === 'production';
   if (isProd) {
     const distDir = path.join(ROOT_DIR, 'dist');

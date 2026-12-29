@@ -1069,6 +1069,12 @@ export default function App() {
                     setSection('chat');
                   }}
                   onCreateProject={handleCreateBlankProject}
+                  onAddProject={(proj) => {
+                    setProjects((prev) => [proj, ...prev]);
+                    setActiveProjectId(proj.id);
+                    setSettings((s) => ({ ...s, defaultAiMode: 'apk-update' }));
+                    setSection('chat');
+                  }}
                   onUpdateProject={handleUpdateProject}
                   onBuildProject={(proj) => {
                     setActiveProjectId(proj.id);

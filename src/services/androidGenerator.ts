@@ -2994,6 +2994,19 @@ ${extraActivities}${mediaService}
 }
 
 export function generateProjectFiles(project: AndroidProject): GeneratedFile[] {
+  // Preserve real imported GitHub repo files verbatim so Push File / AI patches never inject duplicate generated classes or resources.
+  if (project.importedFromGithub && Object.keys(project.fileOverrides || {}).length > 0) {
+    return Object.entries(project.fileOverrides || {})
+      .filter(([, content]) => typeof content === 'string')
+      .sort(([a], [b]) => a.localeCompare(b))
+      .map(([filePath, content]) => ({
+        path: filePath,
+        language: inferFileLanguage(filePath),
+        content,
+        modified: true,
+      }));
+  }
+
   const pkgPath = toPackagePath(project.packageName);
   const enabledPlugins = PLUGIN_CATALOG.filter((p) => project.plugins.includes(p.id));
   const hasRoom = project.plugins.includes('room') && project.tables.length > 0;

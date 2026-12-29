@@ -1,8 +1,9 @@
 import React, { useMemo, useRef, useState } from 'react';
-import { Download, Plus, ShieldCheck, Trash2, Upload } from 'lucide-react';
-import { AndroidProject } from '../../types/factory';
+import { Download, Github, Loader2, Plus, ShieldCheck, Trash2, Upload, X } from 'lucide-react';
+import { AndroidProject, PluginId, ScreenSpec } from '../../types/factory';
 import { analyzeProjectSecurity, generateProjectFiles } from '../../services/androidGenerator';
 import { PERMISSION_EXPLANATIONS, PLUGIN_CATALOG } from '../../data/plugins';
+import { postAiJson } from '../../services/aiClient';
 import { saveAs } from 'file-saver';
 
 interface SecurityViewProps {
@@ -180,12 +181,35 @@ export const SecurityView: React.FC<SecurityViewProps> = ({
   );
 };
 
+interface GitHubImportResponse {
+  ok: boolean;
+  repo: string;
+  branch: string;
+  subPath?: string;
+  isPrivate: boolean;
+  appName: string;
+  packageName: string;
+  description: string;
+  language: 'kotlin' | 'java';
+  minSdk: number;
+  targetSdk: number;
+  primaryColor: string;
+  screens: ScreenSpec[];
+  plugins: string[];
+  features: string[];
+  fileCount: number;
+  skippedCount: number;
+  truncated: boolean;
+  files: Record<string, string>;
+}
+
 interface ProjectsManagerViewProps {
   projects: AndroidProject[];
   activeProjectId: string;
   conversationCounts?: Record<string, number>;
   onSelectProject: (id: string) => void;
   onCreateProject: (name: string) => void;
+  onAddProject?: (project: AndroidProject) => void;
   onUpdateProject?: (updated: AndroidProject) => void;
   onBuildProject?: (project: AndroidProject) => void;
   onExportProject?: (project: AndroidProject) => void;
@@ -200,6 +224,7 @@ export const ProjectsManagerView: React.FC<ProjectsManagerViewProps> = ({
   conversationCounts = {},
   onSelectProject,
   onCreateProject,
+  onAddProject,
   onUpdateProject,
   onBuildProject,
   onExportProject,
@@ -209,6 +234,12 @@ export const ProjectsManagerView: React.FC<ProjectsManagerViewProps> = ({
 }) => {
   const [newName, setNewName] = useState('');
   const [showArchived, setShowArchived] = useState(false);
+  const [showGithubImport, setShowGithubImport] = useState(false);
+  const [ghUrl, setGhUrl] = useState('');
+  const [ghBranch, setGhBranch] = useState('');
+  const [ghSubPath, setGhSubPath] = useState('');
+  const [ghImporting, setGhImporting] = useState(false);
+  const [ghError, setGhError] = useState('');
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editForm, setEditForm] = useState<{ name: string; description: string; instructions: string; githubRepo: string }>({
     name: '',
@@ -279,6 +310,109 @@ export const ProjectsManagerView: React.FC<ProjectsManagerViewProps> = ({
     e.target.value = '';
   };
 
+  const closeGithubModal = () => {
+    if (ghImporting) return;
+    setShowGithubImport(false);
+    setGhError('');
+  };
+
+  const handleImportGithubRepo = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const trimmedUrl = ghUrl.trim();
+    if (!trimmedUrl) {
+      setGhError('Enter a GitHub repository URL (e.g. https://github.com/owner/repo or owner/repo).');
+      return;
+    }
+
+    setGhImporting(true);
+    setGhError('');
+    try {
+      const result = await postAiJson<GitHubImportResponse>(
+        '/api/github/import-repo',
+        {
+          url: trimmedUrl,
+          branch: ghBranch.trim() || undefined,
+          subPath: ghSubPath.trim() || undefined,
+        },
+        90000
+      );
+
+      if (!result.ok) {
+        setGhError(
+          result.fallbackToLocal
+            ? result.reason || 'Could not reach the backend server. Check your Server URL in Build & GitHub.'
+            : result.error
+        );
+        return;
+      }
+
+      const data = result.data;
+      const now = new Date().toISOString();
+      const imported: AndroidProject = {
+        id: `proj-gh-${Date.now()}`,
+        name: data.appName,
+        packageName: data.packageName,
+        summary: data.description,
+        description: data.description,
+        language: data.language,
+        minSdk: data.minSdk || 24,
+        targetSdk: data.targetSdk || 35,
+        primaryColor: data.primaryColor || '#0D9488',
+        planApproved: true,
+        features: data.features || [],
+        architectureNotes: [
+          `Imported from GitHub ${data.repo} (${data.branch}${data.subPath ? `/${data.subPath}` : ''})`,
+        ],
+        plugins: (data.plugins || []) as PluginId[],
+        screens: data.screens || [],
+        tables: [],
+        workflows: [],
+        buildConfig: {
+          variant: 'debug',
+          offlineCache: true,
+          ramProfile: 'balanced',
+          minifyEnabled: false,
+          versionCode: 1,
+          versionName: '1.0.0',
+          ndkEnabled: false,
+          keystoreAlias: 'debug',
+          artifactType: 'apk_debug',
+        },
+        fileOverrides: data.files || {},
+        snapshots: [],
+        revisions: [],
+        githubRepo: data.repo,
+        importedFromGithub: {
+          repo: data.repo,
+          branch: data.branch,
+          subPath: data.subPath,
+          importedAt: now,
+          fileCount: data.fileCount,
+        },
+        updatedAt: now,
+      };
+
+      if (onAddProject) {
+        onAddProject(imported);
+      } else {
+        onImportProjects([imported, ...projects]);
+      }
+
+      setShowGithubImport(false);
+      setGhUrl('');
+      setGhBranch('');
+      setGhSubPath('');
+      setGhError('');
+
+      const noteParts: string[] = [`Imported "${imported.name}" (${data.fileCount} files)`];
+      if (data.truncated) noteParts.push('capped at 60 files');
+      if (data.skippedCount > 0) noteParts.push(`${data.skippedCount} skipped`);
+      onNotify(`${noteParts.join(' · ')}. Ready in APK Agent.`);
+    } finally {
+      setGhImporting(false);
+    }
+  };
+
   const visibleProjects = projects.filter((p) => (showArchived ? Boolean(p.archived) : !p.archived));
 
   return (
@@ -299,6 +433,17 @@ export const ProjectsManagerView: React.FC<ProjectsManagerViewProps> = ({
             className="px-3 py-1.5 text-xs font-medium rounded-lg border border-slate-200 dark:border-[#2a2f3b] bg-white dark:bg-[#181b22] text-slate-700 dark:text-[#d1d5db] cursor-pointer"
           >
             {showArchived ? 'Show active' : `Archived (${projects.filter((p) => p.archived).length})`}
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setGhError('');
+              setShowGithubImport(true);
+            }}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg border border-teal-600/40 dark:border-teal-500/40 bg-teal-500/10 text-teal-700 dark:text-teal-300 hover:bg-teal-500/20 cursor-pointer"
+          >
+            <Github className="w-3.5 h-3.5" />
+            Import GitHub
           </button>
           <button
             type="button"
@@ -458,8 +603,20 @@ export const ProjectsManagerView: React.FC<ProjectsManagerViewProps> = ({
                       {p.description || p.summary}
                     </p>
                     {p.githubRepo && (
-                      <p className="font-mono text-[11px] text-teal-700 dark:text-teal-400 mt-1.5 truncate">
+                      <p
+                        className="font-mono text-[11px] text-teal-700 dark:text-teal-400 mt-1.5 truncate"
+                        title={
+                          p.importedFromGithub
+                            ? `${p.importedFromGithub.repo} (${p.importedFromGithub.branch}${p.importedFromGithub.subPath ? `/${p.importedFromGithub.subPath}` : ''})`
+                            : p.githubRepo
+                        }
+                      >
                         {p.githubRepo}
+                        {p.importedFromGithub && (
+                          <span className="font-sans text-[10.5px] text-slate-500 dark:text-[#848d9e] ml-1.5">
+                            · GitHub import ({p.importedFromGithub.branch})
+                          </span>
+                        )}
                       </p>
                     )}
                     <div className="mt-4 pt-3 border-t border-slate-200 dark:border-[#2a2f3b] space-y-2.5">
@@ -502,6 +659,132 @@ export const ProjectsManagerView: React.FC<ProjectsManagerViewProps> = ({
               </div>
             );
           })}
+        </div>
+      )}
+
+      {showGithubImport && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="github-import-title"
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-[1px]"
+          onClick={closeGithubModal}
+          onKeyDown={(e) => {
+            if (e.key === 'Escape') closeGithubModal();
+          }}
+        >
+          <div
+            className="w-full max-w-md rounded-2xl border border-slate-200 dark:border-[#2a2f3b] bg-white dark:bg-[#181b22] shadow-2xl overflow-hidden"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between px-5 py-4 border-b border-slate-200 dark:border-[#2a2f3b]">
+              <div className="flex items-center gap-2">
+                <Github className="w-4 h-4 text-teal-600 dark:text-teal-400" />
+                <h3 id="github-import-title" className="text-sm font-semibold text-slate-900 dark:text-[#eceef2]">
+                  Import from GitHub Repo
+                </h3>
+              </div>
+              <button
+                type="button"
+                onClick={closeGithubModal}
+                disabled={ghImporting}
+                aria-label="Close modal"
+                className="p-1 rounded-md text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 disabled:opacity-40 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <form onSubmit={handleImportGithubRepo} className="p-5 space-y-4">
+              <p className="text-xs text-slate-500 dark:text-[#848d9e]">
+                Load real Android source files from a public or connected private GitHub repository into APK Agent so you can update UI, add tools, push changes, and rebuild the APK.
+              </p>
+
+              <div className="space-y-1.5">
+                <label htmlFor="gh-import-url" className="block text-xs font-medium text-slate-700 dark:text-[#d1d5db]">
+                  Repository URL or owner/repo
+                </label>
+                <input
+                  id="gh-import-url"
+                  type="text"
+                  autoFocus
+                  value={ghUrl}
+                  onChange={(e) => setGhUrl(e.target.value)}
+                  disabled={ghImporting}
+                  placeholder="https://github.com/owner/repo"
+                  className="w-full px-3 py-2 text-xs font-mono rounded-lg bg-slate-50 dark:bg-[#111318] border border-slate-200 dark:border-[#2a2f3b] text-slate-900 dark:text-[#eceef2] focus:outline-none focus:ring-2 focus:ring-teal-500/40 disabled:opacity-60"
+                />
+                <p className="text-[11px] text-slate-400 dark:text-[#6b7280]">
+                  Supports <span className="font-mono">/tree/branch/subfolder</span> links directly.
+                </p>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div className="space-y-1.5">
+                  <label htmlFor="gh-import-branch" className="block text-xs font-medium text-slate-700 dark:text-[#d1d5db]">
+                    Branch <span className="font-normal text-slate-400">(optional)</span>
+                  </label>
+                  <input
+                    id="gh-import-branch"
+                    type="text"
+                    value={ghBranch}
+                    onChange={(e) => setGhBranch(e.target.value)}
+                    disabled={ghImporting}
+                    placeholder="main"
+                    className="w-full px-3 py-2 text-xs font-mono rounded-lg bg-slate-50 dark:bg-[#111318] border border-slate-200 dark:border-[#2a2f3b] text-slate-900 dark:text-[#eceef2] focus:outline-none focus:ring-2 focus:ring-teal-500/40 disabled:opacity-60"
+                  />
+                </div>
+                <div className="space-y-1.5">
+                  <label htmlFor="gh-import-subpath" className="block text-xs font-medium text-slate-700 dark:text-[#d1d5db]">
+                    Subfolder <span className="font-normal text-slate-400">(optional)</span>
+                  </label>
+                  <input
+                    id="gh-import-subpath"
+                    type="text"
+                    value={ghSubPath}
+                    onChange={(e) => setGhSubPath(e.target.value)}
+                    disabled={ghImporting}
+                    placeholder="generated-apps/my-app"
+                    className="w-full px-3 py-2 text-xs font-mono rounded-lg bg-slate-50 dark:bg-[#111318] border border-slate-200 dark:border-[#2a2f3b] text-slate-900 dark:text-[#eceef2] focus:outline-none focus:ring-2 focus:ring-teal-500/40 disabled:opacity-60"
+                  />
+                </div>
+              </div>
+
+              {ghError && (
+                <div className="p-3 rounded-lg border border-rose-500/30 bg-rose-500/10 text-xs text-rose-700 dark:text-rose-200">
+                  {ghError}
+                </div>
+              )}
+
+              <div className="flex items-center justify-end gap-2 pt-1">
+                <button
+                  type="button"
+                  onClick={closeGithubModal}
+                  disabled={ghImporting}
+                  className="px-3.5 py-2 text-xs font-medium rounded-lg border border-slate-200 dark:border-[#2a2f3b] text-slate-700 dark:text-[#d1d5db] hover:bg-slate-100 dark:hover:bg-[#232833] disabled:opacity-50 cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={ghImporting || !ghUrl.trim()}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium rounded-lg bg-teal-600 hover:bg-teal-500 text-white disabled:opacity-50 cursor-pointer"
+                >
+                  {ghImporting ? (
+                    <>
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      Importing…
+                    </>
+                  ) : (
+                    <>
+                      <Github className="w-3.5 h-3.5" />
+                      Import Project
+                    </>
+                  )}
+                </button>
+              </div>
+            </form>
+          </div>
         </div>
       )}
     </div>
