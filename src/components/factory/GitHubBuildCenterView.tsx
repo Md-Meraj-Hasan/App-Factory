@@ -240,6 +240,7 @@ export const GitHubBuildCenterView: React.FC<GitHubBuildCenterViewProps> = ({
               project={activeProject}
               activeRepo={selectedRepo || activeProject?.githubRepo}
               onNavigate={() => setTab('repair')}
+              onUpdateProject={onUpdateProject}
               onFixWithLog={onFixInAgent}
               onAuthLost={onAuthLost}
               onConnectGithub={onConnectGithubDevice || onConnectGithub}

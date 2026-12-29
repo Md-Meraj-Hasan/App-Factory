@@ -940,6 +940,28 @@ User Change Request:
     }
   });
 
+  function extractServerErrorDigest(rawLog: string, maxChars = 14000): string {
+    const clean = (rawLog || '').replace(/\r\n/g, '\n');
+    const lines = clean.split('\n');
+    const matchedIdx = new Set<number>();
+    const errRe = /(^\s*e:\s+|FAILURE:|BUILD FAILED|What went wrong|Execution failed for task|Unresolved reference|cannot find symbol|ERROR:\s*AAPT|error:\s*resource|Android resource linking failed|Manifest merger failed|Could not resolve|Could not find|room\.schemaLocation|kapt|ksp|FATAL EXCEPTION|FAILED$)/i;
+    for (let i = 0; i < lines.length; i++) {
+      if (errRe.test(lines[i])) {
+        for (let j = Math.max(0, i - 1); j <= Math.min(lines.length - 1, i + 3); j++) {
+          matchedIdx.add(j);
+        }
+      }
+    }
+    const digestLines = Array.from(matchedIdx)
+      .sort((a, b) => a - b)
+      .map((i) => lines[i]);
+    const digest = digestLines.join('\n').trim();
+    const tail = clean.slice(-8000);
+    if (!digest) return clean.slice(-maxChars);
+    const combined = `=== KEY ERROR LINES ===\n${digest.slice(0, 6000)}\n\n=== LOG TAIL ===\n${tail}`;
+    return combined.slice(0, maxChars);
+  }
+
   // AI Build Recovery API: analyze a real CI failure and return verified, file-scoped patches.
   // The caller must still run Gradle again; this endpoint never reports a build as successful.
   const buildRepairRequests = new Map<string, { count: number; resetAt: number }>();
@@ -948,7 +970,7 @@ User Change Request:
       const ip = req.ip || req.socket.remoteAddress || 'unknown';
       const now = Date.now();
       const current = buildRepairRequests.get(ip);
-      if (current && current.resetAt > now && current.count >= 5) {
+      if (current && current.resetAt > now && current.count >= 12) {
         res.status(429).json({ error: 'Build repair rate limit reached. Try again later.' });
         return;
       }
@@ -959,7 +981,7 @@ User Change Request:
       buildRepairRequests.set(ip, windowState);
 
       const buildLog = typeof req.body?.buildLog === 'string' ? req.body.buildLog.slice(-60000) : '';
-      const projectPath = typeof req.body?.projectPath === 'string' ? req.body.projectPath : '';
+      const projectPath = typeof req.body?.projectPath === 'string' ? req.body.projectPath.trim() : '';
       const files = req.body?.files && typeof req.body.files === 'object' && !Array.isArray(req.body.files)
         ? req.body.files as Record<string, unknown>
         : {};
@@ -970,27 +992,37 @@ User Change Request:
       const safeFiles: Record<string, string> = {};
       for (const [name, value] of Object.entries(files).slice(0, 80)) {
         if (typeof value !== 'string' || value.length > 180000) continue;
-        const clean = name.replace(/\\/g, '/');
-        if (clean.startsWith(projectPath + '/') && !clean.split('/').some((part) => part === '..') &&
-            /\.(kt|java|kts|gradle|xml|properties)$/.test(clean)) {
-          safeFiles[clean] = value;
-        }
+        const clean = name.replace(/\\/g, '/').replace(/^\/+/, '');
+        const isUnsafe = clean.split('/').some((part) => part === '..' || part === '.');
+        const isAllowedExt = /\.(kt|java|kts|gradle|xml|properties)$/.test(clean);
+        if (!clean || isUnsafe || !isAllowedExt) continue;
+        // Accept both generated-apps/<slug>/... and plain relative project paths (app/src/..., build.gradle.kts)
+        safeFiles[clean] = value;
       }
       if (Object.keys(safeFiles).length === 0) {
         res.status(400).json({ error: 'No eligible Android source files were supplied for repair.' });
         return;
       }
 
+      const logDigest = extractServerErrorDigest(buildLog, 14000);
       const ai = getGeminiClient();
-      const interaction = await ai.interactions.create({
+      let repairTimer: ReturnType<typeof setTimeout> | null = null;
+      const interactionPromise = ai.interactions.create({
         model: 'gemini-helium',
         store: false,
+        generation_config: {
+          thinking_level: 'medium',
+        },
         system_instruction: `You are the autonomous Android CI Build Recovery Engineer for Nice App Factory.
-Diagnose the supplied real Gradle/Kotlin/Java/Room/AAPT2/manifest build failure. Return ONLY minimal, correct patches to existing files.
-Rules: preserve app behavior and architecture; never delete features, tests, permissions, database data, or unrelated code; never silence errors or weaken validation; do not change dependency versions unless the log proves it is necessary.
-Room: @PrimaryKey(autoGenerate=true) must use Int or Long and SQLite INTEGER PRIMARY KEY semantics. Fix dependent DAO/query errors only when they are consequences of the root error.
-Only patch paths included in supplied files, and return complete replacement contents. If uncertain, return no patches with a clear diagnosis. Do not claim the build is fixed; Gradle must verify it.`,
-        input: `Project: ${projectPath}\nBuild failure log (latest output):\n${buildLog}\n\nAvailable project files (path => complete contents):\n${JSON.stringify(safeFiles)}`,
+Diagnose the supplied real Gradle/Kotlin/Java/Room/KSP/AAPT2/manifest/JUnit build failure. Return ONLY minimal, correct patches to existing files.
+Rules:
+- Preserve app behavior and architecture; never delete features, tests, permissions, database data, or unrelated code.
+- Never silence errors with empty catch blocks or weaken validation.
+- Check imports, ViewBinding snake_case-vs-camelCase field names, XML IDs, Kotlin 2.0 compatibility, AGP 8.5.2, Gradle 8.7, Room 2.6.1, KSP 2.0.20-1.0.25, and unit test JVM safety.
+- Room: @PrimaryKey(autoGenerate=true) must use Int or Long. Only include ksp("androidx.room:room-compiler:...") when id("com.google.devtools.ksp") plugin is applied.
+- Only patch paths that EXACTLY match keys in Available project files, and return the COMPLETE replacement content for each patched file.
+- If a file does not need changes, do NOT include it in patches. Never claim the build passed — Gradle must verify it.`,
+        input: `Project: ${projectPath}\nBuild failure log:\n${logDigest}\n\nAvailable project files (path => complete contents):\n${JSON.stringify(safeFiles)}`,
         response_format: {
           type: 'text',
           mime_type: 'application/json',
@@ -1016,15 +1048,53 @@ Only patch paths included in supplied files, and return complete replacement con
           }
         }
       });
+
+      const interaction = await Promise.race([
+        interactionPromise,
+        new Promise<never>((_, reject) => {
+          repairTimer = setTimeout(() => {
+            reject(new Error('AI build repair timed out after 55s. Please try again.'));
+          }, 55000);
+        }),
+      ]).finally(() => {
+        if (repairTimer) clearTimeout(repairTimer);
+      });
+
       const rawText = interaction.output_text?.trim();
       if (!rawText) throw new Error('AI returned an empty build-repair response.');
-      const result = JSON.parse(rawText) as { diagnosis?: string; patches?: Array<{path:string;content:string;reason:string}>; verification?: string };
-      const patches = (Array.isArray(result.patches) ? result.patches : []).filter((patch) =>
-        patch && typeof patch.path === 'string' && typeof patch.content === 'string' &&
-        Object.prototype.hasOwnProperty.call(safeFiles, patch.path) &&
-        patch.content.length <= 180000
-      );
-      res.json({ diagnosis: result.diagnosis || 'Build error analyzed.', patches, verification: result.verification || 'Re-run Gradle to verify.' });
+      const result = JSON.parse(rawText) as {
+        diagnosis?: string;
+        patches?: Array<{ path: string; content: string; reason: string }>;
+        verification?: string;
+      };
+      const prefix = projectPath + '/';
+      const patches = (Array.isArray(result.patches) ? result.patches : [])
+        .map((patch) => {
+          if (!patch || typeof patch.path !== 'string' || typeof patch.content !== 'string') return null;
+          const rawPath = patch.path.replace(/\\/g, '/').replace(/^\/+/, '');
+          const matchedKey = Object.prototype.hasOwnProperty.call(safeFiles, rawPath)
+            ? rawPath
+            : Object.prototype.hasOwnProperty.call(safeFiles, `${prefix}${rawPath}`)
+              ? `${prefix}${rawPath}`
+              : rawPath.startsWith(prefix) && Object.prototype.hasOwnProperty.call(safeFiles, rawPath.slice(prefix.length))
+                ? rawPath.slice(prefix.length)
+                : null;
+          if (!matchedKey) return null;
+          if (!patch.content.trim() || patch.content.length > 180000) return null;
+          if (patch.content === safeFiles[matchedKey]) return null;
+          return {
+            path: matchedKey,
+            content: patch.content,
+            reason: typeof patch.reason === 'string' && patch.reason.trim() ? patch.reason.trim() : 'Fixed build error',
+          };
+        })
+        .filter((p): p is { path: string; content: string; reason: string } => Boolean(p));
+
+      res.json({
+        diagnosis: result.diagnosis || 'Build error analyzed.',
+        patches,
+        verification: result.verification || 'Re-run GitHub Actions Gradle build to verify.',
+      });
     } catch (err) {
       const mapped = extractGeminiError(err);
       res.status(mapped.status).json({ error: mapped.message });
@@ -1058,8 +1128,9 @@ Only patch paths included in supplied files, and return complete replacement con
         }
       }
 
+      const digestedLog = errorLog.length > 8000 ? extractServerErrorDigest(errorLog, 12000) : errorLog;
       const textPrompt = `Build Error Log:
-${errorLog}
+${digestedLog}
 
 Target File: ${filePath || 'unknown'}
 Current File Content:
@@ -1070,9 +1141,13 @@ ${fileContent || '(No file content attached)'}${
       }`;
 
       const ai = getGeminiClient();
-      const interaction = await ai.interactions.create({
+      let singleRepairTimer: ReturnType<typeof setTimeout> | null = null;
+      const interactionPromise = ai.interactions.create({
         model: 'gemini-helium',
         store: false,
+        generation_config: {
+          thinking_level: 'medium',
+        },
         system_instruction: `You are the AI Build Repair Engine inside Nice App Factory.
 Analyze real Android build errors (Gradle, kotlinc, javac, AAPT2, Manifest merger, D8/R8) and optional temporary screenshots.
 Apply the MOBILE-EXCEL stability standards when fixing crashes, ANRs, dark-mode contrast defects, keyboard/Back bugs, temp storage leaks, or ViewBinding snake_case-vs-camelCase mismatches.
@@ -1111,6 +1186,17 @@ Identify the exact root cause, provide an impact check, and return a clean patch
             ],
           },
         },
+      });
+
+      const interaction = await Promise.race([
+        interactionPromise,
+        new Promise<never>((_, reject) => {
+          singleRepairTimer = setTimeout(() => {
+            reject(new Error('AI repair request timed out after 55s. Please try again.'));
+          }, 55000);
+        }),
+      ]).finally(() => {
+        if (singleRepairTimer) clearTimeout(singleRepairTimer);
       });
 
       const rawText = interaction.output_text?.trim();

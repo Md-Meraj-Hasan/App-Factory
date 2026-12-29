@@ -2,11 +2,12 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { AlertCircle, Check, History, Loader2, RotateCcw, ShieldCheck } from 'lucide-react';
 import { AndroidProject, RepairProposal } from '../../types/factory';
 import { generateProjectFiles } from '../../services/androidGenerator';
-import { getApiUrl, postAiJson } from '../../services/aiClient';
+import { getApiJson, getApiUrl, postAiJson } from '../../services/aiClient';
 import { buildLocalRepairResponse } from '../../services/localAgentEngine';
 import { computeLineDiff } from '../../services/workspaceDiff';
 import {
   evaluateWorkspaceAccessStatus,
+  extractErrorDigest,
   extractSurroundingCode,
   FinalBuildOutcome,
   fingerprintContent,
@@ -85,12 +86,29 @@ export const RepairView: React.FC<RepairViewProps> = ({
   onNotify,
 }) => {
   const effectiveRepo = activeRepo?.trim() || project.githubRepo?.trim() || undefined;
+  const projectSlug = useMemo(() => {
+    const raw = (project.name || '')
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, '-')
+      .replace(/^-+|-+$/g, '')
+      .slice(0, 40);
+    return /^[a-z0-9]/.test(raw) ? raw : 'android-app';
+  }, [project.name]);
+  const toRepoPath = (relPath: string) => {
+    const clean = relPath.replace(/\\/g, '/').replace(/^\/+/, '');
+    if (clean.startsWith('generated-apps/') || clean.startsWith('.github/')) return clean;
+    return `generated-apps/${projectSlug}/${clean}`;
+  };
+  const projectRef = useRef(project);
+  projectRef.current = project;
+
   const files = useMemo(() => generateProjectFiles(project), [project]);
   const [errorLog, setErrorLog] = useState('');
   const [selectedFilePath, setSelectedFilePath] = useState(
     files.find((f) => f.path.includes('MainActivity'))?.path || files[0]?.path || ''
   );
   const [isAnalyzing, setIsAnalyzing] = useState(false);
+  const [isRebuilding, setIsRebuilding] = useState(false);
   const [isFetchingLog, setIsFetchingLog] = useState(false);
   const [apiError, setApiError] = useState<string | null>(null);
   const [proposal, setProposal] = useState<RepairProposal | null>(null);
@@ -595,6 +613,120 @@ export const RepairView: React.FC<RepairViewProps> = ({
     );
   };
 
+  const rebuildOnGitHub = async (
+    targetProject: AndroidProject
+  ): Promise<{ ok: boolean; log: string; runId?: number; commitSha?: string; conclusion?: string | null; unavailable?: boolean }> => {
+    const repoToUse = effectiveRepo || ghPerms?.repo || undefined;
+    const uploadFiles = generateProjectFiles(targetProject).map((f) => ({
+      path: f.path,
+      content: f.content,
+    }));
+    const startRes = await postAiJson<{
+      ok: boolean;
+      repo: string;
+      commitSha: string;
+      projectPath: string;
+    }>(
+      '/api/cloud-build/start',
+      {
+        appName: targetProject.name,
+        projectSlug,
+        targetSdk: targetProject.targetSdk,
+        repo: repoToUse,
+        files: uploadFiles,
+      },
+      90000
+    );
+    if (!startRes.ok) {
+      const msg = startRes.fallbackToLocal ? startRes.reason : startRes.error;
+      return {
+        ok: false,
+        log: `Cloud rebuild failed to start: ${msg}`,
+        unavailable: Boolean(startRes.fallbackToLocal || /connect your github|401/i.test(msg || '')),
+      };
+    }
+
+    const commitSha = startRes.data.commitSha || '';
+    const commitPrefix = commitSha.slice(0, 7);
+    const activeRepoName = startRes.data.repo || repoToUse || '';
+    if (commitSha) setLastCommitSha(commitSha);
+
+    const pollQs = activeRepoName ? `?repo=${encodeURIComponent(activeRepoName)}` : '';
+    const deadline = Date.now() + 360000;
+    while (Date.now() < deadline) {
+      await new Promise((r) => window.setTimeout(r, 10000));
+      const statusRes = await getApiJson<{
+        configured?: boolean;
+        runs?: Array<{ id: number; status: string; conclusion: string | null; commitSha: string }>;
+      }>(`/api/cloud-build/status${pollQs}`);
+      if (!statusRes.ok) continue;
+      const runs = statusRes.data.runs || [];
+      const candidate = commitPrefix
+        ? runs.find((r) => r.commitSha && r.commitSha.startsWith(commitPrefix))
+        : runs[0];
+      if (!candidate || candidate.status !== 'completed') continue;
+
+      if (candidate.conclusion === 'success') {
+        return {
+          ok: true,
+          log: `GitHub Actions run #${candidate.id} (${commitPrefix}) PASSED.`,
+          runId: candidate.id,
+          commitSha,
+          conclusion: candidate.conclusion,
+        };
+      }
+
+      const logRes = await getApiJson<{ ok?: boolean; log?: string; logText?: string }>(
+        `/api/cloud-build/run/${candidate.id}/logs${pollQs}`
+      );
+      const rawLog = logRes.ok ? logRes.data.log || logRes.data.logText || '' : '';
+      return {
+        ok: false,
+        log: rawLog ? extractErrorDigest(rawLog, 14000) : `GitHub Actions run #${candidate.id} finished with conclusion: ${candidate.conclusion || 'failure'}.`,
+        runId: candidate.id,
+        commitSha,
+        conclusion: candidate.conclusion,
+      };
+    }
+
+    return {
+      ok: false,
+      log: `Timed out waiting for GitHub Actions run (${commitPrefix}) to finish. Check the Actions tab.`,
+      commitSha,
+      unavailable: true,
+    };
+  };
+
+  const handleManualRebuild = async () => {
+    if (isRebuilding || isAnalyzing) return;
+    setIsRebuilding(true);
+    setApiError(null);
+    try {
+      onNotify('Pushing project to GitHub Actions & waiting for build result…');
+      const res = await rebuildOnGitHub(projectRef.current);
+      if (res.ok) {
+        setBuildRepairStatus('PASS');
+        setFinalBuildStatus('SUCCESS');
+        onNotify(`APK rebuild PASSED${res.runId ? ` (run #${res.runId})` : ''}!`);
+      } else if (res.unavailable) {
+        setFinalBuildStatus('NOT VERIFIED');
+        setApiError(res.log);
+      } else {
+        setBuildRepairStatus('FAIL');
+        setFinalBuildStatus('FAILED');
+        setErrorLog(res.log);
+        if (res.runId) {
+          setFetchedRunId(String(res.runId));
+          setFetchedLogSource('GitHub Actions (rebuild)');
+          setFetchedLogTime(new Date().toISOString());
+        }
+        setApiError(`Rebuild failed${res.runId ? ` (run #${res.runId})` : ''}. Updated log loaded for the next patch.`);
+      }
+    } finally {
+      setIsRebuilding(false);
+    }
+  };
+
   const handleRunSelfRepairLoop = async () => {
     if (!errorLog.trim()) {
       setApiError('Load or paste a real build error log before starting the self-repair loop.');
@@ -610,78 +742,112 @@ export const RepairView: React.FC<RepairViewProps> = ({
     setStepTrace([]);
     setLastCommitSha(null);
 
-    // Live mutable map backing the in-app project store adapter
-    const liveOverrides: Record<string, string> = { ...project.fileOverrides };
+    // Live mutable state backing the in-app project store adapter (avoids stale closure bugs)
+    const liveOverrides: Record<string, string> = { ...(projectRef.current.fileOverrides || {}) };
+    let liveSnapshots = [...(projectRef.current.snapshots || [])];
+    const baseFiles = generateProjectFiles(projectRef.current);
     const getFileMap = () => {
       const map: Record<string, string> = {};
-      for (const f of files) map[f.path] = liveOverrides[f.path] ?? f.content;
+      for (const f of baseFiles) map[f.path] = liveOverrides[f.path] ?? f.content;
       return map;
     };
+    const getCurrentProject = (): AndroidProject => ({
+      ...projectRef.current,
+      fileOverrides: { ...liveOverrides },
+      snapshots: liveSnapshots.slice(0, 20),
+      updatedAt: new Date().toISOString(),
+    });
 
     const webAdapter = createWebWorkspaceAdapter({
-      projectName: project.name,
+      projectName: projectRef.current.name,
       getFileMap,
       writeOverride: (path, content, reason) => {
         const prevContent = getFileMap()[path] ?? '';
         liveOverrides[path] = content;
         const patchHash = fingerprintContent(content);
         const snapshot = {
-          id: `snap-${Date.now()}`,
+          id: `snap-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
           timestamp: new Date().toISOString(),
           filePath: path,
           reason: `Self-Repair (${reason}) #${patchHash}`,
           previousContent: prevContent,
           newContent: content,
         };
-        onUpdateProject({
-          ...project,
-          fileOverrides: { ...liveOverrides },
-          snapshots: [snapshot, ...project.snapshots].slice(0, 20),
-          updatedAt: new Date().toISOString(),
-        });
+        liveSnapshots = [snapshot, ...liveSnapshots].slice(0, 20);
+        const nextProject = getCurrentProject();
+        projectRef.current = nextProject;
+        onUpdateProject(nextProject);
       },
     });
 
     const ghAdapter = createGitHubRepoAdapter({
-      repo: ghPerms?.repo || undefined,
+      repo: effectiveRepo || ghPerms?.repo || undefined,
       branch: ghPerms?.defaultBranch || undefined,
       confirmWrite: confirmGitHubWrite,
     });
 
     const activeAdapter = repairTarget === 'github' ? ghAdapter : webAdapter;
     const perm = await activeAdapter.checkPermissions();
+    const canCloudRebuild = Boolean(
+      (effectiveRepo || ghPerms?.repo) && ghPerms?.connected && ghPerms.writeAccess === 'GRANTED'
+    );
 
     try {
+      let lastCloudUnavailable = false;
       const report = await runSelfRepairLoop(
         {
           canRead: async () => perm.read === 'GRANTED',
           canWrite: async () => perm.write === 'GRANTED',
-          readFile: (p) => activeAdapter.readFile(p),
+          readFile: (p) => activeAdapter.readFile(repairTarget === 'github' ? toRepoPath(p) : p),
           writeFile: async (p, c) => {
-            const w = await activeAdapter.writeFile(p, c, {
+            const targetPath = repairTarget === 'github' ? toRepoPath(p) : p;
+            const w = await activeAdapter.writeFile(targetPath, c, {
               reason: `Automated repair via Nice App Factory`,
               confirmWrite: repairTarget === 'github' ? confirmGitHubWrite : true,
             });
             if (w.ok && w.commitSha) setLastCommitSha(w.commitSha);
+            if (w.ok && repairTarget === 'github') {
+              // Keep local project overrides in sync with what was committed
+              liveOverrides[p] = c;
+              const nextProject = getCurrentProject();
+              projectRef.current = nextProject;
+              onUpdateProject(nextProject);
+            }
             return w.ok ? { ok: true } : { ok: false, error: w.error };
           },
           resolveFilePath: async (reported) => {
             if (reported) {
-              const lower = reported.toLowerCase();
-              const matched = files.find(
+              const lower = reported.toLowerCase().replace(/^generated-apps\/[^/]+\//i, '');
+              const matched = baseFiles.find(
                 (f) => f.path.toLowerCase() === lower || f.path.toLowerCase().endsWith('/' + lower)
               );
               if (matched) return matched.path;
             }
             return selectedFilePath || null;
           },
-          runBuild: async () => ({
-            ok: false,
-            log: 'Automated Gradle compilation is NOT AVAILABLE in this browser environment. Rebuild via GitHub Actions or on Android to verify.',
-          }),
+          runBuild: async () => {
+            if (!canCloudRebuild) {
+              lastCloudUnavailable = true;
+              return {
+                ok: false,
+                log: 'Cloud rebuild is NOT AVAILABLE (connect GitHub OAuth & select a builds repo to auto-rebuild after patching).',
+              };
+            }
+            const res = await rebuildOnGitHub(getCurrentProject());
+            if (res.unavailable) lastCloudUnavailable = true;
+            if (res.runId) {
+              setFetchedRunId(String(res.runId));
+              setFetchedLogSource('GitHub Actions (auto-repair)');
+              setFetchedLogTime(new Date().toISOString());
+            }
+            if (!res.ok && !res.unavailable) {
+              setErrorLog(res.log);
+            }
+            return { ok: res.ok, log: res.log };
+          },
           proposeFix: async ({ parsedLog: pl, fullLog, filePath, fileContent }) => {
             const result = await postAiJson<RepairProposal>('/api/ai/repair', {
-              errorLog: fullLog,
+              errorLog: extractErrorDigest(fullLog, 14000),
               filePath,
               fileContent,
             });
@@ -698,7 +864,7 @@ export const RepairView: React.FC<RepairViewProps> = ({
             }
             setRepairAttempts((prev) => [
               {
-                id: `att-${Date.now()}`,
+                id: `att-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
                 timestamp: new Date().toISOString(),
                 filePath,
                 errorCategory: data.errorCategory || pl.category,
@@ -713,7 +879,7 @@ export const RepairView: React.FC<RepairViewProps> = ({
           },
         },
         {
-          maxRetries: 1,
+          maxRetries: canCloudRebuild ? Math.min(Math.max(1, retryLimit), 3) : 1,
           initialBuild: { ok: false, log: errorLog.trim() },
         }
       );
@@ -721,18 +887,26 @@ export const RepairView: React.FC<RepairViewProps> = ({
       setStepTrace(report.steps);
       setSourceModification(report.access.sourceModification);
       setFileSaveVerification(report.access.fileSaveVerification);
-      // Browser cannot run Gradle directly — remain strictly honest!
-      setBuildRepairStatus('NOT RUN');
-      setFinalBuildStatus('NOT VERIFIED');
+
+      if (canCloudRebuild && !lastCloudUnavailable) {
+        setBuildRepairStatus(report.access.buildRepair);
+        setFinalBuildStatus(report.access.finalBuild);
+      } else {
+        setBuildRepairStatus('NOT RUN');
+        setFinalBuildStatus('NOT VERIFIED');
+      }
+
       if (report.stopReason === 'permission-denied') {
         setApiError(perm.reason || report.summary);
       } else if (report.stopReason === 'write-failed' || report.stopReason === 'save-verification-failed') {
         setApiError(report.summary);
+      } else if (report.access.finalBuild === 'SUCCESS' && canCloudRebuild && !lastCloudUnavailable) {
+        onNotify(`Self-repair loop PASSED! GitHub Actions APK build succeeded.`);
       } else if (report.access.fileSaveVerification === 'PASS') {
         onNotify(
-          repairTarget === 'github'
-            ? `Committed & verified patch in GitHub. Run GitHub Actions to verify the final APK.`
-            : `Saved & verified patch in In-App Project Store. Rebuild in GitHub Actions/Android to verify APK.`
+          canCloudRebuild && !lastCloudUnavailable
+            ? `Patch saved & rebuilt, but final build status is ${report.access.finalBuild}.`
+            : `Saved & verified patch in ${repairTarget === 'github' ? 'GitHub' : 'In-App Project Store'}. Connect GitHub & tap Rebuild APK to verify.`
         );
       } else {
         setApiError(report.summary);
@@ -1045,15 +1219,26 @@ export const RepairView: React.FC<RepairViewProps> = ({
               <div className="flex flex-wrap items-center gap-2">
                 <button
                   type="button"
+                  onClick={() => void handleManualRebuild()}
+                  disabled={isRebuilding || isAnalyzing || !ghPerms?.connected}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium rounded-lg border border-amber-500/50 text-amber-700 dark:text-amber-300 hover:bg-amber-500/10 disabled:opacity-50 whitespace-nowrap shrink-0 cursor-pointer"
+                  title="Push current project overrides to GitHub Actions and wait for the real APK build result"
+                >
+                  {isRebuilding && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                  {isRebuilding ? 'Rebuilding…' : 'Rebuild APK on GitHub'}
+                </button>
+                <button
+                  type="button"
                   onClick={() => void handleRunSelfRepairLoop()}
-                  disabled={isAnalyzing || !errorLog.trim()}
+                  disabled={isAnalyzing || isRebuilding || !errorLog.trim()}
                   className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium rounded-lg border border-teal-500/50 text-teal-700 dark:text-teal-300 hover:bg-teal-500/10 disabled:opacity-50 whitespace-nowrap shrink-0 cursor-pointer"
                 >
+                  {isAnalyzing && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
                   Run Self-Repair Loop
                 </button>
                 <button
                   type="submit"
-                  disabled={isAnalyzing || !errorLog.trim()}
+                  disabled={isAnalyzing || isRebuilding || !errorLog.trim()}
                   className="inline-flex items-center gap-2 px-4 py-2 text-xs font-medium text-white bg-teal-600 hover:bg-teal-500 rounded-lg disabled:opacity-50 whitespace-nowrap shrink-0 cursor-pointer"
                 >
                   {isAnalyzing && <Loader2 className="w-3.5 h-3.5 animate-spin" />}

@@ -2,11 +2,28 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { AndroidProject, ModuleId } from '../../types/factory';
 import { getApiJson, getApiUrl, postAiJson } from '../../services/aiClient';
 import { generateProjectFiles } from '../../services/androidGenerator';
+import { extractErrorDigest, fingerprintContent } from '../../services/agentRepairService';
 import { ACTION_ICONS } from '../../ui/iconRegistry';
 import { ICON_SIZES, UI_TOKENS } from '../../ui/designTokens';
 import { UniversalFileViewer } from '../universal';
 
 const SELECTED_REPO_STORAGE_KEY = 'nice_app_factory_selected_repo_v1';
+
+interface AutoFixStep {
+  attempt: number;
+  stage: string;
+  detail: string;
+  tone: 'info' | 'ok' | 'warn' | 'error';
+}
+
+function getProjectSlug(name: string): string {
+  const raw = (name || '')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 40);
+  return /^[a-z0-9]/.test(raw) ? raw : 'android-app';
+}
 
 interface CloudRun {
   id: number;
@@ -33,6 +50,7 @@ interface BuildStatusCardProps {
   project: AndroidProject;
   activeRepo?: string | null;
   onNavigate: (module: ModuleId) => void;
+  onUpdateProject?: (updated: AndroidProject) => void;
   onFixWithLog?: (logText: string) => void;
   onBuildStarted?: (repo: string) => void;
   onRepoResolved?: (repo: string) => void;
@@ -53,6 +71,7 @@ export const BuildStatusCard: React.FC<BuildStatusCardProps> = ({
   project,
   activeRepo,
   onNavigate,
+  onUpdateProject,
   onFixWithLog,
   onBuildStarted,
   onRepoResolved,
@@ -71,13 +90,30 @@ export const BuildStatusCard: React.FC<BuildStatusCardProps> = ({
   const [dispatched, setDispatched] = useState<DispatchedBuild | null>(null);
   const [elapsedSec, setElapsedSec] = useState(0);
   const [logModal, setLogModal] = useState<{ title: string; content: string } | null>(null);
+  const [isAutoFixing, setIsAutoFixing] = useState(false);
+  const [autoFixSteps, setAutoFixSteps] = useState<AutoFixStep[]>([]);
+  const [autoFixBanner, setAutoFixBanner] = useState<{ tone: 'ok' | 'error' | 'info'; text: string } | null>(null);
+  const [repairRefreshTick, setRepairRefreshTick] = useState(0);
   const pollTimerRef = useRef<number | null>(null);
   const startTimerRef = useRef<number | null>(null);
+  const autoFixCancelRef = useRef(false);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      autoFixCancelRef.current = true;
+      if (pollTimerRef.current) window.clearInterval(pollTimerRef.current);
+      if (startTimerRef.current) window.clearInterval(startTimerRef.current);
+    };
+  }, []);
 
   const effectiveRepo =
     activeRepo?.trim() || project.githubRepo?.trim() || getStoredRepo().trim() || undefined;
 
   const repairAttempts = (() => {
+    void repairRefreshTick;
     try {
       const raw = localStorage.getItem(`naf_repair_attempts_${project.id}`);
       const parsed = raw ? JSON.parse(raw) : [];
@@ -288,11 +324,421 @@ export const BuildStatusCard: React.FC<BuildStatusCardProps> = ({
     );
     const content = res.ok ? res.data.log || res.data.logText || '' : '';
     if (res.ok && content) {
-      onFixWithLog(content.slice(-12000));
+      onFixWithLog(extractErrorDigest(content, 10000));
     } else {
       onFixWithLog(
         `GitHub Actions run #${latest.id} (${latest.conclusion || latest.status}) failed on commit ${latest.commitSha.slice(0, 7)}.`
       );
+    }
+  };
+
+  const pushAutoFixStep = (step: AutoFixStep) => {
+    if (!mountedRef.current) return;
+    setAutoFixSteps((prev) => [...prev.slice(-18), step]);
+  };
+
+  const appendRepairAttemptHistory = (entry: {
+    filePath: string;
+    errorCategory: string;
+    patchHash: string;
+    status: 'proposed' | 'applied' | 'duplicate-blocked' | 'limit-reached';
+    summary: string;
+  }) => {
+    try {
+      const key = `naf_repair_attempts_${project.id}`;
+      const raw = localStorage.getItem(key);
+      const existing = raw ? JSON.parse(raw) : [];
+      const list = Array.isArray(existing) ? existing : [];
+      const next = [
+        {
+          id: `att-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+          timestamp: new Date().toISOString(),
+          screenshotAttached: false,
+          ...entry,
+        },
+        ...list,
+      ].slice(0, 30);
+      localStorage.setItem(key, JSON.stringify(next));
+      if (mountedRef.current) setRepairRefreshTick((t) => t + 1);
+    } catch {
+      // ignore storage quota errors
+    }
+  };
+
+  const handleStopAutoFix = () => {
+    autoFixCancelRef.current = true;
+    pushAutoFixStep({
+      attempt: 0,
+      stage: 'Stopping',
+      detail: 'Auto-fix loop cancelled by user. Waiting for current step to finish.',
+      tone: 'warn',
+    });
+  };
+
+  const handleAutoFixAndRebuild = async () => {
+    if (isAutoFixing || !latest || latest.conclusion !== 'failure') return;
+    if (!onUpdateProject) {
+      await handleSendToAgent();
+      return;
+    }
+
+    autoFixCancelRef.current = false;
+    setIsAutoFixing(true);
+    setAutoFixSteps([]);
+    setAutoFixBanner(null);
+    setBuildError(null);
+
+    const maxAttempts = 3;
+    const slug = getProjectSlug(project.name);
+    const projectPath = `generated-apps/${slug}`;
+    const seenPatchHashes = new Set<string>();
+    let currentProject: AndroidProject = project;
+    let currentRunId = latest.id;
+    let activeRepoName = effectiveRepo || resolvedRepo || '';
+
+    try {
+      for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+        if (autoFixCancelRef.current || !mountedRef.current) {
+          setAutoFixBanner({ tone: 'info', text: 'Auto-fix stopped by user.' });
+          return;
+        }
+
+        const queryRepo = activeRepoName ? `?repo=${encodeURIComponent(activeRepoName)}` : '';
+        pushAutoFixStep({
+          attempt,
+          stage: 'Fetch Log',
+          detail: `Reading real CI log from run #${currentRunId}…`,
+          tone: 'info',
+        });
+
+        const logRes = await getApiJson<{ ok?: boolean; log?: string; logText?: string; error?: string }>(
+          `/api/cloud-build/run/${currentRunId}/logs${queryRepo}`
+        );
+        const rawLog = logRes.ok ? logRes.data.log || logRes.data.logText || '' : '';
+        if (!logRes.ok || !rawLog.trim()) {
+          const msg = logRes.ok
+            ? 'GitHub Actions returned an empty log for this run.'
+            : logRes.fallbackToLocal
+              ? logRes.reason
+              : logRes.error;
+          if (!logRes.ok && !logRes.fallbackToLocal && /connect your github|401|auth/i.test(msg || '')) {
+            setConfigured(false);
+            onAuthLost?.();
+          }
+          pushAutoFixStep({ attempt, stage: 'Fetch Log', detail: msg || 'Failed reading CI log.', tone: 'error' });
+          setAutoFixBanner({ tone: 'error', text: `Auto-fix stopped: ${msg || 'Could not fetch CI log.'}` });
+          return;
+        }
+
+        const buildLog = extractErrorDigest(rawLog, 14000);
+        const allFiles = generateProjectFiles(currentProject);
+        const eligibleFiles: Record<string, string> = {};
+        for (const f of allFiles) {
+          if (f.path.startsWith('.github/')) continue;
+          if (!/\.(kt|java|kts|gradle|xml|properties)$/.test(f.path)) continue;
+          if (f.content.length > 180000) continue;
+          eligibleFiles[f.path] = f.content;
+          if (Object.keys(eligibleFiles).length >= 80) break;
+        }
+
+        if (autoFixCancelRef.current || !mountedRef.current) {
+          setAutoFixBanner({ tone: 'info', text: 'Auto-fix stopped by user.' });
+          return;
+        }
+
+        pushAutoFixStep({
+          attempt,
+          stage: 'AI Repair',
+          detail: `Analyzing build error across ${Object.keys(eligibleFiles).length} source files…`,
+          tone: 'info',
+        });
+
+        const repairRes = await postAiJson<{
+          diagnosis?: string;
+          patches?: Array<{ path: string; content: string; reason: string }>;
+          verification?: string;
+        }>(
+          '/api/ai/repair-build',
+          {
+            buildLog,
+            projectPath,
+            files: eligibleFiles,
+          },
+          90000
+        );
+
+        if (!repairRes.ok) {
+          const msg = repairRes.fallbackToLocal ? repairRes.reason : repairRes.error;
+          pushAutoFixStep({ attempt, stage: 'AI Repair', detail: msg || 'AI repair failed.', tone: 'error' });
+          setAutoFixBanner({ tone: 'error', text: `Auto-fix failed: ${msg || 'Repair API error.'}` });
+          return;
+        }
+
+        const patches = Array.isArray(repairRes.data.patches) ? repairRes.data.patches : [];
+        const diagnosis = repairRes.data.diagnosis || 'Analyzed build error.';
+        if (patches.length === 0) {
+          pushAutoFixStep({
+            attempt,
+            stage: 'AI Repair',
+            detail: `No changed patches returned. Diagnosis: ${diagnosis}`,
+            tone: 'warn',
+          });
+          setAutoFixBanner({
+            tone: 'error',
+            text: `AI could not generate a new source patch. ${diagnosis}`,
+          });
+          return;
+        }
+
+        // Duplicate-patch protection
+        const comboHash = fingerprintContent(
+          patches
+            .map((p) => `${p.path}:${fingerprintContent(p.content)}`)
+            .sort()
+            .join('|')
+        );
+        if (seenPatchHashes.has(comboHash)) {
+          appendRepairAttemptHistory({
+            filePath: patches[0].path,
+            errorCategory: 'auto-fix-duplicate',
+            patchHash: comboHash,
+            status: 'duplicate-blocked',
+            summary: `Blocked duplicate patch set (#${comboHash}) during auto-fix.`,
+          });
+          pushAutoFixStep({
+            attempt,
+            stage: 'Guard',
+            detail: `Blocked repeating identical patch set (#${comboHash}).`,
+            tone: 'warn',
+          });
+          setAutoFixBanner({
+            tone: 'error',
+            text: `Auto-fix stopped to avoid looping: AI repeated an identical patch (#${comboHash}).`,
+          });
+          return;
+        }
+        seenPatchHashes.add(comboHash);
+
+        // Apply patches with rollback snapshots
+        const nextOverrides = { ...(currentProject.fileOverrides || {}) };
+        const newSnapshots = [...(currentProject.snapshots || [])];
+        const validApplied: Array<{ path: string; reason: string; hash: string }> = [];
+
+        for (const patch of patches) {
+          const prev = eligibleFiles[patch.path] ?? nextOverrides[patch.path] ?? '';
+          if (!patch.content || patch.content === prev) continue;
+          const pHash = fingerprintContent(patch.content);
+          nextOverrides[patch.path] = patch.content;
+          newSnapshots.unshift({
+            id: `snap-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+            timestamp: new Date().toISOString(),
+            filePath: patch.path,
+            reason: `Auto-Fix #${attempt}: ${patch.reason} (#${pHash})`,
+            previousContent: prev,
+            newContent: patch.content,
+          });
+          validApplied.push({ path: patch.path, reason: patch.reason, hash: pHash });
+        }
+
+        if (validApplied.length === 0) {
+          pushAutoFixStep({
+            attempt,
+            stage: 'Patch',
+            detail: 'All suggested patches matched existing file contents.',
+            tone: 'warn',
+          });
+          setAutoFixBanner({
+            tone: 'error',
+            text: 'Auto-fix stopped: no file changes were actually produced.',
+          });
+          return;
+        }
+
+        currentProject = {
+          ...currentProject,
+          fileOverrides: nextOverrides,
+          snapshots: newSnapshots.slice(0, 20),
+          updatedAt: new Date().toISOString(),
+        };
+        onUpdateProject(currentProject);
+
+        for (const ap of validApplied) {
+          appendRepairAttemptHistory({
+            filePath: ap.path,
+            errorCategory: 'auto-fix',
+            patchHash: ap.hash,
+            status: 'applied',
+            summary: `[Attempt ${attempt}] ${ap.reason}`,
+          });
+        }
+
+        pushAutoFixStep({
+          attempt,
+          stage: 'Patched',
+          detail: `Saved ${validApplied.length} file(s) with rollback backup: ${validApplied.map((v) => v.path).join(', ')}`,
+          tone: 'ok',
+        });
+
+        if (autoFixCancelRef.current || !mountedRef.current) {
+          setAutoFixBanner({ tone: 'info', text: 'Patches saved. Rebuild cancelled by user.' });
+          return;
+        }
+
+        // Push patched project & trigger real GitHub Actions build
+        const uploadFiles = generateProjectFiles(currentProject).map((f) => ({
+          path: f.path,
+          content: f.content,
+        }));
+        pushAutoFixStep({
+          attempt,
+          stage: 'Rebuild',
+          detail: `Pushing ${uploadFiles.length} files & dispatching GitHub Actions…`,
+          tone: 'info',
+        });
+
+        const buildRes = await postAiJson<{
+          ok: boolean;
+          repo: string;
+          projectPath: string;
+          commitSha: string;
+          uploadedFilesCount?: number;
+          actionsUrl?: string;
+        }>(
+          '/api/cloud-build/start',
+          {
+            appName: currentProject.name,
+            projectSlug: slug,
+            targetSdk: currentProject.targetSdk,
+            repo: activeRepoName || undefined,
+            files: uploadFiles,
+          },
+          90000
+        );
+
+        if (!buildRes.ok) {
+          const msg = buildRes.fallbackToLocal ? buildRes.reason : buildRes.error;
+          if (!buildRes.fallbackToLocal && /connect your github|401/i.test(msg || '')) {
+            setConfigured(false);
+            onAuthLost?.();
+          }
+          pushAutoFixStep({ attempt, stage: 'Rebuild', detail: msg || 'Build trigger failed.', tone: 'error' });
+          setAutoFixBanner({ tone: 'error', text: `Patches saved, but rebuild failed: ${msg}` });
+          return;
+        }
+
+        const commitSha = buildRes.data.commitSha || '';
+        const commitPrefix = commitSha.slice(0, 7);
+        activeRepoName = buildRes.data.repo || activeRepoName;
+        if (activeRepoName) {
+          setResolvedRepo(activeRepoName);
+          onRepoResolved?.(activeRepoName);
+          onBuildStarted?.(activeRepoName);
+        }
+        setDispatched({
+          repo: activeRepoName,
+          commitSha,
+          projectPath: buildRes.data.projectPath || projectPath,
+          uploadedFilesCount: buildRes.data.uploadedFilesCount ?? uploadFiles.length,
+          actionsUrl: buildRes.data.actionsUrl,
+          startedAt: Date.now(),
+        });
+
+        pushAutoFixStep({
+          attempt,
+          stage: 'Polling',
+          detail: `Waiting for GitHub Actions run (${commitPrefix || 'latest'})…`,
+          tone: 'info',
+        });
+
+        // Poll every 10s up to ~6 minutes for the commit-matched run to complete
+        const deadline = Date.now() + 360000;
+        let matchedRun: CloudRun | null = null;
+        while (Date.now() < deadline) {
+          await new Promise((r) => window.setTimeout(r, 10000));
+          if (autoFixCancelRef.current || !mountedRef.current) {
+            setAutoFixBanner({ tone: 'info', text: `Build ${commitPrefix} is running on GitHub Actions. Auto-fix stopped watching.` });
+            return;
+          }
+          const pollQs = activeRepoName ? `?repo=${encodeURIComponent(activeRepoName)}` : '';
+          const statusRes = await getApiJson<{ configured: boolean; repo?: string; runs: CloudRun[] }>(
+            `/api/cloud-build/status${pollQs}`
+          );
+          if (!statusRes.ok) continue;
+          const nextRuns = statusRes.data.runs || [];
+          if (mountedRef.current) setRuns(nextRuns);
+          const candidate = commitPrefix
+            ? nextRuns.find((r) => r.commitSha && r.commitSha.startsWith(commitPrefix))
+            : nextRuns[0];
+          if (candidate) {
+            matchedRun = candidate;
+            if (mountedRef.current) setDispatched(null);
+            if (candidate.status === 'completed') break;
+          }
+        }
+
+        if (!matchedRun || matchedRun.status !== 'completed') {
+          pushAutoFixStep({
+            attempt,
+            stage: 'Polling',
+            detail: 'Timed out waiting for GitHub Actions to finish (check Actions tab).',
+            tone: 'warn',
+          });
+          setAutoFixBanner({
+            tone: 'info',
+            text: `Rebuild (${commitPrefix}) is still running on GitHub Actions. Status will keep updating automatically.`,
+          });
+          return;
+        }
+
+        if (matchedRun.conclusion === 'success') {
+          pushAutoFixStep({
+            attempt,
+            stage: 'Verified',
+            detail: `GitHub Actions run #${matchedRun.id} (${commitPrefix}) PASSED!`,
+            tone: 'ok',
+          });
+          setAutoFixBanner({
+            tone: 'ok',
+            text: `Auto-fix verified! APK build passed on attempt ${attempt}/${maxAttempts} (${commitPrefix}).`,
+          });
+          onNotify(`Auto-fix succeeded! APK ready from run #${matchedRun.id}.`);
+          return;
+        }
+
+        if (matchedRun.conclusion === 'cancelled') {
+          pushAutoFixStep({
+            attempt,
+            stage: 'Cancelled',
+            detail: `GitHub Actions run #${matchedRun.id} was cancelled.`,
+            tone: 'warn',
+          });
+          setAutoFixBanner({ tone: 'info', text: `Run #${matchedRun.id} was cancelled on GitHub Actions.` });
+          return;
+        }
+
+        // Build failed again — prepare next iteration with the new run's real log
+        currentRunId = matchedRun.id;
+        pushAutoFixStep({
+          attempt,
+          stage: 'Result',
+          detail:
+            attempt < maxAttempts
+              ? `Run #${matchedRun.id} still failed (${matchedRun.conclusion}). Retrying with new log…`
+              : `Run #${matchedRun.id} failed on final attempt ${attempt}/${maxAttempts}.`,
+          tone: 'error',
+        });
+      }
+
+      setAutoFixBanner({
+        tone: 'error',
+        text: `Auto-fix reached ${maxAttempts} attempts and the latest build still failed. Inspect Logs or open Log & Patch Repair.`,
+      });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Unexpected auto-fix error.';
+      pushAutoFixStep({ attempt: 0, stage: 'Error', detail: msg, tone: 'error' });
+      setAutoFixBanner({ tone: 'error', text: `Auto-fix error: ${msg}` });
+    } finally {
+      if (mountedRef.current) setIsAutoFixing(false);
     }
   };
 
@@ -447,9 +893,33 @@ export const BuildStatusCard: React.FC<BuildStatusCardProps> = ({
               </a>
             )}
 
+            {latest?.conclusion === 'failure' && configured !== false && onUpdateProject && !isAutoFixing && (
+              <button
+                type="button"
+                onClick={() => void handleAutoFixAndRebuild()}
+                disabled={startingBuild}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg bg-amber-600 hover:bg-amber-500 text-white disabled:opacity-50 whitespace-nowrap shrink-0 cursor-pointer"
+                title="Automatically fetch failed CI log, apply AI patches with backup, push to GitHub, and rebuild APK (up to 3 attempts)"
+              >
+                <RepairIcon className={ICON_SIZES.xs} />
+                <span>Auto-Fix &amp; Rebuild</span>
+              </button>
+            )}
+
+            {isAutoFixing && (
+              <button
+                type="button"
+                onClick={handleStopAutoFix}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg border border-rose-500/50 text-rose-700 dark:text-rose-300 hover:bg-rose-500/10 whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                <span>Stop Auto-Fix</span>
+              </button>
+            )}
+
             <button
               type="button"
               onClick={() => void handleSendToAgent()}
+              disabled={isAutoFixing}
               className={UI_TOKENS.btnSecondary}
             >
               <RepairIcon className={ICON_SIZES.xs} />
@@ -486,6 +956,50 @@ export const BuildStatusCard: React.FC<BuildStatusCardProps> = ({
         {!buildError && statusError && (
           <div className="rounded-lg border border-amber-500/35 bg-amber-500/10 px-3 py-2 text-[11.5px] text-amber-800 dark:text-amber-200">
             {statusError}
+          </div>
+        )}
+
+        {autoFixBanner && (
+          <div
+            className={`rounded-lg px-3 py-2 text-[11.5px] border ${
+              autoFixBanner.tone === 'ok'
+                ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-800 dark:text-emerald-200'
+                : autoFixBanner.tone === 'error'
+                  ? 'border-red-500/35 bg-red-500/10 text-red-700 dark:text-red-300'
+                  : 'border-teal-500/35 bg-teal-500/10 text-teal-800 dark:text-teal-200'
+            }`}
+          >
+            {autoFixBanner.text}
+          </div>
+        )}
+
+        {autoFixSteps.length > 0 && (
+          <div className="rounded-lg border border-slate-200 dark:border-[#2a2f3b] bg-slate-50/70 dark:bg-[#11141a] px-3 py-2 space-y-1 font-mono text-[10.5px]">
+            <div className="font-semibold text-slate-700 dark:text-slate-200 flex items-center justify-between">
+              <span>Auto-Fix &amp; Rebuild Trace</span>
+              {isAutoFixing && <span className="text-amber-600 dark:text-amber-400">Running…</span>}
+            </div>
+            {autoFixSteps.map((st, idx) => (
+              <div key={idx} className="flex items-start gap-1.5">
+                <span
+                  className={
+                    st.tone === 'ok'
+                      ? 'text-emerald-600 dark:text-emerald-400'
+                      : st.tone === 'error'
+                        ? 'text-rose-600 dark:text-rose-400'
+                        : st.tone === 'warn'
+                          ? 'text-amber-600 dark:text-amber-400'
+                          : 'text-teal-600 dark:text-teal-400'
+                  }
+                >
+                  {st.tone === 'ok' ? '✓' : st.tone === 'error' ? '✕' : st.tone === 'warn' ? '!' : '•'}
+                </span>
+                <span className="text-slate-700 dark:text-slate-300 break-words">
+                  {st.attempt > 0 ? `[#${st.attempt}] ` : ''}
+                  <strong>{st.stage}:</strong> {st.detail}
+                </span>
+              </div>
+            ))}
           </div>
         )}
       </div>

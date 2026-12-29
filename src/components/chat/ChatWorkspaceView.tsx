@@ -18,6 +18,7 @@ import {
   buildLocalAgentResponse,
 } from '../../services/localAgentEngine';
 import { generateProjectFiles } from '../../services/androidGenerator';
+import { extractErrorDigest, parseDiagnosticLog } from '../../services/agentRepairService';
 import {
   attachFileToTempSession,
   clearTempSessionAndVerify,
@@ -126,6 +127,18 @@ async function prepareScreenshotForAi(
   }
 }
 
+function normalizePatchPath(rawPath: string): string | null {
+  const cleaned = (rawPath || '')
+    .trim()
+    .replace(/\\/g, '/')
+    .replace(/^generated-apps\/[^/]+\//i, '')
+    .replace(/^\/+/, '');
+  if (!cleaned || cleaned.includes('..') || /^[a-zA-Z]:/.test(cleaned)) {
+    return null;
+  }
+  return cleaned;
+}
+
 /** Pick relevant generated source files so screenshot/log fixes can produce exact Kotlin/XML/Gradle patches. */
 function selectRelevantSourceFiles(
   project: AndroidProject | null,
@@ -134,18 +147,27 @@ function selectRelevantSourceFiles(
   if (!project) return [];
   const all = generateProjectFiles(project);
   const lower = promptAndLog.toLowerCase();
+  const parsed = parseDiagnosticLog(promptAndLog);
+  const diagPath = parsed.filePath ? normalizePatchPath(parsed.filePath)?.toLowerCase() || '' : '';
+  const diagBase = diagPath ? diagPath.split('/').pop() || '' : '';
 
   const scored = all
     .map((f) => {
-      const pLower = f.path.toLowerCase();
+      const pLower = f.path.toLowerCase().replace(/^generated-apps\/[^/]+\//i, '').replace(/^\/+/, '');
       const base = pLower.split('/').pop() || pLower;
       let score = 0;
+      if (diagPath && (pLower === diagPath || pLower.endsWith('/' + diagPath) || diagPath.endsWith('/' + pLower))) {
+        score += 500;
+      } else if (diagBase && base === diagBase) {
+        score += 200;
+      }
       if (base && lower.includes(base)) score += 100;
       if (base.replace(/\.(kt|java|xml|kts)$/, '') && lower.includes(base.replace(/\.(kt|java|xml|kts)$/, ''))) {
         score += 40;
       }
       if (pLower.endsWith('androidmanifest.xml')) score += 20;
       if (pLower.endsWith('app/build.gradle.kts')) score += 18;
+      if (pLower.endsWith('build.gradle.kts') || pLower.endsWith('settings.gradle.kts')) score += 14;
       if (pLower.includes('mainactivity.')) score += 15;
       if (pLower.includes('/layout/activity_')) score += 10;
       if (project.fileOverrides && project.fileOverrides[f.path]) score += 25;
@@ -154,7 +176,7 @@ function selectRelevantSourceFiles(
     })
     .filter((entry) => entry.score > 0 && entry.file.content.length <= 28000)
     .sort((a, b) => b.score - a.score)
-    .slice(0, 6);
+    .slice(0, 8);
 
   return scored.map((entry) => ({
     path: entry.file.path,
@@ -209,7 +231,10 @@ function mapSpecToProject(
   if (Array.isArray(filePatches)) {
     for (const patch of filePatches) {
       if (patch?.path && typeof patch.content === 'string') {
-        nextOverrides[patch.path] = patch.content;
+        const normalized = normalizePatchPath(patch.path);
+        if (normalized) {
+          nextOverrides[normalized] = patch.content;
+        }
       }
     }
   }
@@ -331,7 +356,7 @@ export const ChatWorkspaceView: React.FC<ChatWorkspaceViewProps> = ({
     setAiMode('apk-fix');
     onChangeMode('apk-fix');
     if (pendingFixLog.trim()) {
-      setInput(`Fix this APK build error:\n\n${pendingFixLog.trim().slice(0, 6000)}`);
+      setInput(`Fix this APK build error:\n\n${extractErrorDigest(pendingFixLog.trim(), 8000)}`);
     } else {
       setInput('Analyze the attached APK screenshot and fix all visible errors, GUI defects, tool issues, or logic bugs.');
     }
@@ -1008,12 +1033,13 @@ export const ChatWorkspaceView: React.FC<ChatWorkspaceViewProps> = ({
             <BuildStatusCard
               project={activeProject}
               onNavigate={() => onOpenBuildCenter()}
+              onUpdateProject={onUpdateProject}
               onFixWithLog={(logText) => {
                 setAiMode('apk-fix');
                 onChangeMode('apk-fix');
                 setInput(
                   logText
-                    ? `Fix this APK build error:\n\n${logText.slice(0, 6000)}`
+                    ? `Fix this APK build error:\n\n${extractErrorDigest(logText, 8000)}`
                     : 'Analyze the attached APK screenshot and fix the error, GUI, tool, or logic issue.'
                 );
                 textareaRef.current?.focus();

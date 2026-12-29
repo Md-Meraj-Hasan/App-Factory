@@ -129,6 +129,34 @@ export interface ParsedDiagnosticLog {
   rawLineCount: number;
 }
 
+export function extractErrorDigest(rawLog: string, maxChars = 10000): string {
+  const normalized = (rawLog || '').replace(/\r\n/g, '\n');
+  if (normalized.length <= maxChars) return normalized;
+  const lines = normalized.split('\n');
+  const keep = new Set<number>();
+  const errRe =
+    /(^\s*e:\s+|:\d+:\s*error:|FAILURE:|BUILD FAILED|What went wrong|Execution failed for task|Unresolved reference|cannot find symbol|ERROR:\s*AAPT|error:\s*resource|Android resource linking failed|Manifest merger failed|Could not resolve|Could not find|Failed to resolve|room\.schemaLocation|FATAL EXCEPTION|FAILED$)/i;
+  for (let i = 0; i < lines.length; i++) {
+    if (errRe.test(lines[i])) {
+      for (let j = Math.max(0, i - 1); j <= Math.min(lines.length - 1, i + 3); j++) {
+        keep.add(j);
+      }
+    }
+  }
+  const digest = Array.from(keep)
+    .sort((a, b) => a - b)
+    .map((i) => lines[i])
+    .join('\n')
+    .trim();
+  const tailBudget = Math.floor(maxChars * 0.55);
+  const digestBudget = Math.max(1000, maxChars - tailBudget - 80);
+  if (!digest) return normalized.slice(-maxChars);
+  return `=== KEY ERROR LINES ===\n${digest.slice(0, digestBudget)}\n\n=== LOG TAIL ===\n${normalized.slice(-tailBudget)}`.slice(
+    0,
+    maxChars
+  );
+}
+
 export function parseDiagnosticLog(rawLog: string): ParsedDiagnosticLog {
   const normalized = (rawLog || '').replace(/\r\n/g, '\n');
   const lines = normalized.split('\n');
@@ -154,19 +182,28 @@ export function parseDiagnosticLog(rawLog: string): ParsedDiagnosticLog {
     const trimmed = p.trim().replace(/^file:\/\/\/?/i, '').replace(/\\/g, '/');
     const appMatch = trimmed.match(/(?:^|\/)(app\/src\/.+)$/);
     if (appMatch) return appMatch[1];
+    const gradleMatch = trimmed.match(/(?:^|\/)((?:app\/)?(?:build|settings)\.gradle(?:\.kts)?)$/);
+    if (gradleMatch) return gradleMatch[1];
     const srcMatch = trimmed.match(/(?:^|\/)(src\/.+)$/);
     if (srcMatch) return srcMatch[1];
-    return trimmed.replace(/^\/+/, '');
+    return trimmed.replace(/^generated-apps\/[^/]+\//i, '').replace(/^\/+/, '');
+  };
+
+  let best: { priority: number; result: ParsedDiagnosticLog } | null = null;
+  const record = (priority: number, result: ParsedDiagnosticLog) => {
+    if (!best || priority < best.priority) {
+      best = { priority, result };
+    }
   };
 
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i];
 
-    // 1) Kotlin compiler: e: file:///.../Foo.kt:12:5 Unresolved reference: bar
-    const ktMatch = line.match(/^\s*e:\s+(?:file:\/\/\/?)?([^\s:]+\.kts?):(\d+)(?::(\d+))?\s+(.+)$/i);
+    // 1) Kotlin compiler: e: file:///.../Foo.kt:12:5 Unresolved reference: bar (highest priority)
+    const ktMatch = line.match(/^\s*(?:\d{4}-\d{2}-\d{2}T[\d:.]+Z\s+)?e:\s+(?:file:\/\/\/?)?([^\s:]+\.kts?):(\d+)(?::(\d+))?\s+(.+)$/i);
     if (ktMatch) {
       const msg = ktMatch[4].trim();
-      return {
+      record(1, {
         hasError: true,
         category: 'kotlin-compiler',
         firstError: msg,
@@ -174,18 +211,19 @@ export function parseDiagnosticLog(rawLog: string): ParsedDiagnosticLog {
         line: Number(ktMatch[2]),
         column: ktMatch[3] ? Number(ktMatch[3]) : null,
         rootCauseHint: /unresolved reference/i.test(msg)
-          ? 'Missing import, renamed symbol, or mismatched XML view ID.'
+          ? 'Missing import, renamed symbol, KSP plugin mismatch, or mismatched XML view ID.'
           : 'Kotlin compilation error at the reported file and line.',
         excerpt: pickExcerpt(i),
         rawLineCount,
-      };
+      });
+      continue;
     }
 
     // 2) Java compiler: Foo.java:42: error: cannot find symbol
-    const javaMatch = line.match(/^\s*([^\s:]+\.java):(\d+):\s*error:\s*(.+)$/i);
+    const javaMatch = line.match(/^\s*(?:\d{4}-\d{2}-\d{2}T[\d:.]+Z\s+)?([^\s:]+\.java):(\d+):\s*error:\s*(.+)$/i);
     if (javaMatch) {
       const msg = javaMatch[3].trim();
-      return {
+      record(1, {
         hasError: true,
         category: 'java-compiler',
         firstError: msg,
@@ -197,13 +235,14 @@ export function parseDiagnosticLog(rawLog: string): ParsedDiagnosticLog {
           : 'Java compilation error at the reported file and line.',
         excerpt: pickExcerpt(i),
         rawLineCount,
-      };
+      });
+      continue;
     }
 
-    // 3) TypeScript compiler: src/math.ts(4,12): error TS2322: Type 'string' is not assignable to type 'number'.
+    // 3) TypeScript compiler
     const tsMatch = line.match(/^\s*([^\s(]+\.(?:ts|tsx|js|jsx))\((\d+),(\d+)\):\s*error\s+(TS\d+):\s*(.+)$/i);
     if (tsMatch) {
-      return {
+      record(1, {
         hasError: true,
         category: 'typescript-compiler',
         firstError: `${tsMatch[4]}: ${tsMatch[5].trim()}`,
@@ -213,13 +252,13 @@ export function parseDiagnosticLog(rawLog: string): ParsedDiagnosticLog {
         rootCauseHint: `TypeScript diagnostic ${tsMatch[4]} in ${cleanFilePath(tsMatch[1])}.`,
         excerpt: pickExcerpt(i),
         rawLineCount,
-      };
+      });
+      continue;
     }
 
-    // 4) Alternative TS / Node stack format: src/math.ts:4:12 - error TS2322: ...
     const tsAlt = line.match(/^\s*([^\s:]+\.(?:ts|tsx|js|jsx)):(\d+):(\d+)\s*-\s*error\s+(TS\d+):\s*(.+)$/i);
     if (tsAlt) {
-      return {
+      record(1, {
         hasError: true,
         category: 'typescript-compiler',
         filePath: cleanFilePath(tsAlt[1]),
@@ -229,13 +268,14 @@ export function parseDiagnosticLog(rawLog: string): ParsedDiagnosticLog {
         rootCauseHint: `TypeScript diagnostic ${tsAlt[4]} in ${cleanFilePath(tsAlt[1])}.`,
         excerpt: pickExcerpt(i),
         rawLineCount,
-      };
+      });
+      continue;
     }
 
-    // 5) AAPT2 / Android resource error
+    // 4) AAPT2 / Android resource error
     if (/ERROR:\s*AAPT:|error:\s*resource\s+\S+\s+not found|Android resource linking failed/i.test(line)) {
       const fileRef = line.match(/([^\s:]+\.xml):(\d+)/i);
-      return {
+      record(2, {
         hasError: true,
         category: 'aapt2-resource',
         firstError: line.trim(),
@@ -245,12 +285,13 @@ export function parseDiagnosticLog(rawLog: string): ParsedDiagnosticLog {
         rootCauseHint: 'Missing or invalid Android XML resource reference (color, string, drawable, layout, or id).',
         excerpt: pickExcerpt(i),
         rawLineCount,
-      };
+      });
+      continue;
     }
 
-    // 6) Manifest merger failure
+    // 5) Manifest merger failure
     if (/Manifest merger failed/i.test(line)) {
-      return {
+      record(2, {
         hasError: true,
         category: 'manifest-merger',
         firstError: line.trim(),
@@ -260,12 +301,13 @@ export function parseDiagnosticLog(rawLog: string): ParsedDiagnosticLog {
         rootCauseHint: 'Conflicting or missing attribute in AndroidManifest.xml (e.g. android:exported on API 31+).',
         excerpt: pickExcerpt(i),
         rawLineCount,
-      };
+      });
+      continue;
     }
 
-    // 7) Gradle dependency resolution
+    // 6) Gradle dependency resolution
     if (/Could not resolve\s+|Could not find\s+|Failed to resolve:/i.test(line)) {
-      return {
+      record(3, {
         hasError: true,
         category: 'dependency-resolution',
         firstError: line.trim(),
@@ -275,7 +317,24 @@ export function parseDiagnosticLog(rawLog: string): ParsedDiagnosticLog {
         rootCauseHint: 'Missing Maven repository, invalid artifact coordinate, or network failure during dependency resolution.',
         excerpt: pickExcerpt(i),
         rawLineCount,
-      };
+      });
+      continue;
+    }
+
+    // 7) Gradle build.gradle.kts / script unresolved reference
+    if (/Unresolved reference:\s*(ksp|room|viewBinding|compileSdk|targetSdk)/i.test(line)) {
+      record(2, {
+        hasError: true,
+        category: 'gradle-build',
+        firstError: line.trim(),
+        filePath: 'app/build.gradle.kts',
+        line: null,
+        column: null,
+        rootCauseHint: 'Gradle plugin or DSL configuration mismatch in app/build.gradle.kts.',
+        excerpt: pickExcerpt(i),
+        rawLineCount,
+      });
+      continue;
     }
 
     // 8) Android runtime crash / stack trace
@@ -290,7 +349,7 @@ export function parseDiagnosticLog(rawLog: string): ParsedDiagnosticLog {
           break;
         }
       }
-      return {
+      record(3, {
         hasError: true,
         category: 'android-crash',
         firstError: lines[i + 1]?.trim() || line.trim(),
@@ -300,12 +359,13 @@ export function parseDiagnosticLog(rawLog: string): ParsedDiagnosticLog {
         rootCauseHint: 'Runtime exception captured in Android crash stack trace.',
         excerpt: pickExcerpt(i),
         rawLineCount,
-      };
+      });
+      continue;
     }
 
     // 9) Offline inference server errors
     if (/(?:ollama|llama\.cpp|llama-server).*(?:error|failed|not found|http\s+[45]\d\d|econnrefused|timeout)/i.test(line)) {
-      return {
+      record(4, {
         hasError: true,
         category: 'offline-inference',
         firstError: line.trim(),
@@ -315,43 +375,31 @@ export function parseDiagnosticLog(rawLog: string): ParsedDiagnosticLog {
         rootCauseHint: 'Local inference server is unreachable, returned an HTTP error, or lacks the requested model.',
         excerpt: pickExcerpt(i),
         rawLineCount,
-      };
+      });
+      continue;
     }
 
-    // 10) GitHub Actions annotation
-    if (/^\s*##\[error\]/i.test(line)) {
-      return {
-        hasError: true,
-        category: 'github-actions',
-        firstError: line.replace(/^\s*##\[error\]/i, '').trim(),
-        filePath: null,
-        line: null,
-        column: null,
-        rootCauseHint: 'GitHub Actions workflow step failed.',
-        excerpt: pickExcerpt(i),
-        rawLineCount,
-      };
-    }
-
-    // 11) Generic Gradle task failure
+    // 10) Generic Gradle task failure (include next > cause line if present)
     if (/Execution failed for task\s+'/i.test(line)) {
-      return {
+      const nextCause = lines[i + 1]?.trim()?.startsWith('>') ? ` ${lines[i + 1].trim()}` : '';
+      record(5, {
         hasError: true,
         category: 'gradle-build',
-        firstError: line.trim(),
+        firstError: `${line.trim()}${nextCause}`,
         filePath: null,
         line: null,
         column: null,
         rootCauseHint: 'Gradle task failed; inspect lines immediately above/below for the root compiler or packaging error.',
         excerpt: pickExcerpt(i),
         rawLineCount,
-      };
+      });
+      continue;
     }
 
-    // 12) Backend / Node uncaught error with stack location
+    // 11) Backend / Node uncaught error
     if (/\b(?:TypeError|ReferenceError|SyntaxError|Error):\s+/.test(line)) {
       const nextFrame = lines[i + 1]?.match(/\(([^\s():]+\.(?:ts|tsx|js|mjs|cjs)):(\d+):(\d+)\)/);
-      return {
+      record(6, {
         hasError: true,
         category: 'backend-server',
         firstError: line.trim(),
@@ -361,9 +409,27 @@ export function parseDiagnosticLog(rawLog: string): ParsedDiagnosticLog {
         rootCauseHint: 'Backend server or JavaScript/TypeScript runtime error.',
         excerpt: pickExcerpt(i),
         rawLineCount,
-      };
+      });
+      continue;
+    }
+
+    // 12) GitHub Actions annotation (lowest priority — often just "Process completed with exit code 1")
+    if (/^\s*##\[error\]/i.test(line)) {
+      record(7, {
+        hasError: true,
+        category: 'github-actions',
+        firstError: line.replace(/^\s*##\[error\]/i, '').trim(),
+        filePath: null,
+        line: null,
+        column: null,
+        rootCauseHint: 'GitHub Actions workflow step failed.',
+        excerpt: pickExcerpt(i),
+        rawLineCount,
+      });
     }
   }
+
+  if (best) return (best as { priority: number; result: ParsedDiagnosticLog }).result;
 
   return {
     hasError: false,
@@ -373,7 +439,7 @@ export function parseDiagnosticLog(rawLog: string): ParsedDiagnosticLog {
     line: null,
     column: null,
     rootCauseHint: 'No recognized compiler, build, server, or crash error pattern found in the supplied log.',
-    excerpt: lines.slice(0, 6).join('\n'),
+    excerpt: lines.slice(-10).join('\n'),
     rawLineCount,
   };
 }
