@@ -50,7 +50,8 @@ export function getProjectSlug(name: string): string {
     .toLowerCase()
     .replace(/[^a-z0-9]+/g, '-')
     .replace(/^-+|-+$/g, '')
-    .slice(0, 40);
+    .slice(0, 40)
+    .replace(/-+$/g, '');
   return /^[a-z0-9]/.test(raw) ? raw : 'android-app';
 }
 

@@ -36,8 +36,8 @@ jobs:
             echo "ERROR: Invalid project_path: $PROJECT_PATH" | tee -a build-diagnostics/validation.log
             exit 1
           fi
-          if [ ! -f "$PROJECT_PATH/build.gradle.kts" ]; then
-            echo "ERROR: build.gradle.kts not found in $PROJECT_PATH" | tee -a build-diagnostics/validation.log
+          if [ ! -f "$PROJECT_PATH/build.gradle.kts" ] && [ ! -f "$PROJECT_PATH/build.gradle" ]; then
+            echo "ERROR: build.gradle.kts or build.gradle not found in $PROJECT_PATH" | tee -a build-diagnostics/validation.log
             exit 1
           fi
           echo "Validated project path: $PROJECT_PATH" | tee build-diagnostics/validation.log

@@ -2948,16 +2948,21 @@ function generateManifestXml(project: AndroidProject): string {
   const permLines = permLinesArr.join('\n');
 
   const { byIndex } = buildScreenClassMap(project);
-  const extraActivities = project.screens
-    .slice(1)
-    .map((_, idx) => {
-      const className = byIndex[idx + 1];
-      return `        <activity android:name=".${className}" android:exported="false" />`;
-    })
-    .join('\n');
+  // Java generator emits MainActivity.java + TempAttachmentManager.java only; skip Kotlin-only classes in manifest.
+  const isKotlin = project.language !== 'java';
+  const extraActivities = isKotlin
+    ? project.screens
+        .slice(1)
+        .map((_, idx) => {
+          const className = byIndex[idx + 1];
+          return `        <activity android:name=".${className}" android:exported="false" />`;
+        })
+        .join('\n')
+    : '';
 
-  const mediaService = project.plugins.includes('media3')
-    ? `
+  const mediaService =
+    isKotlin && project.plugins.includes('media3')
+      ? `
         <service
             android:name=".service.PlaybackService"
             android:foregroundServiceType="mediaPlayback"
@@ -2966,7 +2971,7 @@ function generateManifestXml(project: AndroidProject): string {
                 <action android:name="androidx.media3.session.MediaSessionService" />
             </intent-filter>
         </service>`
-    : '';
+      : '';
 
   return `<?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">

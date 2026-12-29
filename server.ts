@@ -2316,7 +2316,7 @@ ${prompt}`;
 
     const rawName = typeof req.body?.appName === 'string' ? req.body.appName.trim() : '';
     const rawSlug = typeof req.body?.projectSlug === 'string' ? req.body.projectSlug.trim().toLowerCase() : '';
-    const safeSlug = rawSlug.replace(/[^a-z0-9-]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 40);
+    const safeSlug = rawSlug.replace(/[^a-z0-9-]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 40).replace(/-+$/g, '');
     const targetSdkNum = Number(req.body?.targetSdk);
     const targetSdk =
       Number.isInteger(targetSdkNum) && targetSdkNum >= 24 && targetSdkNum <= 36 ? targetSdkNum : 35;
@@ -2343,8 +2343,8 @@ ${prompt}`;
       }
       files.push({ path: fPath, content: fContent });
     }
-    if (!files.some((f) => f.path === 'build.gradle.kts')) {
-      res.status(400).json({ error: 'Project is missing build.gradle.kts.' });
+    if (!files.some((f) => f.path === 'build.gradle.kts' || f.path === 'build.gradle')) {
+      res.status(400).json({ error: 'Project is missing build.gradle.kts or build.gradle.' });
       return;
     }
 

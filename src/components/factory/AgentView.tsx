@@ -372,13 +372,17 @@ export const AgentView: React.FC<AgentViewProps> = ({
         repo: string;
         projectPath: string;
         actionsUrl: string;
-      }>('/api/cloud-build/start', {
-        appName: activeProject.name,
-        projectSlug: slug,
-        targetSdk: activeProject.targetSdk,
-        repo: githubAuth.defaultRepo || undefined,
-        files,
-      });
+      }>(
+        '/api/cloud-build/start',
+        {
+          appName: activeProject.name,
+          projectSlug: slug,
+          targetSdk: activeProject.targetSdk,
+          repo: githubAuth.defaultRepo || undefined,
+          files,
+        },
+        90000
+      );
 
       if (res.ok) {
         setGithubAuth((prev) => ({ ...prev, defaultRepo: res.data.repo }));
