@@ -16,6 +16,7 @@ export interface AndroidBuildFailureDiagnosis {
   confidence: 'high' | 'medium' | 'low';
   evidence: string[];
   recommendedChecks: string[];
+  relatedFailures: Array<{ category: AndroidBuildFailureCategory; evidence: string[] }>;
   requiresSourceInspection: true;
 }
 
@@ -90,6 +91,7 @@ export function diagnoseAndroidBuildFailure(log: string): AndroidBuildFailureDia
       confidence: 'low',
       evidence: useful.length ? useful : lines.slice(-5),
       recommendedChecks: ['Inspect the first underlying error, not only the final BUILD FAILED summary.', 'Review the complete Gradle --stacktrace output and relevant source/configuration files before editing.'],
+      relatedFailures: [],
       requiresSourceInspection: true,
     };
   }
@@ -100,7 +102,17 @@ export function diagnoseAndroidBuildFailure(log: string): AndroidBuildFailureDia
     category: best.rule.category,
     confidence: best.evidence.length >= 3 ? 'high' : matches.length > 1 ? 'medium' : 'high',
     evidence: best.evidence,
-    recommendedChecks: best.rule.checks,
+    recommendedChecks: [
+      ...best.rule.checks,
+      ...matches.slice(1, 4).flatMap(({ rule, evidence }) => [
+        `Also inspect ${rule.category}: ${evidence[0]}`,
+        ...rule.checks.slice(0, 1),
+      ]),
+    ].slice(0, 8),
+    relatedFailures: matches.slice(1, 5).map(({ rule, evidence }) => ({
+      category: rule.category,
+      evidence,
+    })),
     requiresSourceInspection: true,
   };
 }
