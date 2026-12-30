@@ -795,17 +795,40 @@ export function useCloudBuildWorkflow({
         }
 
         if (matchedRun.conclusion === 'success') {
+          const apkArtifact = matchedRun.artifacts?.find(
+            (artifact) => /apk/i.test(artifact.name) && artifact.sizeInBytes > 0
+          );
+          const diagnosticsArtifact = matchedRun.artifacts?.find(
+            (artifact) => /diagnostics/i.test(artifact.name) && artifact.sizeInBytes > 0
+          );
+          if (!apkArtifact || !diagnosticsArtifact) {
+            const missing = [
+              !apkArtifact ? 'non-empty APK artifact' : '',
+              !diagnosticsArtifact ? 'verification diagnostics artifact' : '',
+            ].filter(Boolean).join(' and ');
+            pushAutoFixStep({
+              attempt,
+              stage: 'Verification',
+              detail: `Workflow reported success, but the ${missing} is missing. Build is not accepted as verified.`,
+              tone: 'error',
+            });
+            setAutoFixBanner({
+              tone: 'error',
+              text: `Auto-fix blocked: GitHub Actions reported success but did not publish the ${missing}. Check the workflow artifacts before trusting this APK.`,
+            });
+            return;
+          }
           pushAutoFixStep({
             attempt,
             stage: 'Verified',
-            detail: `GitHub Actions run #${matchedRun.id} (${commitPrefix}) PASSED!`,
+            detail: `Run #${matchedRun.id} passed and published APK artifact (${apkArtifact.sizeInBytes} bytes) plus verification diagnostics.`,
             tone: 'ok',
           });
           setAutoFixBanner({
             tone: 'ok',
-            text: `Auto-fix verified! APK build passed on attempt ${attempt}/${maxAttempts} (${commitPrefix}).`,
+            text: `Auto-fix verified! APK build, metadata/signature checks and artifact upload passed on attempt ${attempt}/${maxAttempts} (${commitPrefix}).`,
           });
-          onNotify(`Auto-fix succeeded! APK ready from run #${matchedRun.id}.`);
+          onNotify(`Auto-fix succeeded! Verified APK artifact is ready from run #${matchedRun.id}.`);
           return;
         }
 
