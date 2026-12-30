@@ -51,6 +51,7 @@ import { validateApkProjectSpec } from './server/apkSpecValidator.ts';
 import { auditAndroidSourceFiles } from './server/androidSourceAudit.ts';
 import { auditAndroidProjectConfig } from './server/androidProjectConfigAudit.ts';
 import { diagnoseAndroidBuildFailure } from './server/buildFailureDiagnostics.ts';
+import { validateAndroidPatches } from './server/androidPatchValidation.ts';
 
 const PORT = Number(process.env.PORT) || 3000;
 const ROOT_DIR = process.cwd();
@@ -734,6 +735,10 @@ ${command || (validatedScreenshots.length > 0 ? 'Analyze the attached screenshot
         );
       }
       const configAudit = auditAndroidProjectConfig(safeFilePatches);
+      const patchValidation = validateAndroidPatches(safeFilePatches, safeProjectFiles);
+      if (!patchValidation.accepted) {
+        throw new Error(`ZERO-DUMMY PATCH VALIDATION BLOCKED this response: ${patchValidation.findings.filter((finding) => finding.severity === 'error').map((finding) => `${finding.file}: ${finding.message}`).join('; ')}. Regenerate complete source files without deleting existing working functionality.`);
+      }
 
       const responsePayload = {
         mode,
@@ -743,6 +748,7 @@ ${command || (validatedScreenshots.length > 0 ? 'Analyze the attached screenshot
         filePatches: safeFilePatches,
         sourceAudit,
         configAudit,
+        patchValidation,
       };
       if (requestId) {
         agentJobs.set(requestId, { status: 'done', result: responsePayload, updatedAt: Date.now() });
