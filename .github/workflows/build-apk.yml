@@ -242,12 +242,39 @@ jobs:
           echo "APK: $APK" | tee "$GITHUB_WORKSPACE/build-diagnostics/apk-verify.log"
           echo "SHA256: $(sha256sum "$APK" | awk '{print $1}')" | tee -a "$GITHUB_WORKSPACE/build-diagnostics/apk-verify.log"
           echo "SizeBytes: $(stat -c%s "$APK")" | tee -a "$GITHUB_WORKSPACE/build-diagnostics/apk-verify.log"
-          if [ -x "${BUILD_TOOLS}/aapt" ]; then
-            "${BUILD_TOOLS}/aapt" dump badging "$APK" | head -n 8 | tee -a "$GITHUB_WORKSPACE/build-diagnostics/apk-verify.log"
+          AAPT="${BUILD_TOOLS}/aapt"
+          APKSIGNER="${BUILD_TOOLS}/apksigner"
+          if [ ! -x "$AAPT" ] || [ ! -x "$APKSIGNER" ]; then
+            echo "ERROR: aapt or apksigner is missing; refusing to mark APK as verified." | tee -a "$GITHUB_WORKSPACE/build-diagnostics/apk-verify.log"
+            exit 1
           fi
-          if [ -x "${BUILD_TOOLS}/apksigner" ]; then
-            "${BUILD_TOOLS}/apksigner" verify --print-certs "$APK" >> "$GITHUB_WORKSPACE/build-diagnostics/apk-verify.log" 2>&1
+          PACKAGE_LINE="$("$AAPT" dump badging "$APK" | grep -m1 '^package:' || true)"
+          if [ -z "$PACKAGE_LINE" ]; then
+            echo "ERROR: APK package metadata could not be read." | tee -a "$GITHUB_WORKSPACE/build-diagnostics/apk-verify.log"
+            exit 1
           fi
+          echo "$PACKAGE_LINE" | tee -a "$GITHUB_WORKSPACE/build-diagnostics/apk-verify.log"
+          "$APKSIGNER" verify --print-certs "$APK" >> "$GITHUB_WORKSPACE/build-diagnostics/apk-verify.log" 2>&1 || {
+            echo "ERROR: APK signature verification failed." | tee -a "$GITHUB_WORKSPACE/build-diagnostics/apk-verify.log"
+            exit 1
+          }
+          python3 - "$APK" "$PACKAGE_LINE" <<'PY'
+          import hashlib, json, pathlib, sys
+          apk = pathlib.Path(sys.argv[1])
+          digest = hashlib.sha256(apk.read_bytes()).hexdigest()
+          report = {
+            "apkExists": apk.is_file() and apk.stat().st_size > 0,
+            "sizeBytes": apk.stat().st_size,
+            "sha256": digest,
+            "packageInfo": sys.argv[2],
+            "signatureStatus": "VERIFIED",
+            "verificationTool": "apksigner",
+          }
+          pathlib.Path("$GITHUB_WORKSPACE/build-diagnostics/verification-report.json").write_text(
+            json.dumps(report, indent=2), encoding="utf-8"
+          )
+          print(json.dumps(report, indent=2))
+          PY
 
       - name: Upload Android APK
         if: success()
