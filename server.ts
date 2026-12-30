@@ -364,9 +364,13 @@ ${command || (validatedScreenshots.length > 0 ? 'Analyze the attached screenshot
         res.status(202).json({ status: 'accepted', requestId });
       }
 
-      const aiTimeoutMs = 240000;
+      const aiTimeoutMs = 180000;
       let rawText = '';
-      const providerOrder = buildProviderOrder();
+      // Screenshot requests require the Gemini multimodal input path; never silently drop images on text-only fallbacks.
+      const configuredOrder = buildProviderOrder();
+      const providerOrder = validatedScreenshots.length > 0
+        ? configuredOrder.filter((providerId) => providerId === 'gemini')
+        : configuredOrder;
       const providerErrors: string[] = [];
 
       for (const providerId of providerOrder) {
@@ -584,7 +588,7 @@ ${command || (validatedScreenshots.length > 0 ? 'Analyze the attached screenshot
       }
 
       if (!rawText) {
-        throw new Error(providerErrors.length ? `All configured AI providers failed. ${providerErrors.join(' | ')}` : 'No AI provider is configured.');
+        throw new Error(providerErrors.length ? `All configured AI providers failed. ${providerErrors.join(' | ')}` : 'validatedScreenshots.length > 0 ? 'Screenshot analysis requires GEMINI_API_KEY; no Gemini provider is configured.' : 'No AI provider is configured.');
       }
 
       const parsed = JSON.parse(rawText);
