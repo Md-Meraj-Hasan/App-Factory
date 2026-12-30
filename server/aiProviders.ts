@@ -97,8 +97,8 @@ const PREFS_DIR = path.join(process.cwd(), '.cache');
 const PREFS_FILE = path.join(PREFS_DIR, 'ai-provider-prefs.json');
 
 const DEFAULT_PREFS: ProviderRoutingPreferences = {
-  primaryProvider: 'gemini',
-  backupProvider: 'deepseek',
+  primaryProvider: 'openai',
+  backupProvider: 'gemini',
   autoFallback: true,
 };
 
