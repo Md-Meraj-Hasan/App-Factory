@@ -259,7 +259,7 @@ jobs:
             exit 1
           }
           python3 - "$APK" "$PACKAGE_LINE" <<'PY'
-          import hashlib, json, pathlib, sys
+          import hashlib, json, os, pathlib, sys
           apk = pathlib.Path(sys.argv[1])
           digest = hashlib.sha256(apk.read_bytes()).hexdigest()
           report = {
@@ -270,9 +270,8 @@ jobs:
             "signatureStatus": "VERIFIED",
             "verificationTool": "apksigner",
           }
-          pathlib.Path("$GITHUB_WORKSPACE/build-diagnostics/verification-report.json").write_text(
-            json.dumps(report, indent=2), encoding="utf-8"
-          )
+          report_path = pathlib.Path(os.environ["GITHUB_WORKSPACE"]) / "build-diagnostics" / "verification-report.json"
+          report_path.write_text(json.dumps(report, indent=2), encoding="utf-8")
           print(json.dumps(report, indent=2))
           PY
 
