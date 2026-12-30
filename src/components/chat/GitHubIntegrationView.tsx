@@ -263,7 +263,7 @@ export const GitHubIntegrationView: React.FC<GitHubIntegrationViewProps> = ({
               className={UI_TOKENS.btnPrimary}
             >
               <GitHubIcon className={ICON_SIZES.xs} />
-              <span>{startingDeviceFlow ? 'Getting code…' : 'Connect via Code'}</span>
+              <span>{startingDeviceFlow ? 'Getting code…' : 'Connect to Code'}</span>
             </button>
           )}
           {!perms?.connected && (
