@@ -46,6 +46,7 @@ import {
 
 import type { ServerAiProviderId } from './server/aiProviders.ts';
 import { MOBILE_EXCEL_AGENT_TRAINING } from './server/mobileExcelBlueprint.ts';
+import { buildApkBlueprintContext } from './server/apkBlueprintLibrary.ts';
 
 const PORT = Number(process.env.PORT) || 3000;
 const ROOT_DIR = process.cwd();
@@ -368,7 +369,7 @@ Use Material 3 component types strictly from: toolbar, text, button, input, card
 Use actionType strictly from: none, navigate, add_record, toggle_theme, filter, share, search, open_plugin.
 Use plugins strictly from: media3, camerax, gps, bluetooth, room, notifications, biometrics, sensors.
 
-${MOBILE_EXCEL_AGENT_TRAINING}\n\n${SUCCESSFUL_APP_REFERENCE_TRAINING}`;
+${MOBILE_EXCEL_AGENT_TRAINING}\n\n${SUCCESSFUL_APP_REFERENCE_TRAINING}\n\n${buildApkBlueprintContext({ command, domainCategory: activeProject?.domainCategory, projectName: activeProject?.name, features: activeProject?.features })}`;
 
       const systemInstruction = isFix
         ? `You are a Principal Android APK Debugger, Screenshot UI/UX Inspector & Repair Engineer inside Nice App Factory (FIX FROM SCREENSHOT / LOG mode).
