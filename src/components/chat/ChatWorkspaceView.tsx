@@ -872,7 +872,7 @@ export const ChatWorkspaceView: React.FC<ChatWorkspaceViewProps> = ({
         return null;
       };
 
-      let parsed: (AgentApiPayload & { error?: string }) | null = null;
+      let parsed: (AgentApiPayload & { error?: string; requestId?: string; status?: string }) | null = null;
       let httpStatus = 200;
       let hadBackgroundDrop = false;
 
