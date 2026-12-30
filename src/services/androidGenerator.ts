@@ -11,6 +11,7 @@ import {
 } from '../types/factory';
 import { PLUGIN_CATALOG } from '../data/plugins';
 import {
+  detectRequiredDomainEngines,
   generateDomainEngineFiles,
   getDomainEngineDescriptors,
   getDomainEngineJUnitImports,
@@ -77,10 +78,119 @@ function toBindingClass(layoutName: string): string {
   );
 }
 
-function renderComponentXml(comp: UiComponent): string {
+interface LayoutRenderOptions {
+  packageName?: string;
+  enableWaveformView?: boolean;
+}
+
+function renderComponentXml(comp: UiComponent, opts?: LayoutRenderOptions): string {
   const id = safeIdentifier(comp.viewId, comp.id);
   const w = comp.widthMode === 'wrap_content' ? 'wrap_content' : 'match_parent';
   const mt = comp.marginTopDp ?? 12;
+
+  if (opts?.enableWaveformView && comp.viewId === 'waveformCanvasSlot' && opts.packageName) {
+    return `    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="${mt}dp"
+        android:background="?attr/colorSurfaceVariant"
+        android:orientation="vertical"
+        android:padding="12dp">
+
+        <${opts.packageName}.media.WaveformView
+            android:id="@+id/${id}"
+            android:layout_width="match_parent"
+            android:layout_height="156dp"
+            android:contentDescription="${escapeXml(comp.label)}" />
+
+        <TextView
+            android:id="@+id/${id}_caption"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="6dp"
+            android:text="Select an MP3 to decode real PCM waveform · Tap to seek"
+            android:textAppearance="?attr/textAppearanceBodySmall"
+            android:textColor="?attr/colorOnSurfaceVariant" />
+    </LinearLayout>`;
+  }
+
+  if (opts?.enableWaveformView && comp.viewId === 'playbackStatusRow') {
+    return `    <com.google.android.material.card.MaterialCardView
+        android:id="@+id/${id}"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="${mt}dp"
+        app:cardCornerRadius="@dimen/card_radius"
+        app:cardElevation="0dp"
+        app:strokeColor="?attr/colorOutlineVariant"
+        app:strokeWidth="1dp">
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="vertical"
+            android:padding="@dimen/space_md">
+
+            <TextView
+                android:id="@+id/playbackTrackTitle"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:ellipsize="end"
+                android:maxLines="1"
+                android:text="No audio selected"
+                android:textAppearance="?attr/textAppearanceTitleMedium"
+                android:textStyle="bold" />
+
+            <SeekBar
+                android:id="@+id/playbackSeekBar"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="10dp"
+                android:max="1000"
+                android:progress="0" />
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:orientation="horizontal">
+
+                <TextView
+                    android:id="@+id/playbackPositionText"
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:text="00:00"
+                    android:textAppearance="?attr/textAppearanceBodySmall"
+                    android:textColor="?attr/colorOnSurfaceVariant" />
+
+                <TextView
+                    android:id="@+id/playbackDurationText"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:text="00:00"
+                    android:textAppearance="?attr/textAppearanceBodySmall"
+                    android:textColor="?attr/colorOnSurfaceVariant" />
+            </LinearLayout>
+
+            <TextView
+                android:id="@+id/playbackVolumeLabel"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="12dp"
+                android:text="Volume: 100%"
+                android:textAppearance="?attr/textAppearanceBodySmall"
+                android:textColor="?attr/colorOnSurfaceVariant" />
+
+            <SeekBar
+                android:id="@+id/playbackVolumeBar"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="4dp"
+                android:max="100"
+                android:progress="100" />
+        </LinearLayout>
+    </com.google.android.material.card.MaterialCardView>`;
+  }
 
   switch (comp.type) {
     case 'toolbar':
@@ -312,8 +422,8 @@ ${tabsXml}
   }
 }
 
-export function generateLayoutXml(screen: ScreenSpec): string {
-  const body = screen.components.map(renderComponentXml).join('\n\n');
+export function generateLayoutXml(screen: ScreenSpec, opts?: LayoutRenderOptions): string {
+  const body = screen.components.map((c) => renderComponentXml(c, opts)).join('\n\n');
   return `<?xml version="1.0" encoding="utf-8"?>
 <androidx.core.widget.NestedScrollView xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:app="http://schemas.android.com/apk/res-auto"
@@ -1021,22 +1131,41 @@ import androidx.media3.exoplayer.ExoPlayer
 class AudioPlaybackHelper(context: Context) {
 
     private val player: ExoPlayer = ExoPlayer.Builder(context.applicationContext).build()
+    private val prefs = context.applicationContext.getSharedPreferences("nice_app_audio_effects", Context.MODE_PRIVATE)
     private val handler = Handler(Looper.getMainLooper())
     private var stopRunnable: Runnable? = null
+    private var loadedUri: Uri? = null
+
+    init {
+        val savedGain = prefs.getFloat("volume_gain", 1.0f).coerceIn(0f, 1f)
+        player.volume = savedGain
+    }
 
     fun playUri(uri: Uri) {
         cancelRangeTimer()
-        player.setMediaItem(MediaItem.fromUri(uri))
-        player.prepare()
+        if (loadedUri != uri) {
+            loadedUri = uri
+            player.setMediaItem(MediaItem.fromUri(uri))
+            player.prepare()
+        } else if (player.playbackState == androidx.media3.common.Player.STATE_IDLE ||
+            player.playbackState == androidx.media3.common.Player.STATE_ENDED
+        ) {
+            player.setMediaItem(MediaItem.fromUri(uri))
+            player.prepare()
+            player.seekTo(0L)
+        }
+        player.volume = prefs.getFloat("volume_gain", player.volume).coerceIn(0f, 1f)
         player.play()
     }
 
     fun previewRange(uri: Uri, startMs: Long, endMs: Long) {
         cancelRangeTimer()
         val safeStart = startMs.coerceAtLeast(0L)
+        loadedUri = uri
         player.setMediaItem(MediaItem.fromUri(uri))
         player.prepare()
         player.seekTo(safeStart)
+        player.volume = prefs.getFloat("volume_gain", player.volume).coerceIn(0f, 1f)
         player.play()
 
         if (endMs > safeStart) {
@@ -1058,11 +1187,30 @@ class AudioPlaybackHelper(context: Context) {
         player.seekTo(0L)
     }
 
-    fun setVolume(volume: Float) {
-        player.volume = volume.coerceIn(0f, 1f)
+    fun seekTo(ms: Long) {
+        player.seekTo(ms.coerceAtLeast(0L))
     }
 
-    fun currentPositionMs(): Long = player.currentPosition
+    fun seekTo(uri: Uri, ms: Long) {
+        val target = ms.coerceAtLeast(0L)
+        if (loadedUri != uri) {
+            loadedUri = uri
+            player.setMediaItem(MediaItem.fromUri(uri))
+            player.prepare()
+        }
+        player.seekTo(target)
+    }
+
+    fun setVolume(volume: Float) {
+        val clamped = volume.coerceIn(0f, 1f)
+        player.volume = clamped
+    }
+
+    fun getVolume(): Float = player.volume
+
+    fun isPlaying(): Boolean = player.isPlaying
+
+    fun currentPositionMs(): Long = player.currentPosition.coerceAtLeast(0L)
 
     fun durationMs(): Long = player.duration.coerceAtLeast(0L)
 
@@ -1944,11 +2092,17 @@ function resolveEffectiveAudioAction(
     return explicit;
   }
 
-  // Never hijack explicit navigation cards/switches/share buttons
+  // Never hijack explicit navigation cards/switches/share buttons or effect preset save buttons
   if (comp.actionType === 'navigate' || comp.actionType === 'share' || comp.actionType === 'toggle_theme') {
     return '';
   }
   if (comp.type === 'card' && comp.actionTarget) return '';
+  if (
+    comp.actionType === 'add_record' &&
+    (comp.viewId === 'btnApplyEffect' || /effect|mix/.test(`${screen.name} ${screen.layoutName}`.toLowerCase()))
+  ) {
+    return '';
+  }
 
   const text = `${comp.label} ${comp.viewId}`.toLowerCase();
   const sName = `${screen.name} ${screen.layoutName}`.toLowerCase();
@@ -2004,10 +2158,25 @@ function generateActivityClassKt(
 
   const hasSaf = projectNeedsSaf(project);
   const hasMedia3 = project.plugins.includes('media3');
+  const hasWaveformEngine =
+    hasMedia3 &&
+    project.language === 'kotlin' &&
+    detectRequiredDomainEngines(project).includes('waveform');
   const sMeta = `${screen.name} ${screen.layoutName}`.toLowerCase();
   const isPickerScreen = hasMedia3 && /picker|import|browse|localfile|files/.test(sMeta);
   const isJoinScreen = hasMedia3 && /join|merge/.test(sMeta);
+  const isEffectsScreen = hasMedia3 && /effect|mix/.test(sMeta);
   const isHistoryScreen = hasMedia3 && (isMain || /export|recent|history/.test(sMeta));
+  const hasWaveform =
+    hasWaveformEngine && screen.components.some((c) => c.viewId === 'waveformCanvasSlot');
+  const hasPlayerDeck =
+    hasWaveformEngine && screen.components.some((c) => c.viewId === 'playbackStatusRow');
+  const hasEffectsControls =
+    hasMedia3 && screen.components.some((c) => c.viewId === 'inputVolumePercent');
+  const hasCompareChips =
+    hasMedia3 && screen.components.some((c) => c.viewId === 'compareChips');
+  const hasEffectPresets =
+    hasEffectsControls && screen.components.some((c) => c.viewId === 'effectPresets');
 
   const compKey = (c: UiComponent) => c.id || c.viewId;
   const resolvedActions = new Map<string, string>();
@@ -2029,11 +2198,15 @@ function generateActivityClassKt(
   const usesMediaStoreScan = hasMedia3 && (isPickerScreen || hasResolved('mediastore_scan'));
   const usesAudioControl =
     hasMedia3 &&
-    (hasResolved('audio_preview_range') ||
+    (hasWaveform ||
+      hasPlayerDeck ||
+      hasEffectsControls ||
+      hasResolved('audio_preview_range') ||
       hasResolved('audio_play') ||
       hasResolved('audio_pause') ||
       hasResolved('audio_stop'));
-  const usesBackgroundExecutor = usesMp3Cut || usesMp3Join || usesMediaStoreScan;
+  const usesPlayheadTicker = hasWaveform || hasPlayerDeck;
+  const usesBackgroundExecutor = usesMp3Cut || usesMp3Join || usesMediaStoreScan || hasWaveform;
   const needsAnySafLauncher =
     hasSaf &&
     (usesSafOpenSingle ||
@@ -2048,6 +2221,10 @@ function generateActivityClassKt(
   const startInput = screen.components.find((c) => /start/i.test(c.viewId) && c.type === 'input');
   const endInput = screen.components.find((c) => /end/i.test(c.viewId) && c.type === 'input');
   const outputNameInput = screen.components.find((c) => /outputname/i.test(c.viewId) && c.type === 'input');
+  const volumeInput = screen.components.find((c) => c.viewId === 'inputVolumePercent' && c.type === 'input');
+  const fadeInInput = screen.components.find((c) => c.viewId === 'inputFadeInSec' && c.type === 'input');
+  const fadeOutInput = screen.components.find((c) => c.viewId === 'inputFadeOutSec' && c.type === 'input');
+  const importScreenClass = navLookup.get('activity_import') || '';
 
   const usesRealAudioList = lists.length > 0 && hasMedia3;
   const sampleRecords = (project.sampleItems && project.sampleItems.length > 0
@@ -2059,8 +2236,10 @@ function generateActivityClassKt(
     )
     .join(',\n');
 
-  let needsIntent = interactive.some((c) => c.actionType === 'navigate' || c.actionType === 'share');
-  let needsDialog = interactive.some((c) => c.actionType === 'add_record' && !resolvedActions.has(compKey(c))) && lists.length > 0;
+  let needsIntent =
+    interactive.some((c) => c.actionType === 'navigate' || c.actionType === 'share') ||
+    (hasMedia3 && !!importScreenClass && (usesAudioControl || usesMp3Cut || usesSafCreateAudio));
+  let needsDialog = interactive.some((c) => c.actionType === 'add_record' && !resolvedActions.has(compKey(c)) && !hasEffectsControls) && lists.length > 0;
   const needsNightMode = switches.length > 0;
 
   const runtimePerms: string[] = [];
@@ -2092,6 +2271,7 @@ function generateActivityClassKt(
       ? `if (item.uriString.isNotEmpty()) {
                     val uri = Uri.parse(item.uriString)
                     MainActivity.lastSelectedFileUri = uri
+                    MainActivity.lastOriginalAudioUri = uri
                     if (MainActivity.selectedAudioQueue.none { it.uri == uri }) {
                         MainActivity.selectedAudioQueue.add(SelectedQueueItem(uri, item.title, item.subtitle))
                     }
@@ -2107,7 +2287,17 @@ function generateActivityClassKt(
                 } else {
                     Snackbar.make(binding.root, item.title, Snackbar.LENGTH_SHORT).show()
                 }`
-        : `Snackbar.make(binding.root, item.title, Snackbar.LENGTH_SHORT).show()`;
+        : hasWaveform || hasPlayerDeck
+          ? `if (item.uriString.isNotEmpty()) {
+                    val uri = Uri.parse(item.uriString)
+                    lastSelectedFileUri = uri
+                    ${hasWaveform ? 'lastWaveformUri = null\n                    loadWaveformIfReady()' : ''}
+                    ${hasPlayerDeck ? 'binding.playbackTrackTitle.text = item.title\n                    audioHelper?.playUri(uri)\n                    startPlayheadTicker()' : ''}
+                    Snackbar.make(binding.root, "Loaded: \${item.title}", Snackbar.LENGTH_SHORT).show()
+                } else {
+                    Snackbar.make(binding.root, item.title, Snackbar.LENGTH_SHORT).show()
+                }`
+          : `Snackbar.make(binding.root, item.title, Snackbar.LENGTH_SHORT).show()`;
 
     const longClickHandler = isJoinScreen
       ? `if (item.uriString.isNotEmpty()) {
@@ -2134,6 +2324,8 @@ ${sampleRecords}
         ))`);
     } else if (isPickerScreen) {
       setupLines.push(`        loadDeviceAudioFiles()`);
+    } else if (isEffectsScreen) {
+      setupLines.push(`        refreshEffectHistory()`);
     } else if (isHistoryScreen) {
       setupLines.push(`        refreshExportHistory()`);
     } else {
@@ -2159,6 +2351,117 @@ ${sampleRecords}
 
   if (usesAudioControl) {
     setupLines.push(`        audioHelper = AudioPlaybackHelper(this)`);
+  }
+
+  if (hasWaveform) {
+    setupLines.push(`        binding.waveformCanvasSlot.onSeekRequested = { targetMs ->
+            val uri = lastSelectedFileUri
+            if (uri != null) {
+                audioHelper?.seekTo(uri, targetMs)
+                binding.waveformCanvasSlot.setPositionMs(targetMs)
+            }
+        }
+        loadWaveformIfReady()`);
+    if (startInput) {
+      setupLines.push(`        binding.${toBindingField(startInput.viewId, startInput.id)}.doOnTextChanged { _, _, _, _ -> updateWaveformTrimRange() }`);
+    }
+    if (endInput) {
+      setupLines.push(`        binding.${toBindingField(endInput.viewId, endInput.id)}.doOnTextChanged { _, _, _, _ -> updateWaveformTrimRange() }`);
+    }
+  }
+
+  if (hasPlayerDeck) {
+    setupLines.push(`        val fxPrefs = getSharedPreferences("nice_app_audio_effects", Context.MODE_PRIVATE)
+        val initialVolPct = (fxPrefs.getFloat("volume_gain", 1.0f) * 100f).toInt().coerceIn(0, 100)
+        binding.playbackVolumeBar.progress = initialVolPct
+        binding.playbackVolumeLabel.text = "Volume: \${initialVolPct}%"
+        binding.playbackVolumeBar.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+            override fun onProgressChanged(seekBar: SeekBar?, progress: Int, fromUser: Boolean) {
+                val gain = (progress / 100f).coerceIn(0f, 1f)
+                binding.playbackVolumeLabel.text = "Volume: \${progress}%"
+                audioHelper?.setVolume(gain)
+                if (fromUser) {
+                    fxPrefs.edit().putFloat("volume_gain", gain).apply()
+                }
+            }
+            override fun onStartTrackingTouch(seekBar: SeekBar?) {}
+            override fun onStopTrackingTouch(seekBar: SeekBar?) {}
+        })
+        binding.playbackSeekBar.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+            override fun onProgressChanged(seekBar: SeekBar?, progress: Int, fromUser: Boolean) {
+                if (!fromUser) return
+                val uri = lastSelectedFileUri ?: return
+                val dur = audioHelper?.durationMs() ?: 0L
+                if (dur > 0L) {
+                    val targetMs = (progress.toLong() * dur) / 1000L
+                    audioHelper?.seekTo(uri, targetMs)
+                    binding.playbackPositionText.text = AudioPlaybackHelper.formatDurationMs(targetMs)
+                    ${hasWaveform ? 'binding.waveformCanvasSlot.setPositionMs(targetMs)' : ''}
+                }
+            }
+            override fun onStartTrackingTouch(seekBar: SeekBar?) {}
+            override fun onStopTrackingTouch(seekBar: SeekBar?) {}
+        })
+        updatePlayerTrackLabel()`);
+  }
+
+  if (hasCompareChips) {
+    setupLines.push(`        binding.compareChips.setOnCheckedStateChangeListener { group, checkedIds ->
+            val chipId = checkedIds.firstOrNull() ?: return@setOnCheckedStateChangeListener
+            val chip = group.findViewById<com.google.android.material.chip.Chip>(chipId) ?: return@setOnCheckedStateChangeListener
+            val label = chip.text?.toString().orEmpty().lowercase()
+            val targetUri = when {
+                label.contains("original") -> lastOriginalAudioUri ?: lastSelectedFileUri
+                label.contains("cut") || label.contains("join") || label.contains("edited") -> lastExportedAudioUri ?: lastSelectedFileUri
+                else -> lastSelectedFileUri
+            }
+            if (targetUri != null) {
+                lastSelectedFileUri = targetUri
+                ${hasWaveform ? 'lastWaveformUri = null\n                loadWaveformIfReady()' : ''}
+                ${hasPlayerDeck ? 'updatePlayerTrackLabel()' : ''}
+            } else {
+                Snackbar.make(binding.root, "Import or export an audio file first.", Snackbar.LENGTH_SHORT).show()
+            }
+        }`);
+  }
+
+  if (hasEffectsControls) {
+    const volField = volumeInput ? toBindingField(volumeInput.viewId, volumeInput.id) : '';
+    const fiField = fadeInInput ? toBindingField(fadeInInput.viewId, fadeInInput.id) : '';
+    const foField = fadeOutInput ? toBindingField(fadeOutInput.viewId, fadeOutInput.id) : '';
+    setupLines.push(`        val fxPrefs = getSharedPreferences("nice_app_audio_effects", Context.MODE_PRIVATE)
+        ${volField ? `binding.${volField}.setText(fxPrefs.getInt("volume_percent", 100).toString())` : ''}
+        ${fiField ? `binding.${fiField}.setText(fxPrefs.getFloat("fade_in_sec", 0f).toString())` : ''}
+        ${foField ? `binding.${foField}.setText(fxPrefs.getFloat("fade_out_sec", 0f).toString())` : ''}`);
+    if (hasEffectPresets) {
+      setupLines.push(`        binding.effectPresets.setOnCheckedStateChangeListener { group, checkedIds ->
+            val chipId = checkedIds.firstOrNull() ?: return@setOnCheckedStateChangeListener
+            val chip = group.findViewById<com.google.android.material.chip.Chip>(chipId) ?: return@setOnCheckedStateChangeListener
+            val label = chip.text?.toString().orEmpty().lowercase()
+            when {
+                label.contains("voice") -> {
+                    ${volField ? `binding.${volField}.setText("140")` : ''}
+                    ${fiField ? `binding.${fiField}.setText("0.5")` : ''}
+                    ${foField ? `binding.${foField}.setText("0.5")` : ''}
+                }
+                label.contains("fade") -> {
+                    ${volField ? `binding.${volField}.setText("95")` : ''}
+                    ${fiField ? `binding.${fiField}.setText("2.5")` : ''}
+                    ${foField ? `binding.${foField}.setText("3.0")` : ''}
+                }
+                label.contains("ringtone") -> {
+                    ${volField ? `binding.${volField}.setText("100")` : ''}
+                    ${fiField ? `binding.${fiField}.setText("0.3")` : ''}
+                    ${foField ? `binding.${foField}.setText("1.5")` : ''}
+                }
+                else -> {
+                    ${volField ? `binding.${volField}.setText("100")` : ''}
+                    ${fiField ? `binding.${fiField}.setText("0.0")` : ''}
+                    ${foField ? `binding.${foField}.setText("0.0")` : ''}
+                }
+            }
+        }`);
+    }
   }
 
   for (const sw of switches) {
@@ -2266,7 +2569,7 @@ ${sampleRecords}
       setupLines.push(`        binding.${vid}.setOnClickListener {
             val uri = lastSelectedFileUri
             if (uri == null) {
-                Snackbar.make(binding.root, "Select an audio file first.", Snackbar.LENGTH_LONG).show()
+                Snackbar.make(binding.root, "Select an audio file first.", Snackbar.LENGTH_LONG)${importScreenClass ? `.setAction("Import") { startActivity(Intent(this, ${importScreenClass}::class.java)) }` : ''}.show()
             } else {
                 val startMs = ${sExpr}
                 val endMs = ${eExpr}
@@ -2274,6 +2577,7 @@ ${sampleRecords}
                     Snackbar.make(binding.root, "End time must be greater than start time.", Snackbar.LENGTH_SHORT).show()
                 } else {
                     audioHelper?.previewRange(uri, startMs, endMs)
+                    ${usesPlayheadTicker ? 'startPlayheadTicker()' : ''}
                     Snackbar.make(binding.root, "Previewing from \${AudioPlaybackHelper.formatDurationMs(startMs)}", Snackbar.LENGTH_SHORT).show()
                 }
             }
@@ -2284,19 +2588,29 @@ ${sampleRecords}
       setupLines.push(`        binding.${vid}.setOnClickListener {
             val uri = lastSelectedFileUri
             if (uri == null) {
-                Snackbar.make(binding.root, "Select an audio file first.", Snackbar.LENGTH_LONG).show()
+                Snackbar.make(binding.root, "Select an audio file first.", Snackbar.LENGTH_LONG)${importScreenClass ? `.setAction("Import") { startActivity(Intent(this, ${importScreenClass}::class.java)) }` : ''}.show()
             } else {
                 audioHelper?.playUri(uri)
+                ${hasPlayerDeck ? 'updatePlayerTrackLabel()' : ''}
+                ${usesPlayheadTicker ? 'startPlayheadTicker()' : ''}
             }
         }`);
       continue;
     }
     if (resolved === 'audio_pause') {
-      setupLines.push(`        binding.${vid}.setOnClickListener { audioHelper?.pause() }`);
+      setupLines.push(`        binding.${vid}.setOnClickListener {
+            audioHelper?.pause()
+            ${usesPlayheadTicker ? 'stopPlayheadTicker()' : ''}
+        }`);
       continue;
     }
     if (resolved === 'audio_stop') {
-      setupLines.push(`        binding.${vid}.setOnClickListener { audioHelper?.stop() }`);
+      setupLines.push(`        binding.${vid}.setOnClickListener {
+            audioHelper?.stop()
+            ${usesPlayheadTicker ? 'stopPlayheadTicker()' : ''}
+            ${hasWaveform ? 'binding.waveformCanvasSlot.setPositionMs(0L)' : ''}
+            ${hasPlayerDeck ? 'binding.playbackSeekBar.progress = 0\n            binding.playbackPositionText.text = "00:00"' : ''}
+        }`);
       continue;
     }
     if (c.actionType === 'share') {
@@ -2306,6 +2620,35 @@ ${sampleRecords}
                 putExtra(Intent.EXTRA_TEXT, "${escapeKotlin(project.name)} — ${escapeKotlin(project.summary)}")
             }
             startActivity(Intent.createChooser(shareIntent, "Share ${escapeKotlin(project.name)}"))
+        }`);
+      continue;
+    }
+    if (c.actionType === 'add_record' && hasEffectsControls) {
+      const volField = volumeInput ? toBindingField(volumeInput.viewId, volumeInput.id) : '';
+      const fiField = fadeInInput ? toBindingField(fadeInInput.viewId, fadeInInput.id) : '';
+      const foField = fadeOutInput ? toBindingField(fadeOutInput.viewId, fadeOutInput.id) : '';
+      setupLines.push(`        binding.${vid}.setOnClickListener {
+            val volPct = ${volField ? `binding.${volField}.text?.toString()?.trim()?.toIntOrNull()?.coerceIn(0, 200) ?: 100` : '100'}
+            val fadeIn = ${fiField ? `binding.${fiField}.text?.toString()?.trim()?.toFloatOrNull()?.coerceIn(0f, 30f) ?: 0f` : '0f'}
+            val fadeOut = ${foField ? `binding.${foField}.text?.toString()?.trim()?.toFloatOrNull()?.coerceIn(0f, 30f) ?: 0f` : '0f'}
+            val gain = (volPct / 100f).coerceIn(0f, 1f)
+            getSharedPreferences("nice_app_audio_effects", Context.MODE_PRIVATE)
+                .edit()
+                .putInt("volume_percent", volPct)
+                .putFloat("volume_gain", gain)
+                .putFloat("fade_in_sec", fadeIn)
+                .putFloat("fade_out_sec", fadeOut)
+                .apply()
+            audioHelper?.setVolume(gain)
+            val summary = "Vol \${volPct}% · Fade In \${fadeIn}s · Fade Out \${fadeOut}s"
+            LocalHistoryStore.record(this, "Effect Preset", "Effect · \$summary", lastSelectedFileUri?.toString().orEmpty(), 0L)
+            ${lists.length > 0 ? 'refreshEffectHistory()' : ''}
+            val note = if (volPct > 100 || fadeIn > 0f || fadeOut > 0f) {
+                "Saved preset. Playback gain capped at 100%; DSP fade/boost export needs FFmpegKit/Media3 Transformer."
+            } else {
+                "Saved & applied volume: \${volPct}%."
+            }
+            Snackbar.make(binding.root, note, Snackbar.LENGTH_LONG).show()
         }`);
       continue;
     }
@@ -2372,23 +2715,54 @@ ${sampleRecords}
     imports.add(`import ${pkg}.ui.RecordAdapter`);
     imports.add(`import ${pkg}.ui.UiRecord`);
   }
-  if (lists.length > 0 && searchInput) imports.add('import androidx.core.widget.doOnTextChanged');
+  if (hasPlayerDeck || hasEffectsControls) imports.add('import android.content.Context');
+  if (usesPlayheadTicker) {
+    imports.add('import android.os.Handler');
+    imports.add('import android.os.Looper');
+  }
+  if (hasPlayerDeck) imports.add('import android.widget.SeekBar');
+  if ((lists.length > 0 && searchInput) || (hasWaveform && (startInput || endInput))) {
+    imports.add('import androidx.core.widget.doOnTextChanged');
+  }
   if (hasPermHelperCalls || needsAnySafLauncher) {
     imports.add('import androidx.activity.result.contract.ActivityResultContracts');
   }
   if (hasPermHelperCalls) imports.add(`import ${pkg}.permissions.PermissionHelper`);
   if (needsAnySafLauncher || usesAudioControl || usesRealAudioList || hasMedia3) imports.add('import android.net.Uri');
-  if (needsAnySafLauncher || usesMediaStoreScan || isHistoryScreen) imports.add(`import ${pkg}.storage.SafStorageManager`);
+  if (needsAnySafLauncher || usesMediaStoreScan || isHistoryScreen || hasWaveform || hasPlayerDeck) imports.add(`import ${pkg}.storage.SafStorageManager`);
   if (isMain) imports.add(`import ${pkg}.storage.TempAttachmentManager`);
   if (usesAudioControl || usesMediaStoreScan) imports.add(`import ${pkg}.media.AudioPlaybackHelper`);
+  if (hasWaveform) imports.add(`import ${pkg}.media.WaveformExtractor`);
   if (usesMediaStoreScan) imports.add(`import ${pkg}.media.MediaStoreAudioScanner`);
   if (usesMp3Cut || usesMp3Join) imports.add(`import ${pkg}.media.Mp3FrameProcessor`);
-  if (hasMedia3 && (usesMp3Cut || usesMp3Join || usesSafCreateAudio || isHistoryScreen)) imports.add(`import ${pkg}.storage.LocalHistoryStore`);
+  if (hasMedia3 && (usesMp3Cut || usesMp3Join || usesSafCreateAudio || isHistoryScreen || isEffectsScreen || hasEffectsControls)) {
+    imports.add(`import ${pkg}.storage.LocalHistoryStore`);
+  }
   if (usesBackgroundExecutor) imports.add('import java.util.concurrent.Executors');
 
   const properties: string[] = [`    private lateinit var binding: ${bindingClass}`];
   if (lists.length > 0) properties.push('    private var adapter: RecordAdapter? = null');
   if (usesAudioControl) properties.push('    private var audioHelper: AudioPlaybackHelper? = null');
+  if (hasWaveform) properties.push('    private var lastWaveformUri: Uri? = null');
+  if (usesPlayheadTicker) {
+    properties.push('    private val playheadHandler = Handler(Looper.getMainLooper())');
+    properties.push(`    private val playheadRunnable = object : Runnable {
+        override fun run() {
+            val helper = audioHelper ?: return
+            val pos = helper.currentPositionMs()
+            val dur = helper.durationMs()
+            ${hasWaveform ? 'binding.waveformCanvasSlot.setPositionMs(pos)' : ''}
+            ${hasPlayerDeck ? `if (dur > 0L) {
+                binding.playbackSeekBar.progress = ((pos * 1000L) / dur).toInt().coerceIn(0, 1000)
+                binding.playbackDurationText.text = AudioPlaybackHelper.formatDurationMs(dur)
+            }
+            binding.playbackPositionText.text = AudioPlaybackHelper.formatDurationMs(pos)` : ''}
+            if (helper.isPlaying()) {
+                playheadHandler.postDelayed(this, 200L)
+            }
+        }
+    }`);
+  }
   if (isMain) properties.push('    private var activeTempSessionId: String? = null');
   if (usesBackgroundExecutor) properties.push('    private val workerExecutor = Executors.newSingleThreadExecutor()');
 
@@ -2428,6 +2802,7 @@ ${sampleRecords}
         if (uri != null) {
             SafStorageManager.persistReadPermission(this, uri)
             lastSelectedFileUri = uri
+            lastOriginalAudioUri = uri
             val info = SafStorageManager.readFileInfo(this, uri)
             val meta = "\${info.mimeType} · \${SafStorageManager.formatFileSize(info.sizeBytes)}"
             if (selectedAudioQueue.none { it.uri == uri }) {
@@ -2436,7 +2811,7 @@ ${sampleRecords}
               lists.length > 0
                 ? '\n            adapter?.addItem(info.displayName, meta, uri.toString())'
                 : ''
-            }
+            }${hasWaveform ? '\n            lastWaveformUri = null\n            loadWaveformIfReady()' : ''}
             Snackbar.make(binding.root, "Loaded audio: \${info.displayName}", Snackbar.LENGTH_SHORT).show()
         }
     }`);
@@ -2458,7 +2833,7 @@ ${sampleRecords}
                 ? '\n            adapter?.addItem(info.displayName, meta, uri.toString())'
                 : ''
             }
-        }${isJoinScreen && lists.length > 0 ? '\n        refreshJoinQueue()' : ''}
+        }${isJoinScreen && lists.length > 0 ? '\n        refreshJoinQueue()' : ''}${hasWaveform ? '\n        if (uris.isNotEmpty()) {\n            lastWaveformUri = null\n            loadWaveformIfReady()\n        }' : ''}
         if (uris.isNotEmpty()) {
             Snackbar.make(binding.root, "Added \${uris.size} audio file(s) to queue.", Snackbar.LENGTH_SHORT).show()
         }
@@ -2511,6 +2886,7 @@ ${sampleRecords}
                         return@onSuccess
                     }
                     lastSelectedFileUri = targetUri
+                    lastExportedAudioUri = targetUri${hasWaveform ? '\n                    lastWaveformUri = null\n                    loadWaveformIfReady()' : ''}
                     LocalHistoryStore.record(
                         this,
                         outInfo.displayName,
@@ -2557,6 +2933,7 @@ ${sampleRecords}
                         return@onSuccess
                     }
                     lastSelectedFileUri = targetUri
+                    lastExportedAudioUri = targetUri${hasWaveform ? '\n                    lastWaveformUri = null\n                    loadWaveformIfReady()' : ''}
                     LocalHistoryStore.record(
                         this,
                         outInfo.displayName,
@@ -2652,7 +3029,7 @@ ${sampleRecords}
         }
     }`);
   }
-  if (!isPickerScreen && !isHistoryScreen && hasMedia3 && lists.length > 0) {
+  if (!isPickerScreen && !isHistoryScreen && !isEffectsScreen && hasMedia3 && lists.length > 0) {
     helperMethods.push(`
     private fun refreshJoinQueue() {
         val rows = selectedAudioQueue.mapIndexed { idx, item ->
@@ -2661,38 +3038,121 @@ ${sampleRecords}
         adapter?.submitList(rows)
     }`);
   }
-  if (isHistoryScreen && lists.length > 0) {
+  if (isEffectsScreen && lists.length > 0) {
     helperMethods.push(`
-    private fun refreshExportHistory() {
-        val rows = LocalHistoryStore.getAll(this).map { h ->
-            UiRecord(h.id, h.title, h.operation, h.uriString)
-        }
+    private fun refreshEffectHistory() {
+        val rows = LocalHistoryStore.getAll(this)
+            .filter { it.operation.startsWith("Effect") }
+            .map { h -> UiRecord(h.id, h.title, h.operation, h.uriString) }
         adapter?.submitList(rows)
     }`);
   }
+  if (isHistoryScreen && lists.length > 0) {
+    helperMethods.push(`
+    private fun refreshExportHistory() {
+        val rows = LocalHistoryStore.getAll(this)
+            .filter { !it.operation.startsWith("Effect") }
+            .map { h -> UiRecord(h.id, h.title, h.operation, h.uriString) }
+        adapter?.submitList(rows)
+    }`);
+  }
+  if (hasWaveform) {
+    const sExpr = startInput
+      ? `AudioPlaybackHelper.parseTimeMs(binding.${toBindingField(startInput.viewId, startInput.id)}.text?.toString().orEmpty()) ?: 0L`
+      : '0L';
+    const eExpr = endInput
+      ? `AudioPlaybackHelper.parseTimeMs(binding.${toBindingField(endInput.viewId, endInput.id)}.text?.toString().orEmpty()) ?: 0L`
+      : '0L';
+    const endField = endInput ? toBindingField(endInput.viewId, endInput.id) : '';
+    helperMethods.push(`
+    private fun updateWaveformTrimRange() {
+        val startMs = ${sExpr}
+        val endMs = ${eExpr}
+        binding.waveformCanvasSlot.setTrimRange(startMs, endMs)
+    }
 
-  const resumeBlock =
-    isHistoryScreen && lists.length > 0
+    private fun loadWaveformIfReady() {
+        val uri = lastSelectedFileUri ?: return
+        if (lastWaveformUri == uri) return
+        lastWaveformUri = uri
+        binding.waveformCanvasSlotCaption.text = "Decoding PCM waveform..."
+        workerExecutor.execute {
+            val info = SafStorageManager.readFileInfo(this, uri)
+            val (peaks, durationMs) = WaveformExtractor.extractPeaks(this, uri, 96)
+            runOnUiThread {
+                if (isFinishing || isDestroyed) return@runOnUiThread
+                binding.waveformCanvasSlot.setWaveform(peaks, durationMs)
+                ${endField ? `if (durationMs > 0L && binding.${endField}.text.isNullOrBlank()) {
+                    binding.${endField}.setText(AudioPlaybackHelper.formatDurationMs(durationMs))
+                }` : ''}
+                updateWaveformTrimRange()
+                val durLabel = if (durationMs > 0L) AudioPlaybackHelper.formatDurationMs(durationMs) else "Unknown"
+                binding.waveformCanvasSlotCaption.text = "\${info.displayName} · \${durLabel} · Tap waveform to seek"
+                ${hasPlayerDeck ? `if (durationMs > 0L) {
+                    binding.playbackDurationText.text = AudioPlaybackHelper.formatDurationMs(durationMs)
+                }` : ''}
+            }
+        }
+    }`);
+  }
+  if (hasPlayerDeck) {
+    helperMethods.push(`
+    private fun updatePlayerTrackLabel() {
+        val uri = lastSelectedFileUri
+        if (uri == null) {
+            binding.playbackTrackTitle.text = "No audio selected — tap Import"
+            return
+        }
+        val info = SafStorageManager.readFileInfo(this, uri)
+        binding.playbackTrackTitle.text = info.displayName
+    }`);
+  }
+  if (usesPlayheadTicker) {
+    helperMethods.push(`
+    private fun startPlayheadTicker() {
+        playheadHandler.removeCallbacks(playheadRunnable)
+        playheadHandler.post(playheadRunnable)
+    }
+
+    private fun stopPlayheadTicker() {
+        playheadHandler.removeCallbacks(playheadRunnable)
+    }`);
+  }
+
+  const resumeStatements: string[] = [];
+  if (isHistoryScreen && lists.length > 0) resumeStatements.push('        refreshExportHistory()');
+  else if (isEffectsScreen && lists.length > 0) resumeStatements.push('        refreshEffectHistory()');
+  else if (!isPickerScreen && hasMedia3 && lists.length > 0) resumeStatements.push('        refreshJoinQueue()');
+  if (hasWaveform) resumeStatements.push('        loadWaveformIfReady()');
+  if (hasPlayerDeck) resumeStatements.push('        updatePlayerTrackLabel()');
+  if (usesPlayheadTicker) resumeStatements.push('        if (audioHelper?.isPlaying() == true) startPlayheadTicker()');
+
+  const resumeBlockRaw =
+    resumeStatements.length > 0
       ? `
     override fun onResume() {
         super.onResume()
-        refreshExportHistory()
+${resumeStatements.join('\n')}
     }
 `
-      : !isPickerScreen && hasMedia3 && lists.length > 0
-        ? `
-    override fun onResume() {
-        super.onResume()
-        refreshJoinQueue()
+      : '';
+
+  const pauseBlockRaw = usesPlayheadTicker
+    ? `
+    override fun onPause() {
+        stopPlayheadTicker()
+        super.onPause()
     }
 `
-        : '';
+    : '';
 
   const needsCompanion = isMain && (hasSaf || usesAudioControl || hasMedia3);
   const companionBlock = needsCompanion
     ? `
     companion object {
         var lastSelectedFileUri: Uri? = null
+        var lastOriginalAudioUri: Uri? = null
+        var lastExportedAudioUri: Uri? = null
         var lastSelectedFolderUri: Uri? = null
         val selectedAudioQueue = mutableListOf<SelectedQueueItem>()
     }
@@ -2702,14 +3162,20 @@ ${sampleRecords}
   const applySharedRefs = (code: string) =>
     code
       .replace(/(?<!MainActivity\.)\blastSelectedFileUri\b/g, `${refPrefix}lastSelectedFileUri`)
+      .replace(/(?<!MainActivity\.)\blastOriginalAudioUri\b/g, `${refPrefix}lastOriginalAudioUri`)
+      .replace(/(?<!MainActivity\.)\blastExportedAudioUri\b/g, `${refPrefix}lastExportedAudioUri`)
       .replace(/(?<!MainActivity\.)\blastSelectedFolderUri\b/g, `${refPrefix}lastSelectedFolderUri`)
       .replace(/(?<!MainActivity\.)\bselectedAudioQueue\b/g, `${refPrefix}selectedAudioQueue`);
 
   const bodyCode = applySharedRefs(setupLines.join('\n\n'));
   const propCode = applySharedRefs(properties.join('\n'));
   const helpersCode = applySharedRefs(helperMethods.join('\n'));
+  const resumeBlock = applySharedRefs(resumeBlockRaw);
 
   const destroyParts: string[] = [];
+  if (usesPlayheadTicker) {
+    destroyParts.push('        stopPlayheadTicker()');
+  }
   if (usesAudioControl) {
     destroyParts.push('        audioHelper?.release()\n        audioHelper = null');
   }
@@ -2748,7 +3214,7 @@ ${propCode}
         setContentView(binding.root)
 ${isMain ? '        TempAttachmentManager.sweepExpiredSessions(this)\n        activeTempSessionId = TempAttachmentManager.createSessionId("app")\n' : ''}
 ${bodyCode || '        // Views synced from Nice App Factory'}
-    }${helpersCode}${resumeBlock}${destroyBlock}${companionBlock}}
+    }${helpersCode}${resumeBlock}${pauseBlockRaw}${destroyBlock}${companionBlock}}
 `;
 }
 
@@ -3369,11 +3835,16 @@ class AppInstrumentationTest {
   }
 
   // Layout XML for every screen
+  const enableWaveformView =
+    project.language === 'kotlin' && detectRequiredDomainEngines(project).includes('waveform');
   for (const screen of project.screens) {
     files.push({
       path: `app/src/main/res/layout/${screen.layoutName}.xml`,
       language: 'xml',
-      content: generateLayoutXml(screen),
+      content: generateLayoutXml(screen, {
+        packageName: project.packageName,
+        enableWaveformView,
+      }),
     });
   }
 

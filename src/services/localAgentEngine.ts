@@ -174,15 +174,15 @@ function buildAudioEditorBlueprint(isPlayerOnly: boolean): DomainBlueprint {
       description: 'Clean overview with recent audio projects, quick actions, and section navigation.',
       components: [
         { type: 'toolbar', viewId: 'topAppBar', label: appName, widthMode: 'match_parent', actionType: 'none' },
-        { type: 'stat_row', viewId: 'homeStats', label: 'Recent: 0 | Projects: 0 | Storage: SAF', widthMode: 'match_parent', actionType: 'none' },
+        { type: 'stat_row', viewId: 'homeStats', label: 'Tracks: 0 | Queue: 0 | Audio: MP3/WAV', widthMode: 'match_parent', actionType: 'none' },
         { type: 'button', viewId: 'btnNewProject', label: 'Pick Audio File (Internal / SD)', widthMode: 'match_parent', actionType: 'open_plugin', actionTarget: 'saf_open_single_audio' },
-        { type: 'card', viewId: 'navImportCard', label: 'Import & Folders', hint: 'Multi-select audio files & browse SAF folders', widthMode: 'match_parent', actionType: 'navigate', actionTarget: 'activity_import' },
-        { type: 'card', viewId: 'navEditorCard', label: 'Audio Editor', hint: 'Waveform range, trim, split, join & preview cut', widthMode: 'match_parent', actionType: 'navigate', actionTarget: 'activity_editor' },
-        { type: 'card', viewId: 'navEffectsCard', label: 'Effects & Mix', hint: 'Volume gain, fade in/out & undo/redo history', widthMode: 'match_parent', actionType: 'navigate', actionTarget: 'activity_effects' },
-        { type: 'card', viewId: 'navPreviewCard', label: 'Preview Playback', hint: 'Compare original vs edited audio before export', widthMode: 'match_parent', actionType: 'navigate', actionTarget: 'activity_preview' },
-        { type: 'card', viewId: 'navExportCard', label: 'Export & Save', hint: 'Custom SAF folder, format, bitrate & keep original safe', widthMode: 'match_parent', actionType: 'navigate', actionTarget: 'activity_export' },
+        { type: 'card', viewId: 'navEditorCard', label: 'Audio Editor (Cut, Join & Waveform)', hint: 'Real PCM waveform, trim range, cut & merge MP3', widthMode: 'match_parent', actionType: 'navigate', actionTarget: 'activity_editor' },
+        { type: 'card', viewId: 'navPreviewCard', label: 'Preview & Play', hint: 'Seek bar, live timer, volume slider & A/B compare', widthMode: 'match_parent', actionType: 'navigate', actionTarget: 'activity_preview' },
+        { type: 'card', viewId: 'navImportCard', label: 'Import & Folders', hint: 'Multi-select audio files & scan phone music', widthMode: 'match_parent', actionType: 'navigate', actionTarget: 'activity_import' },
+        { type: 'card', viewId: 'navEffectsCard', label: 'Effects & Mix', hint: 'Volume gain, fade presets & saved step history', widthMode: 'match_parent', actionType: 'navigate', actionTarget: 'activity_effects' },
+        { type: 'card', viewId: 'navExportCard', label: 'Export & Save', hint: 'Custom SAF folder & keep original file safe', widthMode: 'match_parent', actionType: 'navigate', actionTarget: 'activity_export' },
         { type: 'card', viewId: 'navSettingsCard', label: 'Settings', hint: 'Day/Night theme, storage access & permissions', widthMode: 'match_parent', actionType: 'navigate', actionTarget: 'activity_settings' },
-        { type: 'list', viewId: 'recentProjectsList', label: 'Recent audio files & projects', widthMode: 'match_parent', actionType: 'none' },
+        { type: 'list', viewId: 'recentProjectsList', label: 'Recent exported audio files', widthMode: 'match_parent', actionType: 'none' },
       ],
     },
     {
@@ -238,6 +238,7 @@ function buildAudioEditorBlueprint(isPlayerOnly: boolean): DomainBlueprint {
       components: [
         { type: 'toolbar', viewId: 'previewToolbar', label: 'Preview Playback', widthMode: 'match_parent', actionType: 'none' },
         { type: 'stat_row', viewId: 'playbackStatusRow', label: 'Source: Selected | Mode: Media3 | Status: Ready', widthMode: 'match_parent', actionType: 'none' },
+        { type: 'image', viewId: 'waveformCanvasSlot', label: 'Interactive PCM Waveform Preview', widthMode: 'match_parent', actionType: 'none' },
         { type: 'chip_group', viewId: 'compareChips', label: 'Original Audio | Selected Cut | Join Preview', widthMode: 'match_parent', actionType: 'filter' },
         { type: 'button', viewId: 'btnPlayPreview', label: 'Play / Resume Audio', widthMode: 'match_parent', actionType: 'open_plugin', actionTarget: 'audio_play' },
         { type: 'button', viewId: 'btnPausePreview', label: 'Pause Playback', widthMode: 'match_parent', actionType: 'open_plugin', actionTarget: 'audio_pause' },
@@ -289,22 +290,23 @@ function buildAudioEditorBlueprint(isPlayerOnly: boolean): DomainBlueprint {
     toolsIncluded: [
       'Real MediaStore Audio Scanner (no fake lists)',
       'Internal & SD Card SAF Audio Picker & Multi-Import',
-      'Media3 ExoPlayer Play / Pause / Stop / Preview Range',
+      'Interactive PCM WaveformView (MediaExtractor + MediaCodec + touch-to-seek)',
+      'Media3 ExoPlayer Deck (Play / Pause / Stop / SeekBar / Live Timer / Volume Slider)',
+      'Original vs Cut/Join Comparison Switcher',
       'Streaming MP3 Frame-Sync Cut / Trim (background thread)',
       'Streaming MP3 Join / Merge (strips duplicate ID3 tags)',
-      'Persistent Export History (LocalHistoryStore)',
+      'Effect Presets & Persistent Gain Settings (SharedPreferences + History)',
       'SAF Export Copy (Keeps Original Safe)',
       'Day / Night Material 3 Theme',
-      'Version-Scoped Permission Helper',
     ],
     sampleItems: [],
     features: [
-      '7 clean sections: Home, Import, Editor, Effects, Preview, Export, Settings',
+      '7 clean sections: Home, Editor, Preview, Import, Effects, Export, Settings',
+      'Real PCM WaveformView wired into Editor & Preview with trim-range highlight and tap-to-seek',
+      'Real SeekBar, live MM:SS timer, volume slider, and Original vs Edited comparison in Preview',
       'Real device audio listing via MediaStore.Audio.Media (no hardcoded sample tracks)',
       'Pure-Kotlin streaming MPEG Layer III Cut & Join via Mp3FrameProcessor.kt',
-      'Preview selected start/end range via Media3 ExoPlayer before cutting',
-      'Multi-file SAF import and background merging with ID3v2/ID3v1 stripping',
-      'Real persistent export history via LocalHistoryStore.kt (no fake exports)',
+      'Saved volume gain & effect preset history via SharedPreferences + LocalHistoryStore.kt',
       'Day/Night theme and responsive Material 3 layouts',
     ],
     permissionNotes: [
@@ -342,15 +344,15 @@ function buildAudioEditorBlueprint(isPlayerOnly: boolean): DomainBlueprint {
       { library: 'junit:junit:4.13.2', purpose: 'Unit tests verifying Mp3FrameProcessor cut/join stream logic.' },
     ],
     knownLimitations: [
-      'Mp3FrameProcessor handles lossless frame-sync cutting & joining for MP3 files only — WAV/M4A/AAC transcoding, fade-in/out DSP rendering, and bitrate re-encoding require adding Media3 Transformer or FFmpegKit.',
-      'Real-time zoomed PCM waveform visualization requires a native amplitude decoder hooked to waveformCanvasSlot.',
+      'Mp3FrameProcessor handles lossless frame-sync cutting & joining for MP3 files only — WAV/M4A/AAC transcoding, DSP fade-in/out rendering, volume boost above 100%, and bitrate re-encoding require adding Media3 Transformer or FFmpegKit.',
       'Physical SD card writes, background notification controls, and real 500 MB+ device latency MUST be verified on an actual Android phone before production release.',
     ],
     architectureNotes: [
       'Includes real Mp3FrameProcessor.kt with streaming MPEG-1/2/2.5 Layer III cut/join and JUnit tests.',
+      'Includes real WaveformView.kt (MediaExtractor + MediaCodec RMS extractor, trim highlight & touch-to-seek) wired into Editor & Preview.',
       'Includes real MediaStoreAudioScanner.kt & SafStorageManager.kt (zero hardcoded fake audio names).',
-      'Includes real LocalHistoryStore.kt persisting actual exports across restarts.',
-      'Includes real AudioPlaybackHelper.kt, PlaybackService.kt, and PermissionHelper.kt.',
+      'Includes real LocalHistoryStore.kt persisting actual exports & effect presets across restarts.',
+      'Includes real AudioPlaybackHelper.kt (seekTo, isPlaying, saved volume gain), PlaybackService.kt, and PermissionHelper.kt.',
     ],
     screens,
     tables: [
@@ -1265,7 +1267,10 @@ function buildExtendedDomainBlueprint(
 function detectDomainBlueprint(command: string): DomainBlueprint | null {
   const lower = command.toLowerCase();
 
-  if (/(mp3|audio|wav|song|voice|ringtone).*(cut|cutter|trim|join|joiner|joinner|merge|edit|editor|mixer)|((cut|cutter|trim|join|joiner|joinner|edit|editor).*(mp3|audio|wav|song|voice))/.test(lower)) {
+  if (
+    /(mp3|audio|wav|song|voice|ringtone|gana|gaana|geet|music).*(cut|cutter|trim|join|joiner|joinner|merge|edit|editor|mix|mixer|kaat|kat|jod|jodne|bana)/.test(lower) ||
+    /(cut|cutter|trim|join|joiner|joinner|merge|edit|editor|kaat|kat|jod|jodne).*(mp3|audio|wav|song|voice|ringtone|gana|gaana|geet|music)/.test(lower)
+  ) {
     return buildAudioEditorBlueprint(false);
   }
   if (/music|audio player|mp3 player|podcast|equalizer/.test(lower)) {
