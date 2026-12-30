@@ -67,3 +67,18 @@ test('reports missing review metadata as warnings without falsely failing the sp
   assert.equal(result.valid, true);
   assert.equal(result.warnings.length, 2);
 });
+
+test('rejects interactive controls with no connected action', () => {
+  const spec = validSpec();
+  spec.screens[0].components[0].actionType = 'none';
+  spec.screens[0].components[0].actionTarget = '';
+  const problems = validateApkProjectSpec(spec).problems.join(' ');
+  assert.match(problems, /interactive component "Play" has no connected action/);
+});
+
+test('rejects a dangling action target when action type is none', () => {
+  const spec = validSpec();
+  spec.screens[0].components[0].actionType = 'none';
+  spec.screens[0].components[0].actionTarget = 'audio_play';
+  assert.match(validateApkProjectSpec(spec).problems.join(' '), /action target but actionType is none/);
+});
