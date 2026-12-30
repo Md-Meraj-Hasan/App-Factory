@@ -97,34 +97,56 @@ export async function runHybridAgentCommand(params: {
     };
   }
 
-  const result = await postAiJson<AgentApiPayload>('/api/ai/agent', {
-    command,
-    mode,
-    language,
-    activeProject: mode === 'modify' ? activeProject : null,
-  });
+  // Use a server-side background job so Android/WebView request lifetimes do not cancel long AI work.
+  const requestId = `agent_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
+  const result = await postAiJson<{ status?: string; requestId?: string; result?: AgentApiPayload }>(
+    '/api/ai/agent',
+    {
+      requestId,
+      command,
+      mode,
+      language,
+      activeProject: mode === 'modify' ? activeProject : null,
+    },
+    30000
+  );
 
-  if (result.ok) {
-    return {
-      payload: result.data,
-      runSource: result.data.source === 'local' ? 'local' : 'cloud',
-    };
-  }
-
-  if (engineMode === 'online_pro' && !result.fallbackToLocal) {
+  if (!result.ok) {
+    if (engineMode === 'online_pro' && !result.fallbackToLocal) throw new Error(result.error);
+    if (result.fallbackToLocal) {
+      const localPayload = buildLocalAgentResponse(command, mode, language, activeProject);
+      return { payload: localPayload, runSource: 'local', switchedOfflineReason: result.reason };
+    }
     throw new Error(result.error);
   }
 
-  if (result.fallbackToLocal) {
-    const localPayload = buildLocalAgentResponse(command, mode, language, activeProject);
-    return {
-      payload: localPayload,
-      runSource: 'local',
-      switchedOfflineReason: result.reason,
-    };
+  // Backward compatibility: older backend revisions may still return the final payload directly.
+  if (result.data && 'spec' in (result.data as object)) {
+    const payload = result.data as unknown as AgentApiPayload;
+    return { payload, runSource: payload.source === 'local' ? 'local' : 'cloud' };
   }
 
-  throw new Error(result.error);
+  const jobId = result.data.requestId || requestId;
+  const deadline = Date.now() + 270000;
+  while (Date.now() < deadline) {
+    await new Promise((resolve) => setTimeout(resolve, 2000));
+    const status = await getApiJson<{ status: 'running' | 'done' | 'error' | 'not_found'; result?: AgentApiPayload }>(
+      `/api/ai/agent/job/${encodeURIComponent(jobId)}`,
+      20000
+    );
+    if (!status.ok) {
+      if (status.fallbackToLocal) throw new Error(status.reason);
+      throw new Error(status.error);
+    }
+    if (status.data.status === 'done' && status.data.result) {
+      const payload = status.data.result;
+      return { payload, runSource: payload.source === 'local' ? 'local' : 'cloud' };
+    }
+    if (status.data.status === 'error') throw new Error('APK Agent background job failed.');
+    if (status.data.status === 'not_found') throw new Error('APK Agent job expired or server restarted. Please retry.');
+  }
+
+  throw new Error('APK Agent is still processing after 4.5 minutes. Please retry; the server may still finish this job.');
 }
 
 /**
