@@ -20,7 +20,7 @@ export function auditAndroidProjectConfig(files: ProjectFile[]): AndroidConfigAu
   const safe = files.filter((f) => norm(f.path) && typeof f.content === 'string');
   if (!safe.length) return { valid: true, findings: [] };
 
-  const gradle = safe.filter((f) => /(^|\/)(?:build\.gradle|build\.gradle\.kts)$/i.test(norm(f.path)));
+  const gradle = safe.filter((f) => /(^|\/)(?:build\.gradle\.kts|build\.gradle)$/i.test(norm(f.path)));
   const appGradle = gradle.find((f) => /(^|\/)app\/build\.gradle(?:\.kts)?$/i.test(norm(f.path))) || gradle[0];
   const manifest = safe.find((f) => /(^|\/)AndroidManifest\.xml$/i.test(norm(f.path)));
   const kotlinJava = safe.filter((f) => /\.(?:kt|java)$/i.test(norm(f.path)));
