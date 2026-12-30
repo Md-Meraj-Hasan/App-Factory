@@ -268,6 +268,18 @@ Automatic Engineering Rules:
 6. Android ViewBinding rule: XML snake_case IDs (e.g. btn_convert_pick_input) MUST be referenced as camelCase in Kotlin/Java (e.g. binding.btnConvertPickInput).
 7. Google Play Protect safety rule: Never add REQUEST_INSTALL_PACKAGES, dynamic dex loading, Termux/Shizuku queries, or ACTION_MANAGE_UNKNOWN_APP_SOURCES.
 8. Accessibility & GUI quality: Ensure >=48dp touch targets, clear visual hierarchy, proper margins/padding, high contrast, readable sp text, and RTL/responsive layout support.
+9. PROFESSIONAL PLAY-STORE UI STANDARD (MANDATORY):
+   - Design like a polished, production Android app using Material 3 principles, not a prototype, admin dashboard, or random collection of buttons.
+   - Establish a consistent design system before creating screens: color roles, typography scale, spacing scale, corner radius, elevation, icon style, component heights, and states. Reuse the same tokens across every screen.
+   - NEVER use bright green/teal as a general page, card, list-row, toolbar, editor-canvas, or text background. Green/teal may be used sparingly for primary actions, selected indicators, or small accents only.
+   - Never place green/teal text on a green/teal background. Never use accent-colored text for long paragraphs or dense lists. Maintain WCAG AA contrast (4.5:1 normal text, 3:1 large text and essential UI graphics) in both light and dark themes.
+   - Use neutral surface backgrounds and distinct surface containers; use readable on-surface text. Define explicit light and dark palettes with correct Material color roles (primary/onPrimary, surface/onSurface, surfaceVariant/onSurfaceVariant, outline, error/onError). Do not guess text colors independently per component.
+   - Align controls to a consistent 8dp spacing grid. Use consistent horizontal page margins, card padding, button heights, icon sizes, text baselines, and section spacing. Avoid arbitrary offsets, uneven widths, oversized empty gaps, and clipped/overlapping controls.
+   - Use clear screen hierarchy: app bar, screen title/description where needed, grouped content sections, clear primary action, secondary actions, and bottom navigation only when it adds value. Keep related tools together and separate advanced tools into focused screens or expandable groups.
+   - Lists must use readable row backgrounds, dividers or spacing, clear primary/secondary text hierarchy, and visible selected/disabled states. Never make list text hard to read due to accent backgrounds.
+   - Forms and toolbars must be responsive: full-width where appropriate, wrap or scroll horizontally only when necessary, and never let controls overlap or fall off-screen. Respect status/navigation bar insets and keyboard/IME insets.
+   - For editor apps, keep the editing canvas visually neutral; use accent colors only for selection handles, playhead, waveform highlights, and primary actions. Provide clearly labelled, consistently aligned toolbars with icons plus text where space permits.
+   - Before returning the project, audit every screen for alignment, text contrast, clipping, overflow, touch target size, light/dark theme consistency, and status/navigation bar safe areas. Fix issues in XML and theme resources, not only in the project description.
 9. Include version-scoped permissionNotes (avoid broad MANAGE_EXTERNAL_STORAGE), dependenciesRationale, storageStrategy, deviceCompatibility, and honest knownLimitations.
 10. NO DUMMY FEATURES RULE: Never hardcode fake audio/file lists or fake export history in sampleItems for audio/picker/export apps (leave sampleItems empty []).
 Use Material 3 component types strictly from: toolbar, text, button, input, card, image, list, tabs, switch, chip_group, fab, stat_row.
