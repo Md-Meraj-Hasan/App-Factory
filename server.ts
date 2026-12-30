@@ -50,6 +50,7 @@ import { buildApkBlueprintContext } from './server/apkBlueprintLibrary.ts';
 import { validateApkProjectSpec } from './server/apkSpecValidator.ts';
 import { auditAndroidSourceFiles } from './server/androidSourceAudit.ts';
 import { auditAndroidProjectConfig } from './server/androidProjectConfigAudit.ts';
+import { diagnoseAndroidBuildFailure } from './server/buildFailureDiagnostics.ts';
 
 const PORT = Number(process.env.PORT) || 3000;
 const ROOT_DIR = process.cwd();
@@ -437,7 +438,10 @@ ${JSON.stringify({
           ? `\nAttached Screenshots (${validatedScreenshots.length}): ${validatedScreenshots.map((s) => s.name).join(', ')}. Carefully read all visible text, errors, layout spacing, colors, buttons, tools, and logic clues in these screenshots.`
           : '';
 
-      const errorLogBlock = errorLog ? `\nError / Build Log:\n${errorLog}` : '';
+      const buildFailureDiagnosis = errorLog ? diagnoseAndroidBuildFailure(errorLog) : null;
+      const errorLogBlock = errorLog
+        ? `\nError / Build Log:\n${errorLog}\n\nStructured Build Failure Diagnosis (heuristic; verify against source before editing):\n${JSON.stringify(buildFailureDiagnosis, null, 2)}`
+        : '';
 
       const userInput = `${isFix || isModify ? projectContextBlock : `Target Language: ${language.toUpperCase()}`}
 ${screenshotNote}${errorLogBlock}${filesContextBlock}
