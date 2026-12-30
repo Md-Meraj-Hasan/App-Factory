@@ -254,7 +254,6 @@ async function startServer() {
         return;
       }
 
-      const ai = getGeminiClient();
       const hasProject = Boolean(activeProject && typeof activeProject === 'object');
       const isModify = mode === 'modify' && hasProject;
       const isFix = mode === 'fix';
@@ -360,9 +359,22 @@ ${command || (validatedScreenshots.length > 0 ? 'Analyze the attached screenshot
             ]
           : userInput;
 
-      const aiTimeoutMs = 55000;
-      let aiTimer: ReturnType<typeof setTimeout> | undefined;
-      const interactionPromise = ai.interactions.create({
+      // Acknowledge immediately. The provider work continues on the server and the APK polls by requestId.
+      if (requestId && !res.headersSent) {
+        res.status(202).json({ status: 'accepted', requestId });
+      }
+
+      const aiTimeoutMs = 240000;
+      let rawText = '';
+      const providerOrder = buildProviderOrder();
+      const providerErrors: string[] = [];
+
+      for (const providerId of providerOrder) {
+        try {
+          if (providerId === 'gemini') {
+            const ai = getGeminiClient();
+            let aiTimer: ReturnType<typeof setTimeout> | undefined;
+            const interactionPromise = ai.interactions.create({
         model: 'gemini-helium',
         store: false,
         generation_config: {
@@ -538,23 +550,43 @@ ${command || (validatedScreenshots.length > 0 ? 'Analyze the attached screenshot
             required: ['actionTaken', 'diagnosis', 'agentSteps', 'filePatches', 'spec'],
           },
         },
-      });
-
-      const interaction = await Promise.race([
-        interactionPromise,
-        new Promise<never>((_, reject) => {
-          aiTimer = setTimeout(() => {
-            reject(new Error('Gemini APK Agent timed out after 55s. Please try again.'));
-          }, aiTimeoutMs);
-        }),
-      ]).finally(() => {
-        if (aiTimer) clearTimeout(aiTimer);
-      });
-
-      const rawText = interaction.output_text?.trim();
-      if (!rawText) {
-        throw new Error('Empty response received from Gemini APK Agent.');
+      })
+            const interaction = await Promise.race([
+              interactionPromise,
+              new Promise<never>((_, reject) => {
+                aiTimer = setTimeout(() => reject(new Error('Gemini APK Agent timed out after 240s.')), aiTimeoutMs);
+              }),
+            ]).finally(() => {
+              if (aiTimer) clearTimeout(aiTimer);
+            });
+            rawText = interaction.output_text?.trim() || '';
+            if (!rawText) throw new Error('Empty response received from Gemini APK Agent.');
+            recordProviderUsage('gemini', { ok: true, latencyMs: 0 });
+          } else {
+            const providerResult = await callOpenAiCompatibleProvider({
+              providerId,
+              systemPrompt: systemInstruction + '\\nReturn only one valid JSON object matching the requested Android project response structure. Do not wrap it in Markdown.',
+              userPrompt: userInput,
+              maxTokens: 12000,
+              jsonMode: true,
+              timeoutMs: aiTimeoutMs,
+            });
+            if (!providerResult.ok) throw new Error(providerResult.error);
+            rawText = providerResult.text.trim();
+            if (!rawText) throw new Error(`${providerId} returned an empty APK Agent response.`);
+          }
+          break;
+        } catch (providerError) {
+          const message = providerError instanceof Error ? providerError.message : String(providerError);
+          providerErrors.push(`${providerId}: ${message}`);
+          rawText = '';
+        }
       }
+
+      if (!rawText) {
+        throw new Error(providerErrors.length ? `All configured AI providers failed. ${providerErrors.join(' | ')}` : 'No AI provider is configured.');
+      }
+
       const parsed = JSON.parse(rawText);
       const safeFilePatches = (Array.isArray(parsed?.filePatches) ? parsed.filePatches : []).filter((p: any) => {
         const fp = typeof p?.path === 'string' ? p.path.replace(/\\/g, '/').trim() : '';
