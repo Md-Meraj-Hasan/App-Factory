@@ -4,6 +4,7 @@ import { getApiJson, postAiJson } from '../services/aiClient';
 import { generateProjectFiles } from '../services/androidGenerator';
 import { extractErrorDigest, fingerprintContent } from '../services/agentRepairService';
 import { UI_TOKENS } from '../ui/designTokens';
+import { evaluateCloudBuildVerification } from './cloudBuildVerification';
 
 export const SELECTED_REPO_STORAGE_KEY = 'nice_app_factory_selected_repo_v1';
 
@@ -795,33 +796,24 @@ export function useCloudBuildWorkflow({
         }
 
         if (matchedRun.conclusion === 'success') {
-          const apkArtifact = matchedRun.artifacts?.find(
-            (artifact) => /apk/i.test(artifact.name) && artifact.sizeInBytes > 0
-          );
-          const diagnosticsArtifact = matchedRun.artifacts?.find(
-            (artifact) => /diagnostics/i.test(artifact.name) && artifact.sizeInBytes > 0
-          );
-          if (!apkArtifact || !diagnosticsArtifact) {
-            const missing = [
-              !apkArtifact ? 'non-empty APK artifact' : '',
-              !diagnosticsArtifact ? 'verification diagnostics artifact' : '',
-            ].filter(Boolean).join(' and ');
+          const verification = evaluateCloudBuildVerification(matchedRun.artifacts);
+          if (!verification.accepted) {
             pushAutoFixStep({
               attempt,
               stage: 'Verification',
-              detail: `Workflow reported success, but the ${missing} is missing. Build is not accepted as verified.`,
+              detail: verification.reason,
               tone: 'error',
             });
             setAutoFixBanner({
               tone: 'error',
-              text: `Auto-fix blocked: GitHub Actions reported success but did not publish the ${missing}. Check the workflow artifacts before trusting this APK.`,
+              text: `Auto-fix blocked: ${verification.reason} Check the workflow artifacts before trusting this APK.`,
             });
             return;
           }
           pushAutoFixStep({
             attempt,
             stage: 'Verified',
-            detail: `Run #${matchedRun.id} passed and published APK artifact (${apkArtifact.sizeInBytes} bytes) plus verification diagnostics.`,
+            detail: `Run #${matchedRun.id} passed and published APK artifact (${verification.apkSize} bytes) plus verification diagnostics.`,
             tone: 'ok',
           });
           setAutoFixBanner({
