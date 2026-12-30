@@ -680,7 +680,7 @@ ${command || (validatedScreenshots.length > 0 ? 'Analyze the attached screenshot
             ...(Array.isArray(screen?.components) ? screen.components.map((component: any) => component?.label || '') : []),
           ]) : []),
         ].join(' ').toLowerCase();
-        if (/\\b(todo|coming soon|under construction|placeholder|dummy feature|not implemented)\\b/.test(advertisedText)) {
+        if (/\b(todo|coming soon|under construction|placeholder|dummy feature|not implemented)\b/.test(advertisedText)) {
           specProblems.push('the specification advertises placeholder or unfinished functionality');
         }
       }
