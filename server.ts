@@ -49,6 +49,7 @@ import { MOBILE_EXCEL_AGENT_TRAINING } from './server/mobileExcelBlueprint.ts';
 import { buildApkBlueprintContext } from './server/apkBlueprintLibrary.ts';
 import { validateApkProjectSpec } from './server/apkSpecValidator.ts';
 import { auditAndroidSourceFiles } from './server/androidSourceAudit.ts';
+import { auditAndroidProjectConfig } from './server/androidProjectConfigAudit.ts';
 
 const PORT = Number(process.env.PORT) || 3000;
 const ROOT_DIR = process.cwd();
@@ -728,6 +729,7 @@ ${command || (validatedScreenshots.length > 0 ? 'Analyze the attached screenshot
           `ZERO-DUMMY SOURCE AUDIT BLOCKED this response: ${sourceErrors.map((finding) => `${finding.file}: ${finding.message}`).join('; ')}. Regenerate the affected source files with real connected implementations.`
         );
       }
+      const configAudit = auditAndroidProjectConfig(safeFilePatches);
 
       const responsePayload = {
         mode,
@@ -736,6 +738,7 @@ ${command || (validatedScreenshots.length > 0 ? 'Analyze the attached screenshot
         ...parsed,
         filePatches: safeFilePatches,
         sourceAudit,
+        configAudit,
       };
       if (requestId) {
         agentJobs.set(requestId, { status: 'done', result: responsePayload, updatedAt: Date.now() });
