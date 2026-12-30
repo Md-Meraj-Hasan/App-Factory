@@ -10,7 +10,8 @@
     "pack:zip": "node scripts/pack-zip.js",
     "preview": "vite preview",
     "clean": "rm -rf dist server.js",
-    "lint": "tsc --noEmit"
+    "lint": "tsc --noEmit",
+    "test:agent-validator": "tsx --test server/apkSpecValidator.test.ts"
   },
   "dependencies": {
     "@capacitor/app": "^8.0.3",
