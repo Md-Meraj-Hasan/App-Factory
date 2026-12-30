@@ -905,9 +905,64 @@ export const ChatWorkspaceView: React.FC<ChatWorkspaceViewProps> = ({
         } catch {
           parsed = null;
         }
-        if (!response.ok || !parsed || !parsed.spec) {
+        // HTTP 202 is the expected acknowledgement for the server-side background AI job.
+        // Keep this request in Cloud mode and poll until the real Agent payload is ready.
+        if (response.status === 202 && parsed && typeof parsed.requestId === 'string') {
+          const acceptedJobId = parsed.requestId;
+          const jobDeadline = Date.now() + 570000;
+          setStreamingLabel('Cloud AI is working — waiting for the generated APK project…');
+          let jobFinished = false;
+
+          while (
+            Date.now() < jobDeadline &&
+            myGenId === generationIdRef.current &&
+            !controller.signal.aborted
+          ) {
+            await new Promise((resolve) => setTimeout(resolve, 2000));
+            if (myGenId !== generationIdRef.current || controller.signal.aborted) return;
+
+            try {
+              const jobResponse = await fetch(
+                getApiUrl(`/api/ai/agent/job/${encodeURIComponent(acceptedJobId)}`),
+                { credentials: 'include', signal: controller.signal }
+              );
+              const jobData = (await jobResponse.json().catch(() => null)) as
+                | { status?: 'running' | 'done' | 'error' | 'not_found'; result?: AgentApiPayload; error?: string }
+                | null;
+
+              if (jobData?.status === 'done' && jobData.result?.spec) {
+                parsed = jobData.result;
+                jobFinished = true;
+                break;
+              }
+              if (jobData?.status === 'error' || jobData?.status === 'not_found') {
+                parsed = { error: jobData.error || 'Cloud AI background job failed or expired.' } as AgentApiPayload & { error?: string };
+                jobFinished = true;
+                break;
+              }
+              if (!jobResponse.ok && jobData?.status !== 'running') {
+                parsed = { error: jobData?.error || `Background job status failed (HTTP ${jobResponse.status}).` } as AgentApiPayload & { error?: string };
+                jobFinished = true;
+                break;
+              }
+            } catch (pollError) {
+              if (controller.signal.aborted || myGenId !== generationIdRef.current) return;
+              if (!isTransientFetchError(pollError)) {
+                parsed = { error: pollError instanceof Error ? pollError.message : 'Could not check Cloud AI job status.' } as AgentApiPayload & { error?: string };
+                jobFinished = true;
+                break;
+              }
+            }
+          }
+
+          if (!jobFinished && !parsed?.spec) {
+            parsed = { error: 'Cloud AI is still processing after 9.5 minutes. Keep the app open and retry if the result does not arrive.' } as AgentApiPayload & { error?: string };
+          }
+        }
+
+        if (!response.ok && response.status !== 202 || !parsed || !parsed.spec) {
           const errText = parsed?.error || `Server returned HTTP ${httpStatus}.`;
-          const canFallback = imageAtts.length === 0 && (httpStatus >= 500 || !parsed?.spec);
+          const canFallback = imageAtts.length === 0 && httpStatus >= 500;
           if (canFallback) {
             runLocalFallback(
               `Cloud AI unavailable (${errText}) — switched to Built-in APK Engine so your project is ready right away.`
