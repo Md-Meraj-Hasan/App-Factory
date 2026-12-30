@@ -1268,7 +1268,7 @@ function detectDomainBlueprint(command: string): DomainBlueprint | null {
   const lower = command.toLowerCase();
 
   if (
-    /(mp3|audio|wav|song|voice|ringtone|gana|gaana|geet|music).*(cut|cutter|trim|join|joiner|joinner|merge|edit|editor|mix|mixer|kaat|kat|jod|jodne|bana)/.test(lower) ||
+    /(mp3|audio|wav|song|voice|ringtone|gana|gaana|geet|music).*(cut|cutter|trim|join|joiner|joinner|merge|edit|editor|studio|mix|mixer|kaat|kat|jod|jodne|bana)/.test(lower) ||
     /(cut|cutter|trim|join|joiner|joinner|merge|edit|editor|kaat|kat|jod|jodne).*(mp3|audio|wav|song|voice|ringtone|gana|gaana|geet|music)/.test(lower)
   ) {
     return buildAudioEditorBlueprint(false);
@@ -1307,6 +1307,35 @@ function detectDomainBlueprint(command: string): DomainBlueprint | null {
     return buildExtendedDomainBlueprint('game');
   }
   return null;
+}
+
+function detectBlueprintForCategory(category?: string): DomainBlueprint | null {
+  const cat = (category || '').toLowerCase().trim();
+  if (cat === 'audio-editor') return buildAudioEditorBlueprint(false);
+  if (cat === 'music-player') return buildAudioEditorBlueprint(true);
+  if (cat === 'video-editor') return buildGenericDomainBlueprint('video');
+  if (cat === 'video-player') return buildExtendedDomainBlueprint('video-player');
+  if (cat === 'image-editor') return buildGenericDomainBlueprint('image');
+  if (cat === 'pdf-editor') return buildGenericDomainBlueprint('pdf');
+  if (cat === 'file-manager') return buildGenericDomainBlueprint('file-manager');
+  if (cat === 'code-editor') return buildGenericDomainBlueprint('code-editor');
+  if (cat === 'browser') return buildExtendedDomainBlueprint('browser');
+  if (cat === 'ecommerce') return buildExtendedDomainBlueprint('ecommerce');
+  if (cat === 'education') return buildExtendedDomainBlueprint('education');
+  if (cat === 'game-studio') return buildExtendedDomainBlueprint('game');
+  return null;
+}
+
+function isGenericDashboardStub(screens: AndroidProject['screens']): boolean {
+  if (!screens || screens.length === 0) return true;
+  return screens.some((s) =>
+    s.components.some(
+      (c) =>
+        c.viewId === 'dashboardStats' ||
+        c.hint === 'Tap to open dedicated section' ||
+        /Tools:\s*\d+\s*\|\s*Offline:\s*Ready/i.test(c.label)
+    )
+  );
 }
 
 function inferAppIdentity(command: string, features: string[]): {
@@ -1374,29 +1403,50 @@ export function buildLocalAgentResponse(
   activeProject: AndroidProject | null
 ): AgentApiPayload {
   const userFeatures = extractRequestedFeatures(command);
-  const blueprint = mode === 'create' ? detectDomainBlueprint(command) : null;
+  const isModify = mode === 'modify' && activeProject !== null;
+  const blueprint =
+    detectDomainBlueprint(command) ||
+    (isModify
+      ? detectBlueprintForCategory(activeProject.domainCategory) ||
+        detectDomainBlueprint(`${activeProject.name} ${activeProject.summary || ''}`)
+      : null);
 
-  if (blueprint && mode === 'create') {
-    const packageName = `com.nicefactory.${toSafeSlug(blueprint.name)}`;
-    const mergedFeatures = Array.from(new Set([...blueprint.features, ...userFeatures])).slice(0, 20);
+  if (blueprint) {
+    const appName = isModify ? activeProject.name : blueprint.name;
+    const packageName = isModify ? activeProject.packageName : `com.nicefactory.${toSafeSlug(blueprint.name)}`;
+    const primaryColor = isModify ? activeProject.primaryColor || blueprint.primaryColor : blueprint.primaryColor;
+    const secondaryColor = isModify ? activeProject.secondaryColor || blueprint.secondaryColor : blueprint.secondaryColor;
+    const mergedPlugins = Array.from(
+      new Set<PluginId>([...blueprint.plugins, ...(isModify ? activeProject.plugins || [] : [])])
+    );
+    const mergedFeatures = Array.from(
+      new Set([...blueprint.features, ...(isModify ? activeProject.features || [] : []), ...userFeatures])
+    ).slice(0, 20);
+    const wasStub = isModify && isGenericDashboardStub(activeProject.screens);
+    const effectiveLang: CodeLanguage = isModify ? activeProject.language : language;
+
     return {
       source: 'local',
-      actionTaken: `Analyzed domain requirements and generated ${blueprint.name} (${language === 'kotlin' ? 'Kotlin' : 'Java'}) with ${blueprint.screens.length} organized sections.`,
+      actionTaken: isModify
+        ? wasStub
+          ? `Replaced generic dashboard stub in ${appName} with real ${blueprint.screens.length}-screen ${blueprint.name} workspace & native tools.`
+          : `Updated ${appName} (${effectiveLang === 'kotlin' ? 'Kotlin' : 'Java'}) while keeping all ${blueprint.screens.length} real native screens and tools intact.`
+        : `Analyzed domain requirements and generated ${blueprint.name} (${language === 'kotlin' ? 'Kotlin' : 'Java'}) with ${blueprint.screens.length} organized sections.`,
       agentSteps: [
-        `Auto-identified domain: ${blueprint.category} (${blueprint.screens.length} section-wise screens).`,
+        `${isModify ? 'Matched existing/requested' : 'Auto-identified'} domain: ${blueprint.category} (${blueprint.screens.length} section-wise screens).`,
         `Configured SAF Internal/SD storage strategy & version-scoped Android permissions.`,
-        `Wired real Material 3 navigation, Room SQLite (${blueprint.tables.length} table), and helper classes.`,
-        `Enabled ${blueprint.plugins.length} native plugin(s): ${blueprint.plugins.join(', ')}.`,
+        `Wired real Material 3 navigation, Room SQLite (${blueprint.tables.length} table), and native helper classes.`,
+        `Enabled ${mergedPlugins.length} native plugin(s): ${mergedPlugins.join(', ')}.`,
         `Added JUnit verification test & honest known limitations report.`,
       ],
       spec: {
-        name: blueprint.name,
+        name: appName,
         packageName,
         summary: blueprint.summary,
         minSdk: 24,
         targetSdk: 35,
-        primaryColor: blueprint.primaryColor,
-        secondaryColor: blueprint.secondaryColor,
+        primaryColor,
+        secondaryColor,
         navigationType: blueprint.navigationType,
         domainCategory: blueprint.category,
         storageStrategy: blueprint.storageStrategy,
@@ -1408,7 +1458,7 @@ export function buildLocalAgentResponse(
         sampleItems: blueprint.sampleItems,
         features: mergedFeatures,
         architectureNotes: blueprint.architectureNotes,
-        plugins: blueprint.plugins,
+        plugins: mergedPlugins,
         screens: blueprint.screens,
         tables: blueprint.tables,
         workflows: blueprint.workflows,
@@ -1417,11 +1467,64 @@ export function buildLocalAgentResponse(
   }
 
   const identity = inferAppIdentity(command, userFeatures);
-  const isModify = mode === 'modify' && activeProject !== null;
   const appName = isModify ? activeProject.name : identity.name;
   const packageName = isModify ? activeProject.packageName : `com.nicefactory.${toSafeSlug(appName)}`;
   const primaryColor = isModify ? activeProject.primaryColor : identity.primaryColor;
   const secondaryColor = isModify ? activeProject.secondaryColor || identity.secondaryColor : identity.secondaryColor;
+
+  // Preserve real existing screens in modify mode instead of overwriting them with generic tool cards
+  if (isModify && !isGenericDashboardStub(activeProject.screens)) {
+    const mergedFeatures = Array.from(
+      new Set([...(activeProject.features || []), ...userFeatures])
+    ).slice(0, 20);
+    const mergedPlugins = Array.from(new Set<PluginId>([...(activeProject.plugins || []), ...identity.plugins]));
+    return {
+      source: 'local',
+      actionTaken: `Preserved existing ${activeProject.screens.length} screen(s) in ${appName} and recorded ${userFeatures.length} requested update(s).`,
+      agentSteps: [
+        `Preserved existing real screens, tables, and navigation in ${appName}.`,
+        `Merged ${userFeatures.length} requested feature note(s) and ${mergedPlugins.length} plugin(s).`,
+        `Avoided overwriting custom screens with generic dashboard cards.`,
+      ],
+      spec: {
+        name: appName,
+        packageName,
+        summary: activeProject.summary,
+        minSdk: activeProject.minSdk || 24,
+        targetSdk: activeProject.targetSdk || 35,
+        primaryColor,
+        secondaryColor,
+        navigationType: activeProject.navigationType || 'bottom_nav',
+        domainCategory: activeProject.domainCategory || identity.category,
+        storageStrategy: activeProject.storageStrategy,
+        deviceCompatibility: activeProject.deviceCompatibility,
+        permissionNotes: activeProject.permissionNotes,
+        dependenciesRationale: activeProject.dependenciesRationale,
+        knownLimitations: activeProject.knownLimitations,
+        toolsIncluded: activeProject.toolsIncluded,
+        sampleItems: activeProject.sampleItems,
+        features: mergedFeatures,
+        architectureNotes: activeProject.architectureNotes,
+        plugins: mergedPlugins,
+        screens: activeProject.screens.map((s) => ({
+          name: s.name,
+          layoutName: s.layoutName,
+          description: s.description,
+          components: s.components.map((c) => ({
+            type: c.type,
+            viewId: c.viewId,
+            label: c.label,
+            hint: c.hint,
+            widthMode: c.widthMode,
+            actionType: c.actionType,
+            actionTarget: c.actionTarget,
+          })),
+        })),
+        tables: activeProject.tables,
+        workflows: activeProject.workflows,
+      },
+    };
+  }
 
   const mergedTools = Array.from(
     new Set([...(isModify ? activeProject.toolsIncluded || [] : []), ...userFeatures.map((f) => f.slice(0, 60))])
@@ -1468,13 +1571,13 @@ export function buildLocalAgentResponse(
     description: `Main section-wise dashboard for ${appName}.`,
     components: [
       { type: 'toolbar', viewId: 'topAppBar', label: appName, widthMode: 'match_parent', actionType: 'none' },
-      { type: 'stat_row', viewId: 'dashboardStats', label: `Tools: ${mergedTools.length} | Offline: Ready | API: 24-35`, widthMode: 'match_parent', actionType: 'none' },
-      { type: 'input', viewId: 'searchToolsInput', label: 'Search records or tools', hint: 'Type to filter...', widthMode: 'match_parent', actionType: 'search' },
+      { type: 'stat_row', viewId: 'homeSummaryStats', label: `Sections: ${toolScreens.length + 1} | Mode: Local | Saved: 0`, widthMode: 'match_parent', actionType: 'none' },
+      { type: 'input', viewId: 'searchToolsInput', label: 'Search saved records', hint: 'Search...', widthMode: 'match_parent', actionType: 'search' },
       ...mergedTools.slice(0, 5).map((tool, i) => ({
         type: 'card' as ComponentType,
         viewId: `toolCard${i + 1}`,
         label: tool,
-        hint: i < toolScreens.length ? 'Tap to open dedicated section' : 'Tap to add record',
+        hint: i < toolScreens.length ? 'Open section' : 'Add entry',
         widthMode: 'match_parent' as const,
         actionType: (i < toolScreens.length ? 'navigate' : 'add_record') as ComponentAction,
         actionTarget: i < toolScreens.length ? toolScreens[i].layoutName : undefined,

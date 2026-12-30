@@ -522,8 +522,17 @@ export const AgentView: React.FC<AgentViewProps> = ({
         const nextVersionCode = activeProject.buildConfig.versionCode + 1;
         const nextVersionName = bumpPatch(activeProject.buildConfig.versionName);
 
+        const shouldUpgradeToKotlin =
+          !activeProject.importedFromGithub &&
+          language === 'kotlin' &&
+          activeProject.language === 'java' &&
+          (spec.domainCategory === 'audio-editor' ||
+            spec.domainCategory === 'music-player' ||
+            sanitizedPlugins.includes('media3'));
+
         resultProject = {
           ...activeProject,
+          language: shouldUpgradeToKotlin ? 'kotlin' : activeProject.language,
           name: spec.name || activeProject.name,
           packageName: spec.packageName || activeProject.packageName,
           summary: spec.summary || activeProject.summary,
