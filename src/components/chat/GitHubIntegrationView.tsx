@@ -220,13 +220,40 @@ export const GitHubIntegrationView: React.FC<GitHubIntegrationViewProps> = ({
     void refreshPerms();
   };
 
-  const handleCopyCode = async (code: string) => {
+  const handleCopyCode = async (code: string): Promise<boolean> => {
     try {
-      await navigator.clipboard.writeText(code);
-      onNotify(`Copied GitHub code: ${code}`);
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(code);
+        onNotify(`GitHub code copied: ${code}`);
+        return true;
+      }
     } catch {
-      onNotify(`Code: ${code}`);
+      // Android WebView may not expose the browser Clipboard API; use the text-selection fallback below.
     }
+
+    try {
+      const field = document.createElement('textarea');
+      field.value = code;
+      field.setAttribute('readonly', '');
+      field.style.position = 'fixed';
+      field.style.opacity = '0';
+      field.style.pointerEvents = 'none';
+      document.body.appendChild(field);
+      field.focus();
+      field.select();
+      field.setSelectionRange(0, code.length);
+      const copied = document.execCommand('copy');
+      document.body.removeChild(field);
+      if (copied) {
+        onNotify(`GitHub code copied: ${code}`);
+        return true;
+      }
+    } catch {
+      // Keep the visible one-time code available for manual copy.
+    }
+
+    onNotify(`Select and copy this GitHub code: ${code}`);
+    return false;
   };
 
   const GitHubIcon = ACTION_ICONS.github;
@@ -303,8 +330,8 @@ export const GitHubIntegrationView: React.FC<GitHubIntegrationViewProps> = ({
             </button>
             <button
               type="button"
-              onClick={() => {
-                void handleCopyCode(deviceFlow.userCode);
+              onClick={async () => {
+                await handleCopyCode(deviceFlow.userCode);
                 if (onOpenDevicePage) {
                   onOpenDevicePage(deviceFlow.verificationUri, deviceFlow.userCode);
                 }
