@@ -1275,10 +1275,27 @@ Rules:
         })
         .filter((p): p is { path: string; content: string; reason: string } => Boolean(p));
 
+      // Apply the same anti-wipe guard used by the main agent before returning repair patches.
+      // Compare only against the exact source files supplied for this repair request.
+      const patchValidation = validateAndroidPatches(
+        patches.map((patch) => ({ path: patch.path, content: patch.content })),
+        Object.entries(safeFiles).map(([filePath, content]) => ({ path: filePath, content }))
+      );
+      if (!patchValidation.accepted) {
+        res.status(422).json({
+          error: 'AI repair patch blocked because it may destructively replace existing Android source.',
+          failureDiagnosis,
+          patchValidation,
+          patches: [],
+        });
+        return;
+      }
+
       res.json({
         diagnosis: result.diagnosis || 'Build error analyzed.',
         failureDiagnosis,
         patches,
+        patchValidation,
         verification: result.verification || 'Re-run GitHub Actions Gradle build to verify.',
       });
     } catch (err) {
