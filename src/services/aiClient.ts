@@ -50,7 +50,7 @@ export function setSavedServerUrl(raw: string): void {
   }
 }
 
-export const DEFAULT_BACKEND_URL = 'https://app-factory-c7il.onrender.com';
+export const DEFAULT_BACKEND_URL = 'https://app-factory-orgh.onrender.com';
 
 export function getApiBaseUrl(): string {
   const saved = getSavedServerUrl();
