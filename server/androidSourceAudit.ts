@@ -92,5 +92,52 @@ export function auditAndroidSourceFiles(files: SourceFile[]): SourceAuditResult 
     }
   }
 
+
+  // Cross-file XML ID validation. Only enforce when matching layout resources are supplied.
+  const layoutFiles = sourceFiles.filter((file) => /(^|\/)res\/layout[^/]*\/[^/]+\.xml$/i.test(file.path));
+  const declaredIds = new Set<string>();
+  for (const file of layoutFiles) {
+    for (const match of file.content.matchAll(/android:id\s*=\s*["']@\+?id\/([A-Za-z0-9_]+)["']/g)) {
+      declaredIds.add(match[1]);
+    }
+  }
+  if (layoutFiles.length > 0) {
+    for (const file of sourceFiles.filter((item) => /\.(kt|java)$/i.test(item.path))) {
+      const refs = new Set<string>();
+      for (const match of file.content.matchAll(/R\.id\.([A-Za-z0-9_]+)/g)) refs.add(match[1]);
+      for (const match of file.content.matchAll(/binding\.([A-Za-z][A-Za-z0-9_]*)/g)) {
+        const snake = match[1].replace(/[A-Z]/g, (letter) => '_' + letter.toLowerCase());
+        refs.add(snake);
+      }
+      for (const id of refs) {
+        if (!declaredIds.has(id)) {
+          add('error', normalizePath(file.path), `Native view reference "${id}" has no matching ID in the supplied layout XML files.`);
+        }
+      }
+    }
+  }
+
+  // Manifest component references should resolve to a class in the supplied Kotlin/Java sources.
+  if (manifest && hasKotlinOrJava) {
+    const classNames = new Set<string>();
+    for (const file of sourceFiles.filter((item) => /\.(kt|java)$/i.test(item.path))) {
+      for (const match of file.content.matchAll(/\bclass\s+([A-Za-z_][A-Za-z0-9_]*)/g)) classNames.add(match[1]);
+      for (const match of file.content.matchAll(/\bobject\s+([A-Za-z_][A-Za-z0-9_]*)/g)) classNames.add(match[1]);
+    }
+    const componentPattern = /<(?:activity|activity-alias|service|receiver|provider)\b[^>]*android:name\s*=\s*["']([^"']+)["']/g;
+    for (const match of manifest.content.matchAll(componentPattern)) {
+      const declared = match[1].split('.').filter(Boolean).pop() || '';
+      if (declared && !classNames.has(declared) && !declared.startsWith('${')) {
+        add('warning', normalizePath(manifest.path), `Manifest component "${match[1]}" was not found among the supplied source classes; verify it exists in another project file.`);
+      }
+    }
+  }
+
+  // Library imports without any Gradle build file are surfaced for review, not blocked.
+  const gradleFiles = sourceFiles.filter((file) => /(^|\/)(?:build\.gradle|build\.gradle\.kts|settings\.gradle|settings\.gradle\.kts)$/i.test(file.path));
+  if (hasKotlinOrJava && gradleFiles.length === 0) {
+    add('warning', '(project)', 'No Gradle build file was supplied; imported Android libraries and plugin dependencies cannot be cross-checked.');
+  }
+
   return { valid: !findings.some((finding) => finding.severity === 'error'), findings };
 }
