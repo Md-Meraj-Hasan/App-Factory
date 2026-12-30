@@ -1185,6 +1185,9 @@ User Change Request:
       }
 
       const logDigest = extractServerErrorDigest(buildLog, 14000);
+      // Deterministic CI classification is supplied alongside the raw log so the repair model
+      // can prioritize concrete evidence and inspect source before proposing changes.
+      const failureDiagnosis = diagnoseAndroidBuildFailure(logDigest);
       const ai = getGeminiClient();
       let repairTimer: ReturnType<typeof setTimeout> | null = null;
       const interactionPromise = ai.interactions.create({
@@ -1200,9 +1203,11 @@ Rules:
 - Never silence errors with empty catch blocks or weaken validation.
 - Check imports, ViewBinding snake_case-vs-camelCase field names, XML IDs, Kotlin 2.0 compatibility, AGP 8.5.2, Gradle 8.7, Room 2.6.1, KSP 2.0.20-1.0.25, and unit test JVM safety.
 - Room: @PrimaryKey(autoGenerate=true) must use Int or Long. Only include ksp("androidx.room:room-compiler:...") when id("com.google.devtools.ksp") plugin is applied.
-- Only patch paths that EXACTLY match keys in Available project files, and return the COMPLETE replacement content for each patched file.
-- If a file does not need changes, do NOT include it in patches. Never claim the build passed — Gradle must verify it.`,
-        input: `Project: ${projectPath}\nBuild failure log:\n${logDigest}\n\nAvailable project files (path => complete contents):\n${JSON.stringify(safeFiles)}`,
+ - Only patch paths that EXACTLY match keys in Available project files, and return the COMPLETE replacement content for each patched file.
+- If a file does not need changes, do NOT include it in patches. Never claim the build passed — Gradle must verify it.
+- Treat the structured failure classification as a hypothesis backed by its evidence, not as proof. Inspect source/configuration files and resolve the earliest root cause; do not patch based only on the category label.
+- If the category is unknown or confidence is low, state uncertainty and inspect the raw log/source before making a narrow patch.`,
+        input: `Project: ${projectPath}\nStructured CI failure diagnosis:\n${JSON.stringify(failureDiagnosis)}\n\nBuild failure log:\n${logDigest}\n\nAvailable project files (path => complete contents):\n${JSON.stringify(safeFiles)}`,
         response_format: {
           type: 'text',
           mime_type: 'application/json',
@@ -1272,6 +1277,7 @@ Rules:
 
       res.json({
         diagnosis: result.diagnosis || 'Build error analyzed.',
+        failureDiagnosis,
         patches,
         verification: result.verification || 'Re-run GitHub Actions Gradle build to verify.',
       });
