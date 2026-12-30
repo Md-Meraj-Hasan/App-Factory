@@ -242,10 +242,10 @@ jobs:
           import json, pathlib, re, os
           root = pathlib.Path("build-diagnostics")
           files = sorted(root.glob("*.log"))
-          text = "\\n".join(p.read_text(encoding="utf-8", errors="replace") for p in files)
+          text = "\n".join(p.read_text(encoding="utf-8", errors="replace") for p in files)
           rules = [
-            ("dependency-resolution", [r"Could not resolve all files", r"Could not find .+:[\\w.-]+", r"Failed to resolve"]),
-            ("gradle-plugin-compatibility", [r"Minimum supported Gradle version", r"requires Gradle version", r"com\\.android\\.tools\\.build:gradle"]),
+            ("dependency-resolution", [r"Could not resolve all files", r"Could not find .+:[\w.-]+", r"Failed to resolve"]),
+            ("gradle-plugin-compatibility", [r"Minimum supported Gradle version", r"requires Gradle version", r"com\.android\.tools\.build:gradle"]),
             ("jdk-kotlin-compatibility", [r"JVM target compatibility", r"Inconsistent JVM-target", r"Unsupported class file major version"]),
             ("manifest-merge", [r"Manifest merger failed", r"uses-sdk:minSdkVersion", r"Attribute .+ is also present"]),
             ("missing-resource", [r"resource .+ not found", r"failed linking references", r"AAPT2?.*error"]),
@@ -253,7 +253,7 @@ jobs:
             ("android-sdk", [r"Failed to find target with hash string", r"SDK location not found", r"Build Tools revision .+ not found"]),
             ("unit-test", [r"There were failing tests", r"tests? failed", r"AssertionError"]),
             ("packaging-signing", [r"apksigner.*(?:failed|error)", r"zipalign.*failed", r"APK package metadata could not be read"]),
-            ("kotlin-java-compile", [r"Unresolved reference", r"cannot find symbol", r"Compilation error", r"^e: .+\\.kt:\\d+:\\d+:"]),
+            ("kotlin-java-compile", [r"Unresolved reference", r"cannot find symbol", r"Compilation error", r"^e: .+\.kt:\d+:\d+:"]),
           ]
           matches = []
           lines = [line.strip() for line in text.splitlines() if line.strip()]
