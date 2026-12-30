@@ -29,3 +29,14 @@ test('unknown logs stay explicitly unknown', () => {
   assert.equal(result.category, 'unknown');
   assert.equal(result.confidence, 'low');
 });
+
+test('retains multiple independent failure categories from one log', () => {
+  const result = diagnoseAndroidBuildFailure([
+    'Could not resolve all files for configuration :app:debugRuntimeClasspath.',
+    'e: app/src/main/java/MainActivity.kt:42:9: Unresolved reference: player',
+    'Manifest merger failed : uses-sdk:minSdkVersion conflict',
+  ].join('\\n'));
+  assert.ok(['dependency-resolution', 'kotlin-java-compile', 'manifest-merge'].includes(result.category));
+  assert.ok(result.relatedFailures.some((item) => item.category === 'manifest-merge'));
+  assert.ok(result.relatedFailures.some((item) => item.category === 'kotlin-java-compile'));
+});
