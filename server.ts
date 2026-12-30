@@ -611,7 +611,13 @@ ${command || (validatedScreenshots.length > 0 ? 'Analyze the attached screenshot
       }
 
       if (!rawText) {
-        throw new Error(providerErrors.length ? `All configured AI providers failed. ${providerErrors.join(' | ')}` : 'validatedScreenshots.length > 0 ? 'Screenshot analysis requires GEMINI_API_KEY; no Gemini provider is configured.' : 'No AI provider is configured.');
+        throw new Error(
+          providerErrors.length
+            ? `All configured AI providers failed. ${providerErrors.join(' | ')}`
+            : validatedScreenshots.length > 0
+              ? 'Screenshot analysis requires GEMINI_API_KEY; no Gemini provider is configured.'
+              : 'No AI provider is configured.'
+        );
       }
 
       const parsed = JSON.parse(rawText);
