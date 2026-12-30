@@ -35,7 +35,7 @@ test('retains multiple independent failure categories from one log', () => {
     'Could not resolve all files for configuration :app:debugRuntimeClasspath.',
     'e: app/src/main/java/MainActivity.kt:42:9: Unresolved reference: player',
     'Manifest merger failed : uses-sdk:minSdkVersion conflict',
-  ].join('\\n'));
+  ].join('\n'));
   assert.ok(['dependency-resolution', 'kotlin-java-compile', 'manifest-merge'].includes(result.category));
   assert.ok(result.relatedFailures.some((item) => item.category === 'manifest-merge'));
   assert.ok(result.relatedFailures.some((item) => item.category === 'kotlin-java-compile'));
