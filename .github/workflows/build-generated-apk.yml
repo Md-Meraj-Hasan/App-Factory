@@ -65,7 +65,27 @@ jobs:
           fi
           echo "sdk.dir=${SDK_DIR}" > "${PROJECT_PATH}/local.properties"
 
-      - name: Setup Gradle 8.7
+      - name: Validate Gradle Wrapper and select build command
+        id: gradle_setup
+        env:
+          PROJECT_PATH: ${{ inputs.project_path }}
+        run: |
+          set -euo pipefail
+          if [ -f "${PROJECT_PATH}/gradlew" ]; then
+            if [ ! -f "${PROJECT_PATH}/gradle/wrapper/gradle-wrapper.jar" ] || [ ! -f "${PROJECT_PATH}/gradle/wrapper/gradle-wrapper.properties" ]; then
+              echo "ERROR: Gradle wrapper is incomplete. Both wrapper JAR and properties are required." | tee build-diagnostics/gradle-setup.log
+              exit 1
+            fi
+            chmod +x "${PROJECT_PATH}/gradlew"
+            echo "command=./gradlew" >> "$GITHUB_OUTPUT"
+            echo "Using the project's Gradle Wrapper and pinned Gradle distribution." | tee build-diagnostics/gradle-setup.log
+          else
+            echo "command=gradle" >> "$GITHUB_OUTPUT"
+            echo "WARNING: Gradle Wrapper missing; using CI-installed Gradle 8.7 fallback." | tee build-diagnostics/gradle-setup.log
+          fi
+
+      - name: Setup Gradle fallback
+        if: steps.gradle_setup.outputs.command == 'gradle'
         uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.7'
@@ -76,14 +96,14 @@ jobs:
         working-directory: ${{ inputs.project_path }}
         run: |
           set -o pipefail
-          gradle testDebugUnitTest --no-daemon --stacktrace 2>&1 | tee "$GITHUB_WORKSPACE/build-diagnostics/unit-tests.log"
+          ${{ steps.gradle_setup.outputs.command }} testDebugUnitTest --no-daemon --stacktrace 2>&1 | tee "$GITHUB_WORKSPACE/build-diagnostics/unit-tests.log"
 
       - name: Compile Debug APK
         id: assemble_apk
         working-directory: ${{ inputs.project_path }}
         run: |
           set -o pipefail
-          gradle assembleDebug --no-daemon --stacktrace 2>&1 | tee "$GITHUB_WORKSPACE/build-diagnostics/gradle-build.log"
+          ${{ steps.gradle_setup.outputs.command }} assembleDebug --no-daemon --stacktrace 2>&1 | tee "$GITHUB_WORKSPACE/build-diagnostics/gradle-build.log"
 
       - name: Verify APK Artifact (existence, package ID, version, signing)
         id: verify_apk
@@ -91,11 +111,18 @@ jobs:
           PROJECT_PATH: ${{ inputs.project_path }}
           TARGET_SDK: ${{ inputs.target_sdk || 35 }}
         run: |
-          APK="${PROJECT_PATH}/app/build/outputs/apk/debug/app-debug.apk"
-          if [ ! -s "$APK" ]; then
-            echo "ERROR: APK artifact missing or empty: $APK" | tee -a build-diagnostics/apk-verify.log
+          APK=""
+          mapfile -t APK_CANDIDATES < <(find "$PROJECT_PATH" -type f -path '*/build/outputs/apk/debug/*.apk' -size +0c | sort)
+          if [ "${#APK_CANDIDATES[@]}" -eq 0 ]; then
+            echo "ERROR: No non-empty debug APK found under $PROJECT_PATH" | tee -a build-diagnostics/apk-verify.log
             exit 1
           fi
+          if [ "${#APK_CANDIDATES[@]}" -gt 1 ]; then
+            echo "ERROR: Multiple debug APKs found; refusing to choose an unverified artifact:" | tee -a build-diagnostics/apk-verify.log
+            printf '%s\\n' "${APK_CANDIDATES[@]}" | tee -a build-diagnostics/apk-verify.log
+            exit 1
+          fi
+          APK="${APK_CANDIDATES[0]}"
           SIZE=$(stat -c%s "$APK")
           SHA256=$(sha256sum "$APK" | awk '{print $1}')
           BUILD_TOOLS="${ANDROID_HOME:-$ANDROID_SDK_ROOT}/build-tools/${TARGET_SDK}.0.0"
@@ -145,7 +172,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: ${{ inputs.app_name }}-debug-apk
-          path: ${{ inputs.project_path }}/app/build/outputs/apk/debug/app-debug.apk
+          path: ${{ inputs.project_path }}/**/build/outputs/apk/debug/*.apk
           retention-days: 30
 
       - name: Record Build History Entry (Preserves Last-Good APK)
