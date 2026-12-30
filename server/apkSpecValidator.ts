@@ -23,6 +23,13 @@ const ALLOWED_PLUGIN_ACTIONS = new Set([
   'audio_play', 'audio_pause', 'audio_stop', 'mp3_cut_export', 'mp3_join_export',
 ]);
 
+
+const INTERACTIVE_COMPONENT_TYPES = new Set([
+  'button', 'fab', 'card', 'switch', 'chip_group', 'tabs', 'input', 'list',
+]);
+
+const ACTIONLESS_COMPONENT_TYPES = new Set(['text', 'toolbar', 'image', 'stat_row']);
+
 const asText = (value: unknown): string => typeof value === 'string' ? value.trim() : '';
 
 export function validateApkProjectSpec(spec: any): SpecValidationResult {
@@ -71,6 +78,13 @@ export function validateApkProjectSpec(spec: any): SpecValidationResult {
       const actionType = asText(component?.actionType).toLowerCase();
       const target = asText(component?.actionTarget);
       const label = asText(component?.label) || `component ${componentIndex + 1}`;
+      const componentType = asText(component?.type).toLowerCase();
+      if (INTERACTIVE_COMPONENT_TYPES.has(componentType) && (!actionType || actionType === 'none')) {
+        problems.push(`interactive component "${label}" has no connected action (screen ${screenIndex + 1})`);
+      }
+      if (actionType === 'none' && target) {
+        problems.push(`component "${label}" declares an action target but actionType is none`);
+      }
       if (actionType && !ACTION_TYPES.has(actionType)) {
         problems.push(`unsupported actionType "${actionType}" on ${label} (screen ${screenIndex + 1})`);
         return;
