@@ -127,7 +127,7 @@ export async function runHybridAgentCommand(params: {
   }
 
   const jobId = result.data.requestId || requestId;
-  const deadline = Date.now() + 270000;
+  const deadline = Date.now() + 570000;
   while (Date.now() < deadline) {
     await new Promise((resolve) => setTimeout(resolve, 2000));
     const status = await getApiJson<{ status: 'running' | 'done' | 'error' | 'not_found'; result?: AgentApiPayload }>(
@@ -146,7 +146,7 @@ export async function runHybridAgentCommand(params: {
     if (status.data.status === 'not_found') throw new Error('APK Agent job expired or server restarted. Please retry.');
   }
 
-  throw new Error('APK Agent is still processing after 4.5 minutes. Please retry; the server may still finish this job.');
+  throw new Error('APK Agent is still processing after 9.5 minutes. Please retry; the server may still finish this job.');
 }
 
 /**
