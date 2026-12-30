@@ -77,7 +77,7 @@ export const GitHubIntegrationView: React.FC<GitHubIntegrationViewProps> = ({
   const [loadingRunLogId, setLoadingRunLogId] = useState<number | null>(null);
 
   const activeBackendUrl = getApiBaseUrl();
-  const usingFlaggedDefaultHost = activeBackendUrl.includes('app-factory-c7il.onrender.com');
+  const usingFlaggedDefaultHost = activeBackendUrl.includes('app-factory-orgh.onrender.com');
 
   const refreshPerms = useCallback(async () => {
     setLoadingPerms(true);
