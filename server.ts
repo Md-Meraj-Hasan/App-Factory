@@ -635,6 +635,59 @@ ${command || (validatedScreenshots.length > 0 ? 'Analyze the attached screenshot
       }
 
       const parsed = JSON.parse(rawText);
+      // Server-side anti-dummy gate: reject empty/skeleton specs instead of presenting them as completed APK work.
+      const spec = parsed?.spec;
+      const specProblems: string[] = [];
+      if (!spec || typeof spec !== 'object') {
+        specProblems.push('missing native Android project specification');
+      } else {
+        if (!Array.isArray(spec.features) || spec.features.length === 0) {
+          specProblems.push('no concrete app features were defined');
+        }
+        if (!Array.isArray(spec.screens) || spec.screens.length === 0) {
+          specProblems.push('no app screens were defined');
+        } else if (spec.screens.some((screen: any) =>
+          typeof screen?.name !== 'string' ||
+          typeof screen?.layoutName !== 'string' ||
+          !Array.isArray(screen?.components) ||
+          screen.components.length === 0
+        )) {
+          specProblems.push('one or more screens have no usable components');
+        }
+        if (!Array.isArray(spec.workflows) || spec.workflows.length === 0) {
+          specProblems.push('no user-action workflows were defined');
+        } else {
+          const screenNames = new Set(
+            spec.screens.map((screen: any) => String(screen?.name || '').trim().toLowerCase())
+          );
+          const layoutNames = new Set(
+            spec.screens.map((screen: any) => String(screen?.layoutName || '').trim().toLowerCase())
+          );
+          const invalidWorkflows = spec.workflows.filter((workflow: any) => {
+            const target = String(workflow?.targetScreen || '').trim().toLowerCase();
+            return !String(workflow?.trigger || '').trim() ||
+              !String(workflow?.action || '').trim() ||
+              (!screenNames.has(target) && !layoutNames.has(target));
+          });
+          if (invalidWorkflows.length > 0) {
+            specProblems.push(`${invalidWorkflows.length} workflow(s) have missing actions or invalid target screens`);
+          }
+        }
+        const advertisedText = [
+          ...(Array.isArray(spec.features) ? spec.features : []),
+          ...(Array.isArray(spec.screens) ? spec.screens.flatMap((screen: any) => [
+            screen?.description || '',
+            ...(Array.isArray(screen?.components) ? screen.components.map((component: any) => component?.label || '') : []),
+          ]) : []),
+        ].join(' ').toLowerCase();
+        if (/\\b(todo|coming soon|under construction|placeholder|dummy feature|not implemented)\\b/.test(advertisedText)) {
+          specProblems.push('the specification advertises placeholder or unfinished functionality');
+        }
+      }
+      if (specProblems.length > 0) {
+        throw new Error(`ZERO-DUMMY QUALITY GATE BLOCKED this APK response: ${specProblems.join('; ')}. The Agent must regenerate a complete, honest specification; no dummy APK will be marked ready.`);
+      }
+
       const safeFilePatches = (Array.isArray(parsed?.filePatches) ? parsed.filePatches : []).filter((p: any) => {
         const fp = typeof p?.path === 'string' ? p.path.replace(/\\/g, '/').trim() : '';
         return (
