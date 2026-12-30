@@ -32,7 +32,7 @@ export function auditAndroidProjectConfig(files: ProjectFile[]): AndroidConfigAu
     add('(project)', 'No build.gradle/build.gradle.kts supplied; Gradle SDK, plugin and library declarations cannot be verified.');
   } else if (appGradle) {
     const cfg = appGradle.content;
-    if (!/\bcompileSdk(?:Version)?\s*(?:=\s*)?\d+/i.test(cfg) && !/compileSdk\s*\(?\s*libs\./i.test(cfg)) {
+    if (!/\bcompileSdk(?:Version)?\s*(?:=\s*)?\d+/i.test(cfg) && !/compileSdk\s*\(?\s*libs\./i.test(cfg) && !/\bcompileSdk\s*=\s*\d+/i.test(cfg)) {
       add(norm(appGradle.path), 'compileSdk is not directly visible; verify it is supplied by a convention plugin or version catalog.');
     }
     if (!/\bminSdk(?:Version)?\s*(?:=\s*)?\d+/i.test(cfg) && !/minSdk\s*\(?\s*libs\./i.test(cfg)) {
@@ -86,8 +86,6 @@ export function auditAndroidProjectConfig(files: ProjectFile[]): AndroidConfigAu
     if (/READ_EXTERNAL_STORAGE|WRITE_EXTERNAL_STORAGE/.test(source) && !/READ_EXTERNAL_STORAGE|WRITE_EXTERNAL_STORAGE/.test(xml)) {
       add(norm(manifest.path), 'Source references legacy shared-storage permissions, but the manifest does not declare them; prefer Storage Access Framework or verify scoped-storage compatibility.');
     }
-  } else if (kotlinJava.length && !manifest) {
-    add('(project)', 'No AndroidManifest.xml supplied; feature-specific permission declarations cannot be checked.');
   }
 
   return { valid: true, findings };
