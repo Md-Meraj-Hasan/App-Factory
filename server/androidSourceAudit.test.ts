@@ -40,3 +40,28 @@ test('warns when native source has no manifest or layout files', () => {
   assert.equal(result.findings.length, 2);
   assert.ok(result.findings.every((item) => item.severity === 'warning'));
 });
+
+test('blocks Kotlin R.id references missing from supplied XML layouts', () => {
+  const result = auditAndroidSourceFiles([
+    { path: 'app/src/main/java/com/example/MainActivity.kt', content: 'class MainActivity { val view = findViewById(R.id.btn_missing) }' },
+    { path: 'app/src/main/res/layout/activity_main.xml', content: '<LinearLayout><Button android:id="@+id/btn_open" /></LinearLayout>' },
+  ]);
+  assert.equal(result.valid, false);
+  assert.match(result.findings.map((item) => item.message).join(' '), /btn_missing/);
+});
+
+test('accepts matching ViewBinding camelCase and XML snake_case IDs', () => {
+  const result = auditAndroidSourceFiles([
+    { path: 'app/src/main/java/com/example/MainActivity.kt', content: 'class MainActivity { fun bind() { binding.btnOpenFile.setOnClickListener { openFile() } } }' },
+    { path: 'app/src/main/res/layout/activity_main.xml', content: '<LinearLayout><Button android:id="@+id/btn_open_file" /></LinearLayout>' },
+  ]);
+  assert.equal(result.valid, true);
+});
+
+test('warns when a manifest component class is not present in supplied sources', () => {
+  const result = auditAndroidSourceFiles([
+    { path: 'app/src/main/AndroidManifest.xml', content: '<manifest><application><activity android:name=".MissingActivity" /></application></manifest>' },
+    { path: 'app/src/main/java/com/example/MainActivity.kt', content: 'class MainActivity' },
+  ]);
+  assert.ok(result.findings.some((item) => item.severity === 'warning' && /MissingActivity/.test(item.message)));
+});
