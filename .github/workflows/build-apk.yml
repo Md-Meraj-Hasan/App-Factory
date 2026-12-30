@@ -29,6 +29,9 @@ jobs:
       - name: Run automated engineering & anti-fake verification
         run: npx tsx scripts/verify-engineering.ts
 
+      - name: Run AI Agent quality regression suite
+        run: npm run test:agent-quality
+
       - name: Build production bundle & repo ZIP
         run: npm run build
 
