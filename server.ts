@@ -51,6 +51,7 @@ import { validateApkProjectSpec } from './server/apkSpecValidator.ts';
 import { auditAndroidSourceFiles } from './server/androidSourceAudit.ts';
 import { auditAndroidProjectConfig } from './server/androidProjectConfigAudit.ts';
 import { diagnoseAndroidBuildFailure } from './server/buildFailureDiagnostics.ts';
+import { sanitizeBuildDiagnosisReport } from './server/buildDiagnosisReport.ts';
 import { validateAndroidPatches } from './server/androidPatchValidation.ts';
 
 const PORT = Number(process.env.PORT) || 3000;
@@ -216,31 +217,7 @@ async function startServer() {
       const language = req.body?.language === 'java' ? 'java' : 'kotlin';
       const activeProject = req.body?.activeProject || null;
       const errorLog = typeof req.body?.errorLog === 'string' ? req.body.errorLog.trim().slice(0, 20000) : '';
-      const rawBuildDiagnosis = req.body?.buildDiagnosis && typeof req.body.buildDiagnosis === 'object' && !Array.isArray(req.body.buildDiagnosis)
-        ? req.body.buildDiagnosis
-        : null;
-      const safeBuildDiagnosis = rawBuildDiagnosis
-        ? {
-            status: typeof rawBuildDiagnosis.status === 'string' ? rawBuildDiagnosis.status.slice(0, 40) : 'unknown',
-            primaryCategory: typeof rawBuildDiagnosis.primaryCategory === 'string' ? rawBuildDiagnosis.primaryCategory.slice(0, 80) : 'unknown',
-            relatedFailures: Array.isArray(rawBuildDiagnosis.relatedFailures)
-              ? rawBuildDiagnosis.relatedFailures.slice(0, 8).map((item: any) => ({
-                  category: typeof item?.category === 'string' ? item.category.slice(0, 80) : 'unknown',
-                  evidence: Array.isArray(item?.evidence) ? item.evidence.slice(0, 5).map((line: unknown) => String(line).slice(0, 500)) : [],
-                }))
-              : [],
-            evidence: Array.isArray(rawBuildDiagnosis.evidence)
-              ? rawBuildDiagnosis.evidence.slice(0, 12).map((line: unknown) => String(line).slice(0, 500))
-              : [],
-            unitTestsOutcome: typeof rawBuildDiagnosis.unitTestsOutcome === 'string' ? rawBuildDiagnosis.unitTestsOutcome.slice(0, 40) : 'unknown',
-            assembleOutcome: typeof rawBuildDiagnosis.assembleOutcome === 'string' ? rawBuildDiagnosis.assembleOutcome.slice(0, 40) : 'unknown',
-            verifyOutcome: typeof rawBuildDiagnosis.verifyOutcome === 'string' ? rawBuildDiagnosis.verifyOutcome.slice(0, 40) : 'unknown',
-            requiresSourceInspection: rawBuildDiagnosis.requiresSourceInspection !== false,
-            diagnosticFiles: Array.isArray(rawBuildDiagnosis.diagnosticFiles)
-              ? rawBuildDiagnosis.diagnosticFiles.slice(0, 10).map((name: unknown) => String(name).replace(/[\\/]/g, '').slice(0, 100))
-              : [],
-          }
-        : null;
+      const safeBuildDiagnosis = sanitizeBuildDiagnosisReport(req.body?.buildDiagnosis);
       const rawScreenshots = Array.isArray(req.body?.screenshots) ? req.body.screenshots : [];
       const rawProjectFiles = Array.isArray(req.body?.projectFiles) ? req.body.projectFiles : [];
 
