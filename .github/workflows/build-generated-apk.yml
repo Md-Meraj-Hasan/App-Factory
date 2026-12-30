@@ -270,7 +270,7 @@ jobs:
             "unitTestsOutcome": os.environ.get("UNIT_STATUS", "skipped"),
             "assembleOutcome": os.environ.get("BUILD_STATUS", "skipped"),
             "verifyOutcome": os.environ.get("VERIFY_STATUS", "skipped"),
-            "requiresSourceInspection": primary not in ("none", "unknown"),
+            "requiresSourceInspection": primary != "none",
             "diagnosticFiles": [str(p) for p in files],
           }
           (root / "failure-diagnosis.json").write_text(json.dumps(report, indent=2), encoding="utf-8")
