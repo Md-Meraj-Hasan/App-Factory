@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { AI_MODE_OPTIONS, AppSettings, ChatAiMode } from '../../services/chatStore';
 import { ThemePreference, UI_TOKENS, ICON_SIZES } from '../../ui/designTokens';
 import { ACTION_ICONS } from '../../ui/iconRegistry';
+import { getApiJson, postAiJson } from '../../services/aiClient';
 
 interface SettingsViewProps {
   settings: AppSettings;
@@ -11,10 +12,15 @@ interface SettingsViewProps {
   onNotify: (msg: string) => void;
 }
 
-type SettingsSection = 'general' | 'appearance' | 'privacy' | 'about';
+type SettingsSection = 'general' | 'providers' | 'appearance' | 'privacy' | 'about';
+
+type ProviderId = 'openai' | 'gemini' | 'deepseek';
+type ProviderStatus = { id: string; name: string; configured: boolean; defaultModel: string; description: string; usage: { lastStatus: 'untested' | 'ok' | 'error'; lastLatencyMs: number | null; lastError: string | null } };
+type ProviderSnapshot = { providers: ProviderStatus[]; preferences: { primaryProvider: string; backupProvider: string; autoFallback: boolean }; securityNote: string };
 
 const SECTIONS: Array<{ id: SettingsSection; label: string }> = [
   { id: 'general', label: 'APK Agent' },
+  { id: 'providers', label: 'AI Providers' },
   { id: 'appearance', label: 'Appearance' },
   { id: 'privacy', label: 'Privacy & Data' },
   { id: 'about', label: 'About' },
@@ -25,9 +31,48 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   onUpdateSettings,
   onClearChats,
   onOpenSection,
+  onNotify,
 }) => {
   const [section, setSection] = useState<SettingsSection>('general');
   const [confirmClearChats, setConfirmClearChats] = useState(false);
+  const [providerSnapshot, setProviderSnapshot] = useState<ProviderSnapshot | null>(null);
+  const [providerLoading, setProviderLoading] = useState(false);
+  const [providerSaving, setProviderSaving] = useState(false);
+  const [testingProvider, setTestingProvider] = useState<string | null>(null);
+  const [providerError, setProviderError] = useState('');
+
+  const loadProviders = async () => {
+    setProviderLoading(true);
+    setProviderError('');
+    const result = await getApiJson<ProviderSnapshot>('/api/ai/providers');
+    if (result.ok) setProviderSnapshot(result.data);
+    else setProviderError(result.fallbackToLocal ? result.reason : result.error);
+    setProviderLoading(false);
+  };
+
+  const saveProviderPreferences = async (patch: Partial<ProviderSnapshot['preferences']>) => {
+    if (!providerSnapshot) return;
+    setProviderSaving(true);
+    setProviderError('');
+    const result = await postAiJson<ProviderSnapshot & { ok: boolean }>('/api/ai/providers/preferences', { ...providerSnapshot.preferences, ...patch });
+    if (result.ok) {
+      setProviderSnapshot(result.data);
+      onNotify('AI provider preferences saved on server.');
+    } else setProviderError(result.fallbackToLocal ? result.reason : result.error);
+    setProviderSaving(false);
+  };
+
+  const testProvider = async (providerId: ProviderId) => {
+    setTestingProvider(providerId);
+    setProviderError('');
+    const result = await postAiJson<{ ok: boolean; message?: string; error?: string; snapshot?: ProviderSnapshot }>('/api/ai/providers/test', { providerId }, 60000);
+    if (result.ok) {
+      if (result.data.snapshot) setProviderSnapshot(result.data.snapshot);
+      onNotify(result.data.message || (result.data.ok ? 'Provider connection successful.' : 'Provider test failed.'));
+      if (!result.data.ok) setProviderError(result.data.error || result.data.message || 'Connection test failed.');
+    } else setProviderError(result.fallbackToLocal ? result.reason : result.error);
+    setTestingProvider(null);
+  };
 
   const DarkIcon = ACTION_ICONS.themeDark;
   const LightIcon = ACTION_ICONS.themeLight;
@@ -42,7 +87,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           <button
             key={s.id}
             type="button"
-            onClick={() => setSection(s.id)}
+            onClick={() => { setSection(s.id); if (s.id === 'providers' && !providerSnapshot) void loadProviders(); }}
             className={`px-3 py-2 text-left text-xs font-medium rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
               section === s.id
                 ? 'bg-teal-500/12 text-teal-800 dark:text-teal-300'
@@ -130,6 +175,43 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 <ArrowRightIcon className={`${ICON_SIZES.sm} shrink-0`} />
               </button>
             </div>
+          </section>
+        )}
+
+        {section === 'providers' && (
+          <section className={`rounded-xl p-4 sm:p-5 space-y-4 ${UI_TOKENS.surface}`}>
+            <div className="flex items-center justify-between gap-3">
+              <div><h2 className="text-base font-semibold text-slate-900 dark:text-[#eceef2]">AI Provider Connections</h2><p className="text-xs text-slate-500 dark:text-[#848d9e]">Manage server-side API connections and fallback order.</p></div>
+              <button type="button" onClick={() => void loadProviders()} disabled={providerLoading} className={UI_TOKENS.btnSecondary}>{providerLoading ? 'Refreshing…' : 'Refresh'}</button>
+            </div>
+            {providerLoading && !providerSnapshot && <p className="text-xs text-slate-500">Connecting to App-Factory server…</p>}
+            {providerError && <div className="rounded-lg border border-red-300/60 bg-red-500/5 p-3 text-xs text-red-600 dark:text-red-400">{providerError}</div>}
+            {providerSnapshot && (
+              <>
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                  {(['openai', 'gemini', 'deepseek'] as ProviderId[]).map((id) => {
+                    const provider = providerSnapshot.providers.find((item) => item.id === id);
+                    if (!provider) return null;
+                    const status = provider.usage.lastStatus;
+                    return <div key={id} className="rounded-lg border border-slate-200 dark:border-[#303642] p-3 space-y-2">
+                      <div className="flex items-center justify-between gap-2"><span className="text-sm font-semibold">{provider.name}</span><span className={`text-[10px] font-semibold ${provider.configured ? 'text-emerald-600 dark:text-emerald-400' : 'text-red-500'}`}>{provider.configured ? 'KEY CONFIGURED' : 'KEY MISSING'}</span></div>
+                      <p className="text-[11px] text-slate-500 dark:text-[#848d9e]">{provider.defaultModel}</p>
+                      <p className="text-[11px] text-slate-500 dark:text-[#848d9e]">{status === 'ok' ? `Connected · ${provider.usage.lastLatencyMs ?? 0} ms` : status === 'error' ? `Test failed: ${provider.usage.lastError || 'Unknown error'}` : 'Connection not tested'}</p>
+                      <button type="button" disabled={!provider.configured || testingProvider !== null} onClick={() => void testProvider(id)} className={`${UI_TOKENS.btnSecondary} w-full justify-center disabled:opacity-50`}>{testingProvider === id ? 'Testing…' : 'Test Connection'}</button>
+                    </div>;
+                  })}
+                </div>
+                <div className="pt-3 border-t border-slate-200 dark:border-[#2a2f3b] space-y-3">
+                  <h3 className="text-sm font-semibold">Provider Priority &amp; Fallback</h3>
+                  <label className="block space-y-1 text-xs"><span className="font-medium">Primary provider</span><select value={providerSnapshot.preferences.primaryProvider} disabled={providerSaving} onChange={(e) => void saveProviderPreferences({ primaryProvider: e.target.value })} className={`w-full px-3 py-2 ${UI_TOKENS.input}`}><option value="openai">OpenAI (GPT)</option><option value="gemini">Gemini</option><option value="deepseek">DeepSeek</option></select></label>
+                  <label className="block space-y-1 text-xs"><span className="font-medium">Backup provider</span><select value={providerSnapshot.preferences.backupProvider} disabled={providerSaving} onChange={(e) => void saveProviderPreferences({ backupProvider: e.target.value })} className={`w-full px-3 py-2 ${UI_TOKENS.input}`}><option value="none">None</option><option value="openai">OpenAI (GPT)</option><option value="gemini">Gemini</option><option value="deepseek">DeepSeek</option></select></label>
+                  <label className="flex items-center justify-between gap-3 text-xs"><span><span className="font-medium">Automatic fallback</span><span className="block text-slate-500 dark:text-[#848d9e]">Try configured providers if the selected provider fails.</span></span><input type="checkbox" checked={providerSnapshot.preferences.autoFallback} disabled={providerSaving} onChange={(e) => void saveProviderPreferences({ autoFallback: e.target.checked })} className="w-4 h-4 accent-teal-600" /></label>
+                  {providerSaving && <p className="text-[11px] text-slate-500">Saving preferences…</p>}
+                </div>
+                <p className="text-[11px] text-slate-500 dark:text-[#848d9e]">API keys remain on the Render server and are never displayed or stored in the APK. Provider routing applies only to backend features that use the provider router; APK Agent generation may still use its existing Gemini path.</p>
+              </>
+            )}
+            {!providerSnapshot && !providerLoading && !providerError && <button type="button" onClick={() => void loadProviders()} className={UI_TOKENS.btnSecondary}>Connect to server</button>}
           </section>
         )}
 
