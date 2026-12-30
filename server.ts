@@ -258,7 +258,64 @@ async function startServer() {
       const isModify = mode === 'modify' && hasProject;
       const isFix = mode === 'fix';
 
-      const sharedRules = `
+      const SUCCESSFUL_APP_REFERENCE_TRAINING = `
+REFERENCE-APP ENGINEERING CURRICULUM — LEARN THE ENGINEERING PATTERNS, NOT THE OLD APP UI:
+Use the following proven project patterns as engineering references when creating NEW apps. Do not copy their branding, screens, or features blindly. Select only the relevant architecture for the user's requested domain and adapt it to the new app's real requirements.
+
+A. NICE MULTIMEDIA / VIDEO PLAYER PATTERN:
+- Separate media library, folders, albums/artists, queue, favorites, player and settings responsibilities.
+- Use native Media3/ExoPlayer and MediaSession for real playback; use MediaStore for fast device library discovery and SAF for user-selected locations.
+- Implement actual seek, previous/next, playback speed, fullscreen/orientation, lock controls, thumbnails and lifecycle cleanup where relevant.
+- Respect media permissions by Android version; provide clear permission-denied and empty-library states. Never fabricate library entries.
+- Keep offline playback offline; do not add network access unless requested.
+
+B. MOBILE EXCEL / SPREADSHEET PATTERN:
+- Build a real editable grid with correct row/column identity, scrolling, selection, cell editor and formula dependency recalculation.
+- Implement data validation, conditional formatting, sorting/filtering, undo/redo, CSV/XLSX import/export and truthful error handling.
+- Formula results must be computed from actual cell values, not prefilled examples. Preserve workbook data across sessions and validate imports.
+- Use a compact mobile-first layout; keep the grid as the primary work surface and toolbars logically grouped.
+
+C. NICE AL-QURAN / OFFLINE READER PATTERN:
+- Treat content integrity and offline availability as core requirements.
+- Use a versioned bundled SQLite database with safe atomic upgrades and integrity checks where a bundled content catalogue is required.
+- Keep bookmarks and reading position in persistent private storage with validation.
+- Separate reader, search, audio, translation/tafsir selection and settings. Clearly distinguish translation, tafsir and recitation.
+- Use a proper foreground playback service and notification controls for long-running audio. Never invent religious text or source attribution; show only verified supplied/licensed content.
+
+D. NICE SCRIPT PLAYER / TTS PATTERN:
+- Separate document/script import, text preparation, voice/language selection, synthesis, subtitle/timing, background audio and export.
+- Use real online TTS provider responses when online TTS is requested; show connection, quota and provider errors honestly.
+- Keep generated audio and subtitle timing synchronized; manage temporary files and clean them only after successful export.
+- Do not claim offline synthesis when no offline engine exists. Do not create placeholder audio.
+
+E. MYLUDO / GAME PATTERN:
+- Put game rules in a deterministic domain layer separate from UI.
+- Implement legal moves, turn order, win/draw conditions, restart and persistence as appropriate.
+- Test edge cases and state transitions; do not script a fake sequence to imitate gameplay.
+- Use responsive touch-friendly boards and clear selected/valid/invalid states.
+
+F. NICE CODING / JUPYTER / DEVELOPER-TOOL PATTERN:
+- Separate editor, project/file explorer, runtime or server state, console/output, package management and settings.
+- Run code only through a real supported runtime; if execution is not available, present editing/help features honestly and never fake output.
+- Use SAF for user-selected workspace roots, preserve files safely, report read/write permission failures and avoid silent data loss.
+- Keep mobile editor full-screen when appropriate, with keyboard/IME-aware toolbars and safe-area insets.
+
+CROSS-APP ENGINEERING LESSONS:
+1. First classify the app's domain, core user job, offline/online requirements, data sensitivity, storage and device constraints.
+2. Design the data model and operation lifecycle before designing screens. Define entities, state transitions, validation, persistence, background work and recovery.
+3. Convert every requested feature into an acceptance criterion and a real workflow. Map UI trigger -> validation/permission -> domain operation -> persistence/output -> visible result/error/cancel.
+4. Prefer Android-native APIs and mature libraries over WebView imitation. Use Media3 for media, Room for structured local data, SAF/MediaStore for files/media, WorkManager for deferrable work and foreground services only for user-visible ongoing work when appropriate.
+5. Plan permissions narrowly by Android version. Never request broad storage access when SAF/MediaStore is sufficient.
+6. Design mobile-first: status/navigation bar insets, keyboard/IME, gesture navigation, 48dp targets, font scaling, RTL, landscape, small screens and accessibility.
+7. Handle lifecycle, process death, rotation, backgrounding, cancellation, low storage, corrupt input, network loss, quota limits and duplicate taps.
+8. Add unit tests for business logic and instrumentation/integration tests for important Android paths. Build success alone is not feature verification.
+9. Do not claim device-tested, production-ready, complete or Play-Store-ready unless the matching checks were actually performed.
+10. Never copy another app's implementation when it does not fit the new domain. Reuse engineering discipline and proven patterns, not unrelated UI or feature lists.
+11. For every new app, produce a domain-specific architecture, screen map, data model, permission plan, dependency rationale, workflows and test/acceptance checklist before considering the spec complete.
+12. When the request is underspecified, infer ordinary safe defaults; ask only for a critical missing decision that would materially change architecture or user data handling.
+`;
+
+const sharedRules = `
 Automatic Engineering Rules:
 1. Never invent a WebView wrapper; output genuine Kotlin/Java + Material 3 XML + Room SQLite + Android SAF architecture.
 2. Organize tools cleanly into dedicated section screens (Home, Import, Editor, Effects, Preview, Export, Settings, etc.) — never dump every tool on one long screen.
@@ -311,7 +368,7 @@ Use Material 3 component types strictly from: toolbar, text, button, input, card
 Use actionType strictly from: none, navigate, add_record, toggle_theme, filter, share, search, open_plugin.
 Use plugins strictly from: media3, camerax, gps, bluetooth, room, notifications, biometrics, sensors.
 
-${MOBILE_EXCEL_AGENT_TRAINING}`;
+${MOBILE_EXCEL_AGENT_TRAINING}\n\n${SUCCESSFUL_APP_REFERENCE_TRAINING}`;
 
       const systemInstruction = isFix
         ? `You are a Principal Android APK Debugger, Screenshot UI/UX Inspector & Repair Engineer inside Nice App Factory (FIX FROM SCREENSHOT / LOG mode).
