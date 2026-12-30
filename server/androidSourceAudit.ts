@@ -36,7 +36,6 @@ export function auditAndroidSourceFiles(files: SourceFile[]): SourceAuditResult 
     add('warning', '(project)', 'No Kotlin, Java, XML, or Gradle source file was supplied for native source audit.');
   }
 
-  const allText = sourceFiles.map((file) => file.content).join('\n');
   const manifest = sourceFiles.find((file) => /(^|\/)AndroidManifest\.xml$/i.test(file.path));
   const hasKotlinOrJava = sourceFiles.some((file) => /\.(kt|java)$/i.test(file.path));
   const hasLayoutXml = sourceFiles.some((file) => /(^|\/)res\/layout[^/]*\/[^/]+\.xml$/i.test(file.path));
@@ -69,9 +68,6 @@ export function auditAndroidSourceFiles(files: SourceFile[]): SourceAuditResult 
     if (/\.xml$/i.test(path) && /<\s*(?:Button|ImageButton|MaterialButton)\b/i.test(content) &&
         !/android:id\s*=/.test(content)) {
       add('warning', path, 'A clickable XML control has no android:id, so it may not be addressable from native code.');
-    }
-    if (/\.(kt|java)$/i.test(path) && /findViewById\s*\(\s*R\.id\./.test(content) && !/R\.id\./.test(content)) {
-      add('warning', path, 'Native code references view IDs; verify each referenced ID exists in the supplied layout resources.');
     }
     if (/\b(?:fake|mock|dummy)\s+(?:data|result|progress|playback|export|file)\b/i.test(lower)) {
       add('error', path, 'Generated source explicitly describes fake/mock/dummy app behavior.');
