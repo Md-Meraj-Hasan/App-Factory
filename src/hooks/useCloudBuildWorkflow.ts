@@ -535,6 +535,14 @@ export function useCloudBuildWorkflow({
 
         const repairRes = await postAiJson<{
           diagnosis?: string;
+          failureDiagnosis?: {
+            category?: string;
+            confidence?: 'high' | 'medium' | 'low';
+            evidence?: string[];
+            recommendedChecks?: string[];
+            relatedFailures?: Array<{ category: string; evidence?: string[] }>;
+            requiresSourceInspection?: boolean;
+          };
           patches?: Array<{ path: string; content: string; reason: string }>;
           verification?: string;
         }>(
@@ -555,7 +563,16 @@ export function useCloudBuildWorkflow({
         }
 
         const patches = Array.isArray(repairRes.data.patches) ? repairRes.data.patches : [];
-        const diagnosis = repairRes.data.diagnosis || 'Analyzed build error.';
+        const structured = repairRes.data.failureDiagnosis;
+        const categoryLabel = structured?.category
+          ? `${structured.category} (${structured.confidence || 'unrated'} confidence)`
+          : 'unclassified failure';
+        const evidenceSummary = Array.isArray(structured?.evidence) ? structured.evidence.slice(0, 2).join(' | ') : '';
+        const diagnosis = [
+          repairRes.data.diagnosis || 'Analyzed build error.',
+          `CI classification: ${categoryLabel}.`,
+          evidenceSummary ? `Evidence: ${evidenceSummary}` : '',
+        ].filter(Boolean).join(' ');
         if (patches.length === 0) {
           pushAutoFixStep({
             attempt,
