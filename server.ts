@@ -280,8 +280,8 @@ Automatic Engineering Rules:
    - Forms and toolbars must be responsive: full-width where appropriate, wrap or scroll horizontally only when necessary, and never let controls overlap or fall off-screen. Respect status/navigation bar insets and keyboard/IME insets.
    - For editor apps, keep the editing canvas visually neutral; use accent colors only for selection handles, playhead, waveform highlights, and primary actions. Provide clearly labelled, consistently aligned toolbars with icons plus text where space permits.
    - Before returning the project, audit every screen for alignment, text contrast, clipping, overflow, touch target size, light/dark theme consistency, and status/navigation bar safe areas. Fix issues in XML and theme resources, not only in the project description.
-9. Include version-scoped permissionNotes (avoid broad MANAGE_EXTERNAL_STORAGE), dependenciesRationale, storageStrategy, deviceCompatibility, and honest knownLimitations.
-10. NO DUMMY FEATURES RULE: Never hardcode fake audio/file lists or fake export history in sampleItems for audio/picker/export apps (leave sampleItems empty []).
+10. Include version-scoped permissionNotes (avoid broad MANAGE_EXTERNAL_STORAGE), dependenciesRationale, storageStrategy, deviceCompatibility, and honest knownLimitations.
+11. NO DUMMY FEATURES RULE: Never hardcode fake audio/file lists or fake export history in sampleItems for audio/picker/export apps (leave sampleItems empty []).
 Use Material 3 component types strictly from: toolbar, text, button, input, card, image, list, tabs, switch, chip_group, fab, stat_row.
 Use actionType strictly from: none, navigate, add_record, toggle_theme, filter, share, search, open_plugin.
 Use plugins strictly from: media3, camerax, gps, bluetooth, room, notifications, biometrics, sensors.
