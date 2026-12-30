@@ -42,3 +42,11 @@ test('caps arrays and string lengths and supplies safe defaults', () => {
   assert.equal(result.requiresSourceInspection, true);
   assert.equal(result.status, 'unknown');
 });
+
+test('normalizes traversal-like diagnostic filenames to safe basenames', () => {
+  const result = sanitizeBuildDiagnosisReport({
+    diagnosticFiles: ['../../../../unsafe.log', '..\\\\..\\\\secret.txt', 'report name?.log', '....', 'safe.log'],
+  });
+  assert.ok(result);
+  assert.deepEqual(result.diagnosticFiles, ['unsafe.log', 'secret.txt', 'report_name_.log', 'safe.log']);
+});
