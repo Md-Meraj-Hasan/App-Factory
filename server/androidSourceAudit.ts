@@ -106,8 +106,11 @@ export function auditAndroidSourceFiles(files: SourceFile[]): SourceAuditResult 
       const refs = new Set<string>();
       for (const match of file.content.matchAll(/R\.id\.([A-Za-z0-9_]+)/g)) refs.add(match[1]);
       for (const match of file.content.matchAll(/binding\.([A-Za-z][A-Za-z0-9_]*)/g)) {
+        if (match[1] === 'root') continue;
         const snake = match[1].replace(/[A-Z]/g, (letter) => '_' + letter.toLowerCase());
-        refs.add(snake);
+        if (!declaredIds.has(snake)) {
+          add('warning', normalizePath(file.path), `ViewBinding property "${match[1]}" has no matching ID in the supplied layout files; verify all included layouts were provided.`);
+        }
       }
       for (const id of refs) {
         if (!declaredIds.has(id)) {
