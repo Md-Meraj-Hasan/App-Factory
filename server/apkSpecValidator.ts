@@ -28,8 +28,6 @@ const INTERACTIVE_COMPONENT_TYPES = new Set([
   'button', 'fab', 'card', 'switch', 'chip_group', 'tabs', 'input', 'list',
 ]);
 
-const ACTIONLESS_COMPONENT_TYPES = new Set(['text', 'toolbar', 'image', 'stat_row']);
-
 const asText = (value: unknown): string => typeof value === 'string' ? value.trim() : '';
 
 export function validateApkProjectSpec(spec: any): SpecValidationResult {
