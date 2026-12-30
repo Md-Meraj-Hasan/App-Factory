@@ -7,7 +7,7 @@ test('accepts matching Media3 Gradle declaration and SDK configuration', () => {
     { path: 'app/build.gradle.kts', content: 'android { compileSdk = 35; defaultConfig { minSdk = 24; targetSdk = 35 } }; dependencies { implementation("androidx.media3:media3-exoplayer:1.5.0") }' },
     { path: 'app/src/main/java/MainActivity.kt', content: 'import androidx.media3.exoplayer.ExoPlayer' },
   ]);
-  assert.equal(result.findings.length, 0);
+  assert.equal(result.findings.length, 0, JSON.stringify(result.findings));
 });
 
 test('warns when imported Android libraries are not declared in supplied Gradle files', () => {
@@ -38,6 +38,7 @@ test('warns for missing SDK declarations without blocking the project', () => {
 
 test('does not require permissions for a simple SAF-based picker', () => {
   const result = auditAndroidProjectConfig([
+    { path: 'app/build.gradle', content: 'android { compileSdk 35; defaultConfig { minSdk 24; targetSdk 35 } }' },
     { path: 'app/src/main/AndroidManifest.xml', content: '<manifest><application /></manifest>' },
     { path: 'app/src/main/java/MainActivity.kt', content: 'val intent = Intent(Intent.ACTION_OPEN_DOCUMENT)' },
   ]);
