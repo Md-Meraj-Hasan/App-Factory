@@ -37,8 +37,9 @@ test('warns when native source has no manifest or layout files', () => {
     { path: 'app/src/main/java/com/example/MainActivity.kt', content: 'class MainActivity' },
   ]);
   assert.equal(result.valid, true);
-  assert.equal(result.findings.length, 2);
+  assert.equal(result.findings.length, 3);
   assert.ok(result.findings.every((item) => item.severity === 'warning'));
+  assert.ok(result.findings.some((item) => /No Gradle build file/.test(item.message)));
 });
 
 test('blocks Kotlin R.id references missing from supplied XML layouts', () => {
