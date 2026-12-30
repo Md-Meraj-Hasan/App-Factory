@@ -42,5 +42,13 @@ test('does not require permissions for a simple SAF-based picker', () => {
     { path: 'app/src/main/AndroidManifest.xml', content: '<manifest><application /></manifest>' },
     { path: 'app/src/main/java/MainActivity.kt', content: 'val intent = Intent(Intent.ACTION_OPEN_DOCUMENT)' },
   ]);
-  assert.equal(result.findings.length, 0);
+  assert.equal(result.findings.length, 0, JSON.stringify(result.findings));
+});
+
+test('recognizes Kotlin DSL build.gradle.kts files and their dependency declarations', () => {
+  const result = auditAndroidProjectConfig([
+    { path: 'app/build.gradle.kts', content: 'android { compileSdk = 35; defaultConfig { minSdk = 24; targetSdk = 35 } }; dependencies { implementation("androidx.room:room-runtime:2.6.1") }' },
+    { path: 'app/src/main/java/MainActivity.kt', content: 'import androidx.room.Room' },
+  ]);
+  assert.equal(result.findings.length, 0, JSON.stringify(result.findings));
 });
