@@ -372,7 +372,7 @@ export const GitHubIntegrationView: React.FC<GitHubIntegrationViewProps> = ({
         </div>
         {usingFlaggedDefaultHost && (
           <p className="text-[11px] text-amber-700 dark:text-amber-300 leading-relaxed">
-            Chrome Safe Browsing flagged <span className="font-mono">app-factory-c7il.onrender.com</span> with a &ldquo;Dangerous site&rdquo; warning on browser redirects. Use <strong>Connect via Code</strong> above (opens official <span className="font-mono">github.com/login/device</span>), or point this APK to a clean HTTPS custom domain below.
+            Chrome Safe Browsing flagged <span className="font-mono">app-factory-orgh.onrender.com</span> with a &ldquo;Dangerous site&rdquo; warning on browser redirects. Use <strong>Connect via Code</strong> above (opens official <span className="font-mono">github.com/login/device</span>), or point this APK to a clean HTTPS custom domain below.
           </p>
         )}
         <div className="flex flex-col sm:flex-row gap-2">
