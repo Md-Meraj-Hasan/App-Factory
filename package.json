@@ -13,8 +13,9 @@
     "lint": "tsc --noEmit",
     "test:agent-validator": "tsx --test server/apkSpecValidator.test.ts",
     "test:android-source-audit": "tsx --test server/androidSourceAudit.test.ts",
-    "test:agent-quality": "npm run test:agent-validator && npm run test:android-source-audit && npm run test:android-config-audit",
-    "test:android-config-audit": "tsx --test server/androidProjectConfigAudit.test.ts"
+    "test:agent-quality": "npm run test:agent-validator && npm run test:android-source-audit && npm run test:android-config-audit && npm run test:build-failure-diagnostics",
+    "test:android-config-audit": "tsx --test server/androidProjectConfigAudit.test.ts",
+    "test:build-failure-diagnostics": "tsx --test server/buildFailureDiagnostics.test.ts"
   },
   "dependencies": {
     "@capacitor/app": "^8.0.3",
