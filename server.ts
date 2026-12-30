@@ -48,6 +48,7 @@ import type { ServerAiProviderId } from './server/aiProviders.ts';
 import { MOBILE_EXCEL_AGENT_TRAINING } from './server/mobileExcelBlueprint.ts';
 import { buildApkBlueprintContext } from './server/apkBlueprintLibrary.ts';
 import { validateApkProjectSpec } from './server/apkSpecValidator.ts';
+import { auditAndroidSourceFiles } from './server/androidSourceAudit.ts';
 
 const PORT = Number(process.env.PORT) || 3000;
 const ROOT_DIR = process.cwd();
@@ -719,12 +720,22 @@ ${command || (validatedScreenshots.length > 0 ? 'Analyze the attached screenshot
         );
       });
 
+      // Static native-source audit: only inspect source patches actually returned by the AI.
+      const sourceAudit = auditAndroidSourceFiles(safeFilePatches);
+      const sourceErrors = sourceAudit.findings.filter((finding) => finding.severity === 'error');
+      if (sourceErrors.length > 0) {
+        throw new Error(
+          `ZERO-DUMMY SOURCE AUDIT BLOCKED this response: ${sourceErrors.map((finding) => `${finding.file}: ${finding.message}`).join('; ')}. Regenerate the affected source files with real connected implementations.`
+        );
+      }
+
       const responsePayload = {
         mode,
         source: 'cloud',
         screenshotsAnalyzed: validatedScreenshots.length,
         ...parsed,
         filePatches: safeFilePatches,
+        sourceAudit,
       };
       if (requestId) {
         agentJobs.set(requestId, { status: 'done', result: responsePayload, updatedAt: Date.now() });
