@@ -43,7 +43,13 @@ export function sanitizeBuildDiagnosisReport(input: unknown): SafeBuildDiagnosis
     verifyOutcome: boundedText(raw.verifyOutcome, 40, 'unknown'),
     requiresSourceInspection: raw.requiresSourceInspection !== false,
     diagnosticFiles: Array.isArray(raw.diagnosticFiles)
-      ? raw.diagnosticFiles.slice(0, 10).map((name) => String(name).replace(/[\\/]/g, '').slice(0, 100))
+      ? raw.diagnosticFiles.slice(0, 10)
+          .map((name) => String(name)
+            .replace(/[\\/]/g, '')
+            .replace(/^\.+/, '')
+            .replace(/[^a-zA-Z0-9._-]/g, '_')
+            .slice(0, 100))
+          .filter(Boolean)
       : [],
   };
 }
