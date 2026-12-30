@@ -51,7 +51,7 @@ jobs:
       - name: Setup Android SDK
         uses: android-actions/setup-android@v4
         with:
-          packages: 'platform-tools platforms;android-${{ inputs.target_sdk || 35 }} build-tools;${{ inputs.target_sdk || 35 }}.0.0'
+          packages: 'platform-tools platforms;android-${{ inputs.target_sdk || 35 }} build-tools;35.0.0'
 
       - name: Accept SDK licenses & write local.properties
         env:
@@ -125,29 +125,37 @@ jobs:
           APK="${APK_CANDIDATES[0]}"
           SIZE=$(stat -c%s "$APK")
           SHA256=$(sha256sum "$APK" | awk '{print $1}')
-          BUILD_TOOLS="${ANDROID_HOME:-$ANDROID_SDK_ROOT}/build-tools/${TARGET_SDK}.0.0"
-          AAPT="${BUILD_TOOLS}/aapt"
-          APKSIGNER="${BUILD_TOOLS}/apksigner"
+          SDK_DIR="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
+          BUILD_TOOLS="$(find "$SDK_DIR/build-tools" -mindepth 1 -maxdepth 1 -type d -printf '%f\\n' | sort -V | tail -n 1)"
+          if [ -z "$BUILD_TOOLS" ]; then
+            echo "ERROR: No Android Build Tools installation found." | tee -a build-diagnostics/apk-verify.log
+            exit 1
+          fi
+          AAPT="$SDK_DIR/build-tools/$BUILD_TOOLS/aapt"
+          APKSIGNER="$SDK_DIR/build-tools/$BUILD_TOOLS/apksigner"
 
           echo "APK Path: $APK" | tee build-diagnostics/apk-verify.log
           echo "APK Size Bytes: $SIZE" | tee -a build-diagnostics/apk-verify.log
           echo "APK SHA-256: $SHA256" | tee -a build-diagnostics/apk-verify.log
+          echo "Android Build Tools: $BUILD_TOOLS" | tee -a build-diagnostics/apk-verify.log
 
-          PKG_LINE=""
-          if [ -x "$AAPT" ]; then
-            BADGING=$("$AAPT" dump badging "$APK" | head -n 5 || true)
-            echo "$BADGING" | tee -a build-diagnostics/apk-verify.log
-            PKG_LINE=$(echo "$BADGING" | grep '^package:' || true)
+          if [ ! -x "$AAPT" ] || [ ! -x "$APKSIGNER" ]; then
+            echo "ERROR: aapt or apksigner is missing; refusing to mark an unverified APK as valid." | tee -a build-diagnostics/apk-verify.log
+            exit 1
           fi
+          BADGING="$("$AAPT" dump badging "$APK")"
+          PKG_LINE="$(printf '%s\\n' "$BADGING" | grep -m1 '^package:' || true)"
+          if [ -z "$PKG_LINE" ]; then
+            echo "ERROR: APK package metadata could not be read." | tee -a build-diagnostics/apk-verify.log
+            exit 1
+          fi
+          printf '%s\\n' "$PKG_LINE" | tee -a build-diagnostics/apk-verify.log
 
-          SIGN_STATUS="UNAVAILABLE"
-          if [ -x "$APKSIGNER" ]; then
-            if "$APKSIGNER" verify --print-certs "$APK" >> build-diagnostics/apk-verify.log 2>&1; then
-              SIGN_STATUS="VERIFIED"
-            else
-              echo "ERROR: apksigner verification failed" | tee -a build-diagnostics/apk-verify.log
-              exit 1
-            fi
+          if "$APKSIGNER" verify --print-certs "$APK" >> build-diagnostics/apk-verify.log 2>&1; then
+            SIGN_STATUS="VERIFIED"
+          else
+            echo "ERROR: apksigner verification failed" | tee -a build-diagnostics/apk-verify.log
+            exit 1
           fi
 
           python3 - "$SIZE" "$SHA256" "$SIGN_STATUS" "$PKG_LINE" <<'PY'
