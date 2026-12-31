@@ -82,3 +82,14 @@ test('rejects a dangling action target when action type is none', () => {
   spec.screens[0].components[0].actionTarget = 'audio_play';
   assert.match(validateApkProjectSpec(spec).problems.join(' '), /action target but actionType is none/);
 });
+
+test('rejects media actions when the required Media3 plugin is not declared', () => {
+  const spec = validSpec();
+  spec.plugins = [];
+  const problems = validateApkProjectSpec(spec).problems.join(' ');
+  assert.match(problems, /requires the declared "media3" plugin/);
+});
+test('accepts media actions when the required Media3 plugin is declared', () => {
+  const spec = validSpec();
+  assert.equal(validateApkProjectSpec(spec).problems.some(problem => problem.includes('requires the declared')), false);
+});
