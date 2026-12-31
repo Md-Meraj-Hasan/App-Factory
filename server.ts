@@ -731,15 +731,25 @@ ${command || (validatedScreenshots.length > 0 ? 'Analyze the attached screenshot
         );
       });
 
-      // Static native-source audit: only inspect source patches actually returned by the AI.
-      const sourceAudit = auditAndroidSourceFiles(safeFilePatches);
+      // Audit the complete known project view: existing files plus AI replacements.
+      // A cross-file feature can be wired across an existing file and a newly generated patch.
+      const auditedProjectFiles = new Map<string, string>(
+        safeProjectFiles.map((file) => [file.path, file.content])
+      );
+      for (const patch of safeFilePatches) auditedProjectFiles.set(patch.path, patch.content);
+      const auditFiles = [...auditedProjectFiles.entries()].map(([filePath, content]) => ({
+        path: filePath,
+        content,
+      }));
+
+      const sourceAudit = auditAndroidSourceFiles(auditFiles);
       const sourceErrors = sourceAudit.findings.filter((finding) => finding.severity === 'error');
       if (sourceErrors.length > 0) {
         throw new Error(
           `ZERO-DUMMY SOURCE AUDIT BLOCKED this response: ${sourceErrors.map((finding) => `${finding.file}: ${finding.message}`).join('; ')}. Regenerate the affected source files with real connected implementations.`
         );
       }
-      const configAudit = auditAndroidProjectConfig(safeFilePatches);
+      const configAudit = auditAndroidProjectConfig(auditFiles);
       const patchValidation = validateAndroidPatches(safeFilePatches, safeProjectFiles);
       if (!patchValidation.accepted) {
         throw new Error(`ZERO-DUMMY PATCH VALIDATION BLOCKED this response: ${patchValidation.findings.filter((finding) => finding.severity === 'error').map((finding) => `${finding.file}: ${finding.message}`).join('; ')}. Regenerate complete source files without deleting existing working functionality.`);
