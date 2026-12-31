@@ -114,7 +114,7 @@ export function auditAndroidSourceFiles(files: SourceFile[]): SourceAuditResult 
   for (const target of clickTargets.values()) {
     const bindingName = toBindingName(target.id);
     const bindingListener = new RegExp('\\bbinding\\s*\\.\\s*' + bindingName + '\\.setOnClickListener\\s*(?:\\(|\\{)');
-    const idListener = new RegExp('R\\.id\\.' + target.id + '[\\s\\S]{0,240}?setOnClickListener\\s*\\(');
+    const idListener = new RegExp('R\\.id\\.' + target.id + '\\s*\\)\\s*\\.\\s*setOnClickListener\\s*(?:\\(|\\{)');
     const kotlinXmlMethod = target.xmlOnClick
       ? new RegExp('(?:^|[;{}]\\s*|\\n\\s*)(?:(public|private|protected|internal)\\s+)?fun\\s+' + target.xmlOnClick + '\\s*\\(\\s*[A-Za-z_][A-Za-z0-9_]*\\s*:\\s*(?:android\\.view\\.)?View\\??\\s*\\)', 'm')
       : null;
