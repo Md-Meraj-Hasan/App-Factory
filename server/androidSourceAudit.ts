@@ -112,8 +112,8 @@ export function auditAndroidSourceFiles(files: SourceFile[]): SourceAuditResult 
   const nativeFiles = sourceFiles.filter((file) => /\\.(kt|java)$/i.test(file.path));
   for (const target of clickTargets.values()) {
     const bindingName = toBindingName(target.id);
-    const bindingListener = new RegExp('\\\\bbinding\\\\s*\\\\.\\\\s*' + bindingName + '\\\\.setOnClickListener\\\\s*\\\\(');
-    const idListener = new RegExp('R\\\\.id\\\\.' + target.id + '[\\\\s\\\\S]{0,240}?setOnClickListener\\\\s*\\\\(');
+    const bindingListener = new RegExp('\\bbinding\\s*\\.\\s*' + bindingName + '\\.setOnClickListener\\s*\\(');
+    const idListener = new RegExp('R\\.id\\.' + target.id + '[\\s\\S]{0,240}?setOnClickListener\\s*\\(');
     const wired = nativeFiles.some((file) => bindingListener.test(file.content) || idListener.test(file.content));
     if (!wired) {
       add('error', target.file, `Clickable XML control "${target.id}" has no matching Kotlin/Java click listener in the supplied source files.`);
