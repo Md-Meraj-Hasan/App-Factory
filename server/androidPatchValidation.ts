@@ -22,6 +22,8 @@ export function validateAndroidPatches(patches: AndroidPatchInput[], existingFil
     const previous = existing.get(file);
     if (previous === undefined) continue;
     if (content.trim() === previous.trim()) { findings.push({ severity: 'warning', file, code: 'unchanged_patch', message: 'The patch is identical to the supplied source; it does not demonstrate a fix.' }); continue; }
+    const removed = findRemovedPublicDeclarations(previous, content);
+    if (removed.length) findings.push({ severity: 'warning', file, code: 'removed_declaration', message: `Replacement removes existing public declarations: ${removed.slice(0, 8).join(', ')}${removed.length > 8 ? ', …' : ''}. Review whether these features or APIs were unintentionally deleted.` });
     const oldSize = previous.trim().length, newSize = content.trim().length;
     if (oldSize >= 500 && newSize < oldSize * 0.25) { findings.push({ severity: 'error', file, code: 'destructive_shrink', message: `Replacement removes more than 75% of supplied source (${oldSize} to ${newSize} characters); refusing a likely source wipe.` }); continue; }
     if (oldSize >= 500 && newSize < oldSize * 0.5) findings.push({ severity: 'warning', file, code: 'large_shrink', message: 'Replacement removes more than half of supplied source; verify existing features were preserved.' });
@@ -36,4 +38,24 @@ function isSafeRelativePath(value: string): boolean {
   if (path.startsWith('/') || /^[a-zA-Z]:/.test(path) || path.startsWith('~')) return false;
   const segments = path.split('/');
   return segments.every((segment) => segment !== '' && segment !== '.' && segment !== '..');
+}
+
+function findRemovedPublicDeclarations(previous: string, replacement: string): string[] {
+  const stripComments = (source: string) => source
+    .replace(/\/\*[\s\S]*?\*\//g, ' ')
+    .replace(/^[ \t]*\/\/.*$/gm, ' ');
+  const declarationPatterns = [
+    /^[ \t]*(?:(?:public|protected|internal|private|abstract|final|open|sealed|data)\s+)*(?:class|interface|object|enum\s+class)\s+([A-Za-z_$][\w$]*)/gm,
+    /^[ \t]*(?:(?:public|protected|internal|override|open|suspend|inline|final|abstract)\s+)*fun\s+(?:<[^>]+>\s*)?([A-Za-z_$][\w$]*)\s*\(/gm,
+    /^[ \t]*(?:public|protected)\s+(?:(?:static|final|abstract|synchronized)\s+)*[\w$<>?,.\[\]]+\s+([A-Za-z_$][\w$]*)\s*\(/gm
+  ];
+  const collect = (source: string) => {
+    const clean = stripComments(source), names = new Set<string>();
+    for (const pattern of declarationPatterns) {
+      for (const match of clean.matchAll(pattern)) if (match[1]) names.add(match[0].trim().replace(/\s+/g, ' ').slice(0, 180));
+    }
+    return names;
+  };
+  const next = collect(replacement);
+  return [...collect(previous)].filter((declaration) => !next.has(declaration));
 }
