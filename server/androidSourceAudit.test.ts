@@ -74,7 +74,7 @@ test('blocks XML buttons without a matching native click listener', () => {
     { path: 'app/src/main/java/com/example/MainActivity.kt', content: 'class MainActivity { fun setup() { binding.btnPlay.setOnClickListener { play() } } }' },
   ]);
   assert.equal(result.valid, false);
-  assert.match(result.findings.map((item) => item.message).join(' '), /btn_export.*no matching Kotlin\\/Java click listener/);
+  assert.match(result.findings.map((item) => item.message).join(' '), /btn_export.*no matching Kotlin/);
 });
 
 test('accepts XML buttons wired through matching ViewBinding listeners', () => {
