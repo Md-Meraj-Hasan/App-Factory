@@ -31,3 +31,15 @@ test('does not warn when public declarations are preserved',()=>{
   const r=validateAndroidPatches([{path:'MainActivity.kt',content:source+'\n// harmless comment'}],[{path:'MainActivity.kt',content:source}]);
   assert.equal(r.findings.some(item=>item.code==='removed_declaration'),false);
 });
+
+
+test('blocks NUL characters in patch paths',()=>{
+  const r=validateAndroidPatches([{path:'app/src/main\\0/evil.kt',content:'class Evil'}]);
+  assert.equal(r.status,'blocked');
+  assert.equal(r.findings[0].code,'unsafe_patch_path');
+});
+test('rejects malformed patch objects without throwing',()=>{
+  const r=validateAndroidPatches([{path:123,content:'class Evil'} as any,{path:'Valid.kt',content:42} as any]);
+  assert.equal(r.status,'blocked');
+  assert.equal(r.findings.filter(item=>item.code==='invalid_patch_shape').length,2);
+});
