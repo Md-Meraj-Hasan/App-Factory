@@ -77,6 +77,23 @@ test('blocks XML buttons without a matching native click listener', () => {
   assert.match(result.findings.map((item) => item.message).join(' '), /btn_export.*no matching Kotlin/);
 });
 
+test('does not accept an unrelated listener near an XML ID reference', () => {
+  const result = auditAndroidSourceFiles([
+    { path: 'app/src/main/res/layout/activity_main.xml', content: '<LinearLayout><Button android:id="@+id/btn_export" /></LinearLayout>' },
+    { path: 'app/src/main/java/com/example/MainActivity.kt', content: 'class MainActivity { fun setup() { val id = R.id.btn_export; binding.btnOther.setOnClickListener { exportFile() } } }' },
+  ]);
+  assert.equal(result.valid, false);
+  assert.match(result.findings.map((item) => item.message).join(' '), /btn_export.*no matching Kotlin/);
+});
+
+test('accepts a direct findViewById XML ID click listener', () => {
+  const result = auditAndroidSourceFiles([
+    { path: 'app/src/main/res/layout/activity_main.xml', content: '<LinearLayout><Button android:id="@+id/btn_export" /></LinearLayout>' },
+    { path: 'app/src/main/java/com/example/MainActivity.kt', content: 'class MainActivity { fun setup() { findViewById<Button>(R.id.btn_export).setOnClickListener { exportFile() } } }' },
+  ]);
+  assert.equal(result.valid, true);
+});
+
 test('accepts XML buttons wired through matching ViewBinding listeners', () => {
   const result = auditAndroidSourceFiles([
     { path: 'app/src/main/res/layout/activity_main.xml', content: '<LinearLayout><com.google.android.material.button.MaterialButton android:id="@+id/btn_export_file" android:text="Export" /></LinearLayout>' },
