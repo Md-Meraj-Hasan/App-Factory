@@ -34,7 +34,7 @@ test('does not warn when public declarations are preserved',()=>{
 
 
 test('blocks NUL characters in patch paths',()=>{
-  const r=validateAndroidPatches([{path:'app/src/main\\0/evil.kt',content:'class Evil'}]);
+  const r=validateAndroidPatches([{path:'app/src/main\0/evil.kt',content:'class Evil'}]);
   assert.equal(r.status,'blocked');
   assert.equal(r.findings[0].code,'unsafe_patch_path');
 });
