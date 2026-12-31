@@ -116,7 +116,7 @@ export function auditAndroidSourceFiles(files: SourceFile[]): SourceAuditResult 
     const idListener = new RegExp('R\\.id\\.' + target.id + '[\\s\\S]{0,240}?setOnClickListener\\s*\\(');
     const wired = nativeFiles.some((file) => bindingListener.test(file.content) || idListener.test(file.content));
     if (!wired) {
-      add('error', target.file, \`Clickable XML control "\${target.id}" has no matching Kotlin/Java click listener in the supplied source files.\`);
+      add('error', target.file, `Clickable XML control "${target.id}" has no matching Kotlin/Java click listener in the supplied source files.`);
     }
   }
 
