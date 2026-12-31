@@ -123,6 +123,31 @@ test('rejects private or incorrectly typed android:onClick methods', () => {
   assert.equal(wrongTypeResult.valid, false);
 });
 
+test('rejects private Java and incorrectly typed Java android:onClick methods', () => {
+  const xml = { path: 'app/src/main/res/layout/activity_main.xml', content: '<LinearLayout><Button android:id="@+id/btn_export" android:onClick="exportFile" /></LinearLayout>' };
+  const privateResult = auditAndroidSourceFiles([
+    xml,
+    { path: 'app/src/main/java/com/example/MainActivity.java', content: 'public class MainActivity { private void exportFile(View view) { export(); } }' },
+  ]);
+  const wrongTypeResult = auditAndroidSourceFiles([
+    xml,
+    { path: 'app/src/main/java/com/example/MainActivity.java', content: 'public class MainActivity { public void exportFile(String value) { export(); } }' },
+  ]);
+  assert.equal(privateResult.valid, false);
+  assert.equal(wrongTypeResult.valid, false);
+});
+
+test('rejects protected and internal Kotlin android:onClick methods', () => {
+  const xml = { path: 'app/src/main/res/layout/activity_main.xml', content: '<LinearLayout><Button android:id="@+id/btn_export" android:onClick="exportFile" /></LinearLayout>' };
+  for (const visibility of ['protected', 'internal']) {
+    const result = auditAndroidSourceFiles([
+      xml,
+      { path: 'app/src/main/java/com/example/MainActivity.kt', content: 'class MainActivity { ' + visibility + ' fun exportFile(view: View) { export() } }' },
+    ]);
+    assert.equal(result.valid, false, visibility + ' Kotlin method must not satisfy android:onClick');
+  }
+});
+
 test('does not require click listeners for input fields or passive list views', () => {
   const result = auditAndroidSourceFiles([
     { path: 'app/src/main/res/layout/activity_main.xml', content: '<LinearLayout><com.google.android.material.textfield.TextInputEditText android:id="@+id/input_name" /><androidx.recyclerview.widget.RecyclerView android:id="@+id/list_items" /></LinearLayout>' },
