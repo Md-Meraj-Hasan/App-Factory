@@ -130,6 +130,17 @@ test('rejects empty and comment-only Kotlin android:onClick handlers', () => {
   }
 });
 
+test('rejects multiline comment-only and return-only XML click handlers', () => {
+  const xml = { path: 'app/src/main/res/layout/activity_main.xml', content: '<LinearLayout><Button android:id="@+id/btn_export" android:onClick="exportFile" /></LinearLayout>' };
+  for (const body of ['\n  // no operation\n  ', '\n  /* no operation */\n  ', 'return;', 'return Unit;']) {
+    const result = auditAndroidSourceFiles([
+      xml,
+      { path: 'app/src/main/java/com/example/MainActivity.kt', content: 'class MainActivity { fun exportFile(view: View) {' + body + '} }' },
+    ]);
+    assert.equal(result.valid, false, 'no-op handler body must be rejected');
+  }
+});
+
 test('rejects empty Java android:onClick handlers', () => {
   const result = auditAndroidSourceFiles([
     { path: 'app/src/main/res/layout/activity_main.xml', content: '<LinearLayout><Button android:id="@+id/btn_export" android:onClick="exportFile" /></LinearLayout>' },
