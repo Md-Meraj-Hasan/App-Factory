@@ -66,3 +66,29 @@ test('warns when a manifest component class is not present in supplied sources',
   ]);
   assert.ok(result.findings.some((item) => item.severity === 'warning' && /MissingActivity/.test(item.message)));
 });
+
+
+test('blocks XML buttons without a matching native click listener', () => {
+  const result = auditAndroidSourceFiles([
+    { path: 'app/src/main/res/layout/activity_main.xml', content: '<LinearLayout><com.google.android.material.button.MaterialButton android:id="@+id/btn_export" android:text="Export" /></LinearLayout>' },
+    { path: 'app/src/main/java/com/example/MainActivity.kt', content: 'class MainActivity { fun setup() { binding.btnPlay.setOnClickListener { play() } } }' },
+  ]);
+  assert.equal(result.valid, false);
+  assert.match(result.findings.map((item) => item.message).join(' '), /btn_export.*no matching Kotlin\\/Java click listener/);
+});
+
+test('accepts XML buttons wired through matching ViewBinding listeners', () => {
+  const result = auditAndroidSourceFiles([
+    { path: 'app/src/main/res/layout/activity_main.xml', content: '<LinearLayout><com.google.android.material.button.MaterialButton android:id="@+id/btn_export_file" android:text="Export" /></LinearLayout>' },
+    { path: 'app/src/main/java/com/example/MainActivity.kt', content: 'class MainActivity { fun setup() { binding.btnExportFile.setOnClickListener { exportFile() } } }' },
+  ]);
+  assert.equal(result.valid, true);
+});
+
+test('does not require click listeners for input fields or passive list views', () => {
+  const result = auditAndroidSourceFiles([
+    { path: 'app/src/main/res/layout/activity_main.xml', content: '<LinearLayout><com.google.android.material.textfield.TextInputEditText android:id="@+id/input_name" /><androidx.recyclerview.widget.RecyclerView android:id="@+id/list_items" /></LinearLayout>' },
+    { path: 'app/src/main/java/com/example/MainActivity.kt', content: 'class MainActivity' },
+  ]);
+  assert.equal(result.valid, true);
+});
