@@ -28,6 +28,15 @@ const INTERACTIVE_COMPONENT_TYPES = new Set([
   'button', 'fab', 'card', 'switch', 'chip_group', 'tabs', 'input', 'list',
 ]);
 
+const REQUIRED_PLUGIN_FOR_ACTION: Record<string, string> = {
+  audio_preview_range: 'media3',
+  audio_play: 'media3',
+  audio_pause: 'media3',
+  audio_stop: 'media3',
+  mp3_cut_export: 'media3',
+  mp3_join_export: 'media3',
+};
+
 const asText = (value: unknown): string => typeof value === 'string' ? value.trim() : '';
 
 export function validateApkProjectSpec(spec: any): SpecValidationResult {
@@ -92,6 +101,12 @@ export function validateApkProjectSpec(spec: any): SpecValidationResult {
       }
       if (actionType === 'open_plugin' && (!target || !ALLOWED_PLUGIN_ACTIONS.has(target))) {
         problems.push(`plugin action "${label}" uses an unsupported or missing actionTarget`);
+      }
+      if (actionType === 'open_plugin' && target) {
+        const requiredPlugin = REQUIRED_PLUGIN_FOR_ACTION[target];
+        if (requiredPlugin && !plugins.includes(requiredPlugin)) {
+          problems.push(`plugin action "${label}" requires the declared "${requiredPlugin}" plugin`);
+        }
       }
     });
   });
