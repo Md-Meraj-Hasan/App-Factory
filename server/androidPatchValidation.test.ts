@@ -17,3 +17,17 @@ test('accepts safe nested project-relative paths',()=>{
   assert.equal(r.status,'accepted');
 });
 test('blocks duplicate paths',()=>{const r=validateAndroidPatches([{path:'A.kt',content:'class A'},{path:'./A.kt',content:'class A2'}]);assert.equal(r.status,'blocked');});
+
+test('warns when a replacement removes an existing public declaration',()=>{
+  const previous='class MainActivity {\n  fun saveFile() { println("saved") }\n  fun playAudio() { println("playing") }\n}';
+  const replacement='class MainActivity {\n  fun saveFile() { println("saved") }\n}';
+  const r=validateAndroidPatches([{path:'MainActivity.kt',content:replacement}],[{path:'MainActivity.kt',content:previous}]);
+  assert.equal(r.status,'review_required');
+  assert.equal(r.findings.some(item=>item.code==='removed_declaration'),true);
+  assert.match(r.findings.find(item=>item.code==='removed_declaration')?.message ?? '',/playAudio/);
+});
+test('does not warn when public declarations are preserved',()=>{
+  const source='class MainActivity {\n  fun saveFile() { println("saved") }\n}';
+  const r=validateAndroidPatches([{path:'MainActivity.kt',content:source+'\n// harmless comment'}],[{path:'MainActivity.kt',content:source}]);
+  assert.equal(r.findings.some(item=>item.code==='removed_declaration'),false);
+});
