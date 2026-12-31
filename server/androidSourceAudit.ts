@@ -96,7 +96,7 @@ export function auditAndroidSourceFiles(files: SourceFile[]): SourceAuditResult 
   // Cross-file click wiring audit for XML buttons, FABs and explicitly clickable cards.
   // Inputs, switches, tabs and RecyclerViews are intentionally excluded because they use
   // different listener contracts and may be passive/data-entry controls.
-  const clickTargets = new Map<string, { file: string; id: string }>();
+  const clickTargets = new Map<string, { file: string; id: string; xmlOnClick?: string }>();
   const toBindingName = (id: string): string =>
     id.replace(/_([a-zA-Z0-9])/g, (_match, char: string) => char.toUpperCase());
   for (const file of sourceFiles.filter((item) => /(^|\/)res\/layout[^/]*\/[^/]+\.xml$/i.test(item.path))) {
@@ -106,7 +106,8 @@ export function auditAndroidSourceFiles(files: SourceFile[]): SourceAuditResult 
       if (!idMatch) continue;
       const isClickableCard = /MaterialCardView/i.test(tag[0]) && /android:clickable\s*=\s*["']true["']/i.test(tag[0]);
       if (/MaterialCardView/i.test(tag[0]) && !isClickableCard) continue;
-      clickTargets.set(idMatch[1], { file: normalizePath(file.path), id: idMatch[1] });
+      const onClickMatch = tag[0].match(/android:onClick\s*=\s*["']([A-Za-z_][A-Za-z0-9_]*)["']/i);
+      clickTargets.set(idMatch[1], { file: normalizePath(file.path), id: idMatch[1], xmlOnClick: onClickMatch?.[1] });
     }
   }
   const nativeFiles = sourceFiles.filter((file) => /\.(kt|java)$/i.test(file.path));
@@ -114,9 +115,16 @@ export function auditAndroidSourceFiles(files: SourceFile[]): SourceAuditResult 
     const bindingName = toBindingName(target.id);
     const bindingListener = new RegExp('\\bbinding\\s*\\.\\s*' + bindingName + '\\.setOnClickListener\\s*(?:\\(|\\{)');
     const idListener = new RegExp('R\\.id\\.' + target.id + '[\\s\\S]{0,240}?setOnClickListener\\s*\\(');
-    const wired = nativeFiles.some((file) => bindingListener.test(file.content) || idListener.test(file.content));
+    const xmlMethod = target.xmlOnClick
+      ? new RegExp('\\b(?:fun\\s+|(?:(?:public|protected|private)\\s+)?(?:static\\s+)?void\\s+)' + target.xmlOnClick + '\\s*\\(')
+      : null;
+    const wired = nativeFiles.some((file) =>
+      bindingListener.test(file.content) ||
+      idListener.test(file.content) ||
+      (xmlMethod !== null && xmlMethod.test(file.content))
+    );
     if (!wired) {
-      add('error', target.file, `Clickable XML control "${target.id}" has no matching Kotlin/Java click listener in the supplied source files.`);
+      add('error', target.file, \`Clickable XML control "\${target.id}" has no matching Kotlin/Java click listener or declared android:onClick method in the supplied source files.\`);
     }
   }
 
