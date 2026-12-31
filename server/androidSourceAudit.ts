@@ -21,7 +21,7 @@ type SourceFile = { path: string; content: string };
 // that a non-empty body proves the feature works at runtime.
 const hasNonEmptyHandlerBody = (content: string, match: RegExpExecArray): boolean => {
   const tail = content.slice(match.index + match[0].length);
-  return !/^\\s*\\{\\s*(?:(?:\\/\\/[^\\n]*|\\/\\*[\\s\\S]*?\\*\\/)\\s*)*\\}/.test(tail);
+  return !/^\s*\{\s*(?:(?:\/\/[^\n]*|\/\*[\s\S]*?\*\/)\s*)*\}/.test(tail);
 };
 
 const normalizePath = (value: unknown): string =>
