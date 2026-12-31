@@ -85,6 +85,23 @@ test('accepts XML buttons wired through matching ViewBinding listeners', () => {
   assert.equal(result.valid, true);
 });
 
+test('accepts XML android:onClick when the matching native method is declared', () => {
+  const result = auditAndroidSourceFiles([
+    { path: 'app/src/main/res/layout/activity_main.xml', content: '<LinearLayout><Button android:id="@+id/btn_export" android:onClick="exportFile" /></LinearLayout>' },
+    { path: 'app/src/main/java/com/example/MainActivity.kt', content: 'class MainActivity { fun exportFile(view: View) { export() } }' },
+  ]);
+  assert.equal(result.valid, true);
+});
+
+test('blocks XML android:onClick when its native method is missing', () => {
+  const result = auditAndroidSourceFiles([
+    { path: 'app/src/main/res/layout/activity_main.xml', content: '<LinearLayout><Button android:id="@+id/btn_export" android:onClick="exportFile" /></LinearLayout>' },
+    { path: 'app/src/main/java/com/example/MainActivity.kt', content: 'class MainActivity { fun open() { } }' },
+  ]);
+  assert.equal(result.valid, false);
+  assert.match(result.findings.map((item) => item.message).join(' '), /android:onClick method/);
+});
+
 test('does not require click listeners for input fields or passive list views', () => {
   const result = auditAndroidSourceFiles([
     { path: 'app/src/main/res/layout/activity_main.xml', content: '<LinearLayout><com.google.android.material.textfield.TextInputEditText android:id="@+id/input_name" /><androidx.recyclerview.widget.RecyclerView android:id="@+id/list_items" /></LinearLayout>' },
