@@ -11,6 +11,10 @@ export function validateAndroidPatches(patches: AndroidPatchInput[], existingFil
   const seen = new Set<string>();
   for (const patch of patches) {
     const file = normalize(patch.path);
+    if (!isSafeRelativePath(patch.path)) {
+      findings.push({ severity: 'error', file: file || '(invalid path)', code: 'unsafe_patch_path', message: 'Patch path must be a safe project-relative path without absolute prefixes, parent traversal, or empty segments.' });
+      continue;
+    }
     if (seen.has(file)) { findings.push({ severity: 'error', file, code: 'duplicate_patch', message: 'The same file is patched more than once; merge changes into one complete file.' }); continue; }
     seen.add(file);
     const content = patch.content;
@@ -26,3 +30,10 @@ export function validateAndroidPatches(patches: AndroidPatchInput[], existingFil
   return { accepted: !errors, status: errors ? 'blocked' : warnings ? 'review_required' : 'accepted', checkedCount: patches.length, findings };
 }
 function normalize(value: string): string { return value.replace(/\\/g, '/').replace(/^\.\//, '').trim().toLowerCase(); }
+function isSafeRelativePath(value: string): boolean {
+  if (typeof value !== 'string' || !value.trim() || value.includes('\\0')) return false;
+  const path = value.trim().replace(/\\/g, '/');
+  if (path.startsWith('/') || /^[a-zA-Z]:/.test(path) || path.startsWith('~')) return false;
+  const segments = path.split('/');
+  return segments.every((segment) => segment !== '' && segment !== '.' && segment !== '..');
+}
