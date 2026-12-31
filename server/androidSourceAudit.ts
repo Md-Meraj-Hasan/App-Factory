@@ -116,7 +116,7 @@ export function auditAndroidSourceFiles(files: SourceFile[]): SourceAuditResult 
     const bindingListener = new RegExp('\\bbinding\\s*\\.\\s*' + bindingName + '\\.setOnClickListener\\s*(?:\\(|\\{)');
     const idListener = new RegExp('R\\.id\\.' + target.id + '[\\s\\S]{0,240}?setOnClickListener\\s*\\(');
     const kotlinXmlMethod = target.xmlOnClick
-      ? new RegExp('\\b(?!(?:private|protected|internal)\\s)fun\\s+' + target.xmlOnClick + '\\s*\\(\\s*[A-Za-z_][A-Za-z0-9_]*\\s*:\\s*(?:android\\.view\\.)?View\\??\\s*\\)')
+      ? new RegExp('(?:^|[;{}]\\s*|\\n\\s*)(?:(public|private|protected|internal)\\s+)?fun\\s+' + target.xmlOnClick + '\\s*\\(\\s*[A-Za-z_][A-Za-z0-9_]*\\s*:\\s*(?:android\\.view\\.)?View\\??\\s*\\)', 'm')
       : null;
     const javaXmlMethod = target.xmlOnClick
       ? new RegExp('\\bpublic\\s+void\\s+' + target.xmlOnClick + '\\s*\\(\\s*(?:android\\.view\\.)?View\\s+[A-Za-z_][A-Za-z0-9_]*\\s*\\)')
@@ -124,7 +124,10 @@ export function auditAndroidSourceFiles(files: SourceFile[]): SourceAuditResult 
     const wired = nativeFiles.some((file) =>
       bindingListener.test(file.content) ||
       idListener.test(file.content) ||
-      (kotlinXmlMethod !== null && kotlinXmlMethod.test(file.content)) ||
+      (kotlinXmlMethod !== null && (() => {
+        const match = kotlinXmlMethod.exec(file.content);
+        return match !== null && (match[1] === undefined || match[1] === 'public');
+      })()) ||
       (javaXmlMethod !== null && javaXmlMethod.test(file.content))
     );
     if (!wired) {
