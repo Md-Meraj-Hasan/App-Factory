@@ -102,6 +102,27 @@ test('blocks XML android:onClick when its native method is missing', () => {
   assert.match(result.findings.map((item) => item.message).join(' '), /android:onClick method/);
 });
 
+test('accepts a public Java android:onClick method with a View parameter', () => {
+  const result = auditAndroidSourceFiles([
+    { path: 'app/src/main/res/layout/activity_main.xml', content: '<LinearLayout><Button android:id="@+id/btn_export" android:onClick="exportFile" /></LinearLayout>' },
+    { path: 'app/src/main/java/com/example/MainActivity.java', content: 'public class MainActivity { public void exportFile(View view) { export(); } }' },
+  ]);
+  assert.equal(result.valid, true);
+});
+
+test('rejects private or incorrectly typed android:onClick methods', () => {
+  const privateResult = auditAndroidSourceFiles([
+    { path: 'app/src/main/res/layout/activity_main.xml', content: '<LinearLayout><Button android:id="@+id/btn_export" android:onClick="exportFile" /></LinearLayout>' },
+    { path: 'app/src/main/java/com/example/MainActivity.kt', content: 'class MainActivity { private fun exportFile(view: View) { export() } }' },
+  ]);
+  const wrongTypeResult = auditAndroidSourceFiles([
+    { path: 'app/src/main/res/layout/activity_main.xml', content: '<LinearLayout><Button android:id="@+id/btn_export" android:onClick="exportFile" /></LinearLayout>' },
+    { path: 'app/src/main/java/com/example/MainActivity.kt', content: 'class MainActivity { fun exportFile(view: String) { export() } }' },
+  ]);
+  assert.equal(privateResult.valid, false);
+  assert.equal(wrongTypeResult.valid, false);
+});
+
 test('does not require click listeners for input fields or passive list views', () => {
   const result = auditAndroidSourceFiles([
     { path: 'app/src/main/res/layout/activity_main.xml', content: '<LinearLayout><com.google.android.material.textfield.TextInputEditText android:id="@+id/input_name" /><androidx.recyclerview.widget.RecyclerView android:id="@+id/list_items" /></LinearLayout>' },
