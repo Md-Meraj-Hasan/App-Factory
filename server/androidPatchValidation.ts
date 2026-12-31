@@ -10,6 +10,10 @@ export function validateAndroidPatches(patches: AndroidPatchInput[], existingFil
   const existing = new Map(existingFiles.map((file) => [normalize(file.path), file.content]));
   const seen = new Set<string>();
   for (const patch of patches) {
+    if (!patch || typeof patch.path !== 'string' || typeof patch.content !== 'string') {
+      findings.push({ severity: 'error', file: '(invalid patch)', code: 'invalid_patch_shape', message: 'Each patch must contain a string project-relative path and string file content.' });
+      continue;
+    }
     const file = normalize(patch.path);
     if (!isSafeRelativePath(patch.path)) {
       findings.push({ severity: 'error', file: file || '(invalid path)', code: 'unsafe_patch_path', message: 'Patch path must be a safe project-relative path without absolute prefixes, parent traversal, or empty segments.' });
@@ -33,7 +37,7 @@ export function validateAndroidPatches(patches: AndroidPatchInput[], existingFil
 }
 function normalize(value: string): string { return value.replace(/\\/g, '/').replace(/^\.\//, '').trim().toLowerCase(); }
 function isSafeRelativePath(value: string): boolean {
-  if (typeof value !== 'string' || !value.trim() || value.includes('\\0')) return false;
+  if (typeof value !== 'string' || !value.trim() || value.includes('\0')) return false;
   const path = value.trim().replace(/\\/g, '/');
   if (path.startsWith('/') || /^[a-zA-Z]:/.test(path) || path.startsWith('~')) return false;
   const segments = path.split('/');
