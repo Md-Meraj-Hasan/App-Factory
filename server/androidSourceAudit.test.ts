@@ -119,6 +119,25 @@ test('blocks XML android:onClick when its native method is missing', () => {
   assert.match(result.findings.map((item) => item.message).join(' '), /android:onClick method/);
 });
 
+test('rejects empty and comment-only Kotlin android:onClick handlers', () => {
+  const xml = { path: 'app/src/main/res/layout/activity_main.xml', content: '<LinearLayout><Button android:id="@+id/btn_export" android:onClick="exportFile" /></LinearLayout>' };
+  for (const body of ['', '// nothing implemented', '/* not implemented */']) {
+    const result = auditAndroidSourceFiles([
+      xml,
+      { path: 'app/src/main/java/com/example/MainActivity.kt', content: 'class MainActivity { fun exportFile(view: View) { ' + body + ' } }' },
+    ]);
+    assert.equal(result.valid, false, 'empty/comment-only Kotlin handler must be rejected');
+  }
+});
+
+test('rejects empty Java android:onClick handlers', () => {
+  const result = auditAndroidSourceFiles([
+    { path: 'app/src/main/res/layout/activity_main.xml', content: '<LinearLayout><Button android:id="@+id/btn_export" android:onClick="exportFile" /></LinearLayout>' },
+    { path: 'app/src/main/java/com/example/MainActivity.java', content: 'public class MainActivity { public void exportFile(View view) { /* no operation */ } }' },
+  ]);
+  assert.equal(result.valid, false);
+});
+
 test('accepts a public Java android:onClick method with a View parameter', () => {
   const result = auditAndroidSourceFiles([
     { path: 'app/src/main/res/layout/activity_main.xml', content: '<LinearLayout><Button android:id="@+id/btn_export" android:onClick="exportFile" /></LinearLayout>' },
