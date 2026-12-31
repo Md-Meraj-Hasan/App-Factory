@@ -124,7 +124,7 @@ export function auditAndroidSourceFiles(files: SourceFile[]): SourceAuditResult 
       (xmlMethod !== null && xmlMethod.test(file.content))
     );
     if (!wired) {
-      add('error', target.file, \`Clickable XML control "\${target.id}" has no matching Kotlin/Java click listener or declared android:onClick method in the supplied source files.\`);
+      add('error', target.file, `Clickable XML control "${target.id}" has no matching Kotlin/Java click listener or declared android:onClick method in the supplied source files.`);
     }
   }
 
