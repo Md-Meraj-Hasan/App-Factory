@@ -115,13 +115,17 @@ export function auditAndroidSourceFiles(files: SourceFile[]): SourceAuditResult 
     const bindingName = toBindingName(target.id);
     const bindingListener = new RegExp('\\bbinding\\s*\\.\\s*' + bindingName + '\\.setOnClickListener\\s*(?:\\(|\\{)');
     const idListener = new RegExp('R\\.id\\.' + target.id + '[\\s\\S]{0,240}?setOnClickListener\\s*\\(');
-    const xmlMethod = target.xmlOnClick
-      ? new RegExp('\\b(?:fun\\s+|(?:(?:public|protected|private)\\s+)?(?:static\\s+)?void\\s+)' + target.xmlOnClick + '\\s*\\(')
+    const kotlinXmlMethod = target.xmlOnClick
+      ? new RegExp('\\b(?!(?:private|protected|internal)\\s)fun\\s+' + target.xmlOnClick + '\\s*\\(\\s*[A-Za-z_][A-Za-z0-9_]*\\s*:\\s*(?:android\\.view\\.)?View\\??\\s*\\)')
+      : null;
+    const javaXmlMethod = target.xmlOnClick
+      ? new RegExp('\\bpublic\\s+void\\s+' + target.xmlOnClick + '\\s*\\(\\s*(?:android\\.view\\.)?View\\s+[A-Za-z_][A-Za-z0-9_]*\\s*\\)')
       : null;
     const wired = nativeFiles.some((file) =>
       bindingListener.test(file.content) ||
       idListener.test(file.content) ||
-      (xmlMethod !== null && xmlMethod.test(file.content))
+      (kotlinXmlMethod !== null && kotlinXmlMethod.test(file.content)) ||
+      (javaXmlMethod !== null && javaXmlMethod.test(file.content))
     );
     if (!wired) {
       add('error', target.file, `Clickable XML control "${target.id}" has no matching Kotlin/Java click listener or declared android:onClick method in the supplied source files.`);
