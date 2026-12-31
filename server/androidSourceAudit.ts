@@ -16,6 +16,14 @@ export type SourceAuditResult = {
 
 type SourceFile = { path: string; content: string };
 
+// XML android:onClick methods must contain an implementation, not just a valid signature.
+// This deliberately blocks only empty or comment-only brace bodies; it does not claim
+// that a non-empty body proves the feature works at runtime.
+const hasNonEmptyHandlerBody = (content: string, match: RegExpExecArray): boolean => {
+  const tail = content.slice(match.index + match[0].length);
+  return !/^\\s*\\{\\s*(?:(?:\\/\\/[^\\n]*|\\/\\*[\\s\\S]*?\\*\\/)\\s*)*\\}/.test(tail);
+};
+
 const normalizePath = (value: unknown): string =>
   typeof value === 'string' ? value.replace(/\\/g, '/').trim() : '';
 
@@ -126,9 +134,12 @@ export function auditAndroidSourceFiles(files: SourceFile[]): SourceAuditResult 
       idListener.test(file.content) ||
       (kotlinXmlMethod !== null && (() => {
         const match = kotlinXmlMethod.exec(file.content);
-        return match !== null && (match[1] === undefined || match[1] === 'public');
+        return match !== null && (match[1] === undefined || match[1] === 'public') && hasNonEmptyHandlerBody(file.content, match);
       })()) ||
-      (javaXmlMethod !== null && javaXmlMethod.test(file.content))
+      (javaXmlMethod !== null && (() => {
+        const match = javaXmlMethod.exec(file.content);
+        return match !== null && hasNonEmptyHandlerBody(file.content, match);
+      })())
     );
     if (!wired) {
       add('error', target.file, `Clickable XML control "${target.id}" has no matching Kotlin/Java click listener or declared android:onClick method in the supplied source files.`);
