@@ -20,8 +20,26 @@ type SourceFile = { path: string; content: string };
 // This deliberately blocks only empty or comment-only brace bodies; it does not claim
 // that a non-empty body proves the feature works at runtime.
 const hasNonEmptyHandlerBody = (content: string, match: RegExpExecArray): boolean => {
-  const tail = content.slice(match.index + match[0].length);
-  return !/^\s*\{\s*(?:(?:\/\/[^\n]*|\/\*[\s\S]*?\*\/)\s*)*\}/.test(tail);
+  const open = content.indexOf('{', match.index + match[0].length);
+  if (open < 0) return true; // Expression-bodied Kotlin methods are not empty brace handlers.
+  let depth = 0;
+  let close = -1;
+  for (let index = open; index < content.length; index += 1) {
+    if (content[index] === '{') depth += 1;
+    if (content[index] === '}') {
+      depth -= 1;
+      if (depth === 0) {
+        close = index;
+        break;
+      }
+    }
+  }
+  if (close < 0) return true; // Leave malformed bodies to the compiler/build diagnostics.
+  const body = content.slice(open + 1, close)
+    .replace(/\/\*[\s\S]*?\*\//g, '')
+    .replace(/\/\/[^\n]*/g, '')
+    .trim();
+  return body !== '' && !/^(?:return(?:\s+Unit)?;?|Unit;?)$/.test(body);
 };
 
 const normalizePath = (value: unknown): string =>
