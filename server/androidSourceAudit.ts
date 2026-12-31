@@ -99,24 +99,24 @@ export function auditAndroidSourceFiles(files: SourceFile[]): SourceAuditResult 
   const clickTargets = new Map<string, { file: string; id: string }>();
   const toBindingName = (id: string): string =>
     id.replace(/_([a-zA-Z0-9])/g, (_match, char: string) => char.toUpperCase());
-  for (const file of sourceFiles.filter((item) => /(^|\\/)res\\/layout[^/]*\\/[^/]+\\.xml$/i.test(item.path))) {
-    const tagPattern = /<(?:Button|ImageButton|MaterialButton|FloatingActionButton|ExtendedFloatingActionButton|com\\.google\\.android\\.material\\.button\\.MaterialButton|com\\.google\\.android\\.material\\.floatingactionbutton\\.ExtendedFloatingActionButton|com\\.google\\.android\\.material\\.card\\.MaterialCardView)\\b[^>]*>/gi;
+  for (const file of sourceFiles.filter((item) => /(^|\/)res\/layout[^/]*\/[^/]+\.xml$/i.test(item.path))) {
+    const tagPattern = /<(?:Button|ImageButton|MaterialButton|FloatingActionButton|ExtendedFloatingActionButton|com\.google\.android\.material\.button\.MaterialButton|com\.google\.android\.material\.floatingactionbutton\.ExtendedFloatingActionButton|com\.google\.android\.material\.card\.MaterialCardView)\b[^>]*>/gi;
     for (const tag of file.content.matchAll(tagPattern)) {
-      const idMatch = tag[0].match(/android:id\\s*=\\s*["']@\\+?id\\/([A-Za-z0-9_]+)["']/i);
+      const idMatch = tag[0].match(/android:id\s*=\s*["']@\+?id\/([A-Za-z0-9_]+)["']/i);
       if (!idMatch) continue;
-      const isClickableCard = /MaterialCardView/i.test(tag[0]) && /android:clickable\\s*=\\s*["']true["']/i.test(tag[0]);
+      const isClickableCard = /MaterialCardView/i.test(tag[0]) && /android:clickable\s*=\s*["']true["']/i.test(tag[0]);
       if (/MaterialCardView/i.test(tag[0]) && !isClickableCard) continue;
       clickTargets.set(idMatch[1], { file: normalizePath(file.path), id: idMatch[1] });
     }
   }
-  const nativeFiles = sourceFiles.filter((file) => /\\.(kt|java)$/i.test(file.path));
+  const nativeFiles = sourceFiles.filter((file) => /\.(kt|java)$/i.test(file.path));
   for (const target of clickTargets.values()) {
     const bindingName = toBindingName(target.id);
     const bindingListener = new RegExp('\\bbinding\\s*\\.\\s*' + bindingName + '\\.setOnClickListener\\s*\\(');
     const idListener = new RegExp('R\\.id\\.' + target.id + '[\\s\\S]{0,240}?setOnClickListener\\s*\\(');
     const wired = nativeFiles.some((file) => bindingListener.test(file.content) || idListener.test(file.content));
     if (!wired) {
-      add('error', target.file, `Clickable XML control "${target.id}" has no matching Kotlin/Java click listener in the supplied source files.`);
+      add('error', target.file, \`Clickable XML control "\${target.id}" has no matching Kotlin/Java click listener in the supplied source files.\`);
     }
   }
 
