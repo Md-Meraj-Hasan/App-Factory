@@ -4,7 +4,7 @@ import { auditAndroidSourceFiles } from './androidSourceAudit.ts';
 
 test('accepts ordinary native source without obvious placeholder markers', () => {
   const result = auditAndroidSourceFiles([
-    { path: 'app/src/main/java/com/example/MainActivity.kt', content: 'class MainActivity { fun open() { startActivity(intent) } }' },
+    { path: 'app/src/main/java/com/example/MainActivity.kt', content: 'class MainActivity { fun open() { startActivity(intent) }; fun bind() { binding.btnOpen.setOnClickListener { open() } } }' },
     { path: 'app/src/main/AndroidManifest.xml', content: '<manifest><application /></manifest>' },
     { path: 'app/src/main/res/layout/activity_main.xml', content: '<LinearLayout><Button android:id="@+id/btn_open" /></LinearLayout>' },
   ]);
@@ -44,7 +44,7 @@ test('warns when native source has no manifest or layout files', () => {
 
 test('blocks Kotlin R.id references missing from supplied XML layouts', () => {
   const result = auditAndroidSourceFiles([
-    { path: 'app/src/main/java/com/example/MainActivity.kt', content: 'class MainActivity { val view = findViewById(R.id.btn_missing) }' },
+    { path: 'app/src/main/java/com/example/MainActivity.kt', content: 'class MainActivity { val view = findViewById(R.id.btn_missing); fun bind() { binding.btnOpen.setOnClickListener { open() } } }' },
     { path: 'app/src/main/res/layout/activity_main.xml', content: '<LinearLayout><Button android:id="@+id/btn_open" /></LinearLayout>' },
   ]);
   assert.equal(result.valid, false);
