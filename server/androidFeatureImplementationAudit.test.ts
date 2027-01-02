@@ -5,20 +5,30 @@ import { auditAndroidFeatureImplementation } from './androidFeatureImplementatio
 const spec = (features: string[]) => ({ features, toolsIncluded: [], screens: [], workflows: [] });
 const file = (content: string) => [{ path: 'app/src/main/java/com/example/MainActivity.kt', content }];
 
-test('accepts claimed SAF picker when Android document picker API is present', () => {
-  const result = auditAndroidFeatureImplementation(spec(['File picker and import documents']), file('val picker = ActivityResultContracts.OpenDocument()'));
+test('accepts claimed SAF picker when picker is registered and launched', () => {
+  const result = auditAndroidFeatureImplementation(spec(['File picker and import documents']), file('registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri -> selected = uri }; picker.launch(arrayOf("*/*"))'));
   assert.equal(result.valid, true);
 });
 
 test('blocks claimed file picker without native picker evidence', () => {
   const result = auditAndroidFeatureImplementation(spec(['File picker and import documents']), file('button.setOnClickListener { showDialog() }'));
   assert.equal(result.valid, false);
-  assert.match(result.findings[0].message, /document-picker or SAF/);
+  assert.match(result.findings[0].message, /launched Android document-picker/);
 });
 
-test('accepts claimed playback with Media3 evidence', () => {
-  const result = auditAndroidFeatureImplementation(spec(['Audio playback']), file('import androidx.media3.exoplayer.ExoPlayer'));
+test('blocks picker API import/declaration without registration and launch', () => {
+  const result = auditAndroidFeatureImplementation(spec(['File picker']), file('val contract = ActivityResultContracts.OpenDocument()'));
+  assert.equal(result.valid, false);
+});
+
+test('accepts claimed playback with a configured and started Media3 flow', () => {
+  const result = auditAndroidFeatureImplementation(spec(['Audio playback']), file('val player = ExoPlayer.Builder(context).build(); player.setMediaItem(item); player.prepare(); player.play()'));
   assert.equal(result.valid, true);
+});
+
+test('blocks playback when source only imports the media library', () => {
+  const result = auditAndroidFeatureImplementation(spec(['Audio playback']), file('import androidx.media3.exoplayer.ExoPlayer'));
+  assert.equal(result.valid, false);
 });
 
 test('blocks claimed playback without a media API', () => {
@@ -26,9 +36,14 @@ test('blocks claimed playback without a media API', () => {
   assert.equal(result.valid, false);
 });
 
-test('accepts claimed export when a real output stream API is present', () => {
-  const result = auditAndroidFeatureImplementation(spec(['Export audio file']), file('contentResolver.openOutputStream(uri)'));
+test('accepts claimed export when an output stream is written', () => {
+  const result = auditAndroidFeatureImplementation(spec(['Export audio file']), file('contentResolver.openOutputStream(uri)?.use { stream -> stream.write(bytes) }'));
   assert.equal(result.valid, true);
+});
+
+test('blocks export when output stream is opened but never written', () => {
+  const result = auditAndroidFeatureImplementation(spec(['Export audio file']), file('contentResolver.openOutputStream(uri)'));
+  assert.equal(result.valid, false);
 });
 
 test('blocks claimed export when source only reports success', () => {
@@ -36,17 +51,27 @@ test('blocks claimed export when source only reports success', () => {
   assert.equal(result.valid, false);
 });
 
-test('accepts claimed database persistence with Room evidence', () => {
-  const result = auditAndroidFeatureImplementation(spec(['Room database persistence']), file('@Database(entities = [], version = 1) abstract class AppDb'));
+test('accepts database persistence when Room is initialized and a DAO operation is called', () => {
+  const result = auditAndroidFeatureImplementation(spec(['Room database persistence']), file('val db = Room.databaseBuilder(context, AppDb::class.java, "app.db").build(); db.recordDao().insert(record)'));
   assert.equal(result.valid, true);
 });
 
-test('blocks claimed database persistence without database API evidence', () => {
-  const result = auditAndroidFeatureImplementation(spec(['Local database records']), file('val records = mutableListOf<String>()'));
+test('blocks database annotation without initialization and data operation', () => {
+  const result = auditAndroidFeatureImplementation(spec(['Room database persistence']), file('@Database(entities = [], version = 1) abstract class AppDb'));
   assert.equal(result.valid, false);
 });
 
-test('does not impose unrelated native APIs on apps that do not claim those features', () => {
+test('blocks database initialization without a data operation', () => {
+  const result = auditAndroidFeatureImplementation(spec(['Local database records']), file('val db = Room.databaseBuilder(context, AppDb::class.java, "app.db").build()'));
+  assert.equal(result.valid, false);
+});
+
+test('does not impose unrelated native APIs on apps that do not claim these features', () => {
   const result = auditAndroidFeatureImplementation(spec(['Calculator']), file('fun add(a: Int, b: Int) = a + b'));
   assert.equal(result.valid, true);
+});
+
+test('ignores commented-out API names as implementation evidence', () => {
+  const result = auditAndroidFeatureImplementation(spec(['Audio playback']), file('// player.setMediaItem(item); player.prepare(); player.play()'));
+  assert.equal(result.valid, false);
 });
