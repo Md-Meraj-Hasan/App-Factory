@@ -18,7 +18,7 @@ test('blocks picker registration and launch when returned URI is ignored', () =>
 test('blocks claimed file picker without native picker evidence', () => {
   const result = auditAndroidFeatureImplementation(spec(['File picker and import documents']), file('button.setOnClickListener { showDialog() }'));
   assert.equal(result.valid, false);
-  assert.match(result.findings[0].message, /launched Android document-picker/);
+  assert.match(result.findings[0].message, /launched picker whose returned URI is consumed or persisted/);
 });
 
 test('blocks picker API import/declaration without registration and launch', () => {
