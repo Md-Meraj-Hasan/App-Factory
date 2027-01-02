@@ -49,6 +49,7 @@ import { MOBILE_EXCEL_AGENT_TRAINING } from './server/mobileExcelBlueprint.ts';
 import { buildApkBlueprintContext } from './server/apkBlueprintLibrary.ts';
 import { validateApkProjectSpec } from './server/apkSpecValidator.ts';
 import { auditAndroidSourceFiles } from './server/androidSourceAudit.ts';
+import { auditAndroidFeatureImplementation } from './server/androidFeatureImplementationAudit.ts';
 import { auditAndroidProjectConfig } from './server/androidProjectConfigAudit.ts';
 import { diagnoseAndroidBuildFailure } from './server/buildFailureDiagnostics.ts';
 import { sanitizeBuildDiagnosisReport } from './server/buildDiagnosisReport.ts';
@@ -749,6 +750,12 @@ ${command || (validatedScreenshots.length > 0 ? 'Analyze the attached screenshot
           `ZERO-DUMMY SOURCE AUDIT BLOCKED this response: ${sourceErrors.map((finding) => `${finding.file}: ${finding.message}`).join('; ')}. Regenerate the affected source files with real connected implementations.`
         );
       }
+      const featureImplementationAudit = auditAndroidFeatureImplementation(spec, auditFiles);
+      if (!featureImplementationAudit.valid) {
+        throw new Error(
+          `ZERO-DUMMY FEATURE AUDIT BLOCKED this response: ${featureImplementationAudit.findings.map((finding) => finding.message).join('; ')}. Implement the claimed feature with the matching native Android API before returning the APK project.`
+        );
+      }
       const configAudit = auditAndroidProjectConfig(auditFiles);
       const patchValidation = validateAndroidPatches(safeFilePatches, safeProjectFiles);
       if (!patchValidation.accepted) {
@@ -762,6 +769,7 @@ ${command || (validatedScreenshots.length > 0 ? 'Analyze the attached screenshot
         ...parsed,
         filePatches: safeFilePatches,
         sourceAudit,
+        featureImplementationAudit,
         configAudit,
         patchValidation,
       };
