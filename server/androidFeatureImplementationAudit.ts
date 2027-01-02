@@ -59,14 +59,14 @@ export function auditAndroidFeatureImplementation(spec: any, files: SourceFile[]
   };
 
   const claimsFilePicker = /\b(file\s*picker|pick\s+(?:a\s+)?file|import\s+(?:file|document)|open\s+(?:file|document)|document\s+picker|storage\s+access\s+framework|\bsaf\b)/.test(claims);
-  const pickerCallback = /registerForActivityResult\\s*\\([\\s\\S]{0,500}?\\)\\s*\\{\\s*(?:[A-Za-z_]\\w*)\\s*->/.test(source);
-  const pickerLaunch = /\\.launch\\s*\\(/.test(source);
-  const uriConsumed = /openInputStream\\s*\\(\\s*[A-Za-z_]\\w*|takePersistableUriPermission\\s*\\(\\s*[A-Za-z_]\\w*/.test(source);
-  const activityPicker = /ActivityResultContracts\\.(?:OpenDocument|OpenMultipleDocuments|OpenDocumentTree|GetContent|GetMultipleContents)\\s*\\(/.test(source) &&
-    /registerForActivityResult\\s*\\(/.test(source) && pickerCallback && pickerLaunch && uriConsumed;
-  const intentPicker = /Intent\\.ACTION_OPEN_DOCUMENT(?:_TREE)?|Intent\\.ACTION_GET_CONTENT/.test(source) &&
-    /startActivityForResult\\s*\\(|\\.launch\\s*\\(/.test(source) && /onActivityResult\\s*\\(/.test(source) &&
-    /openInputStream\\s*\\(\\s*[A-Za-z_]\\w*/.test(source);
+  const pickerCallback = /registerForActivityResult\s*\([\s\S]{0,500}?\)\s*\{\s*(?:[A-Za-z_]\w*)\s*->/.test(source);
+  const pickerLaunch = /\.launch\s*\(/.test(source);
+  const uriConsumed = /openInputStream\s*\(\s*[A-Za-z_]\w*|takePersistableUriPermission\s*\(\s*[A-Za-z_]\w*/.test(source);
+  const activityPicker = /ActivityResultContracts\.(?:OpenDocument|OpenMultipleDocuments|OpenDocumentTree|GetContent|GetMultipleContents)\s*\(/.test(source) &&
+    /registerForActivityResult\s*\(/.test(source) && pickerCallback && pickerLaunch && uriConsumed;
+  const intentPicker = /Intent\.ACTION_OPEN_DOCUMENT(?:_TREE)?|Intent\.ACTION_GET_CONTENT/.test(source) &&
+    /startActivityForResult\s*\(|\.launch\s*\(/.test(source) && /onActivityResult\s*\(/.test(source) &&
+    /openInputStream\s*\(\s*[A-Za-z_]\w*/.test(source);
   requireEvidence(claimsFilePicker, 'file picking/import', activityPicker || intentPicker, 'a launched picker whose returned URI is consumed or persisted');
 
   const claimsMediaPlayback = /\b(?:audio|music|video)\s+playback\b|\b(?:play|pause|seek)\s+(?:audio|music|video)\b|\bmedia\s+player\b|\bexoplayer\b/.test(claims);
