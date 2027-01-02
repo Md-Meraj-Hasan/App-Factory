@@ -1,6 +1,6 @@
 /**
  * Heuristic evidence audit for concrete Android feature claims.
- * This checks for native API evidence, not runtime correctness or device testing.
+ * This checks for connected API usage patterns, not runtime correctness or device testing.
  */
 export type FeatureAuditFinding = {
   severity: 'error' | 'warning';
@@ -36,43 +36,58 @@ const collectClaims = (spec: any): string => {
   return values.join(' ').toLowerCase();
 };
 
+const stripComments = (value: string): string => value
+  .replace(/\/\*[\s\S]*?\*\//g, ' ')
+  .replace(/(^|\s)\/\/[^\n]*/g, '$1 ')
+  .replace(/^\s*import\s+[^\n]*$/gm, ' ');
+
 export function auditAndroidFeatureImplementation(spec: any, files: SourceFile[]): FeatureAuditResult {
   const claims = collectClaims(spec);
-  const source = files
+  const source = stripComments(files
     .filter((file) => typeof file?.content === 'string' && /\.(kt|java|xml|gradle|kts)$/i.test(file.path))
     .map((file) => file.content)
-    .join('\n');
+    .join('\n'));
   const findings: FeatureAuditFinding[] = [];
   const requireEvidence = (claimed: boolean, feature: string, evidence: boolean, expected: string) => {
     if (claimed && !evidence) {
       findings.push({
         severity: 'error',
         feature,
-        message: `The app claims ${feature}, but supplied Android source has no recognizable ${expected} evidence.`,
+        message: `The app claims ${feature}, but supplied Android source has no recognizable connected ${expected} implementation evidence.`,
       });
     }
   };
 
-  const claimsFilePicker = /\b(file\s*picker|pick\s+(?:a\s+)?file|import\s+(?:file|document)|open\s+(?:file|document)|document\s+picker|storage\s+access\s+framework|\bsaf\b)\b/.test(claims);
-  const pickerEvidence =
-    /ActivityResultContracts\.(?:OpenDocument|OpenMultipleDocuments|OpenDocumentTree|GetContent|GetMultipleContents)/.test(source) ||
-    /Intent\.ACTION_OPEN_DOCUMENT(?:_TREE)?|Intent\.ACTION_GET_CONTENT/.test(source);
-  requireEvidence(claimsFilePicker, 'file picking/import', pickerEvidence, 'Android document-picker or SAF intent API');
+  const claimsFilePicker = /\b(file\s*picker|pick\s+(?:a\s+)?file|import\s+(?:file|document)|open\s+(?:file|document)|document\s+picker|storage\s+access\s+framework|\bsaf\b)/.test(claims);
+  const activityPicker = /ActivityResultContracts\.(?:OpenDocument|OpenMultipleDocuments|OpenDocumentTree|GetContent|GetMultipleContents)\s*\(/.test(source) &&
+    /registerForActivityResult\s*\(/.test(source) && /\.launch\s*\(/.test(source);
+  const intentPicker = /Intent\.ACTION_OPEN_DOCUMENT(?:_TREE)?|Intent\.ACTION_GET_CONTENT/.test(source) &&
+    /startActivityForResult\s*\(|\.launch\s*\(/.test(source);
+  requireEvidence(claimsFilePicker, 'file picking/import', activityPicker || intentPicker, 'a launched Android document-picker/SAF flow');
 
   const claimsMediaPlayback = /\b(?:audio|music|video)\s+playback\b|\b(?:play|pause|seek)\s+(?:audio|music|video)\b|\bmedia\s+player\b|\bexoplayer\b/.test(claims);
-  const mediaEvidence =
-    /androidx\.media3|android\.media\.MediaPlayer|\bExoPlayer\b|\bMediaPlayer\s*\(/.test(source);
-  requireEvidence(claimsMediaPlayback, 'media playback', mediaEvidence, 'Media3/ExoPlayer or Android MediaPlayer API');
+  const media3Flow = /ExoPlayer\.Builder\s*\(|ExoPlayer\.Builder\s*\([^)]*\)/.test(source) &&
+    /setMediaItem\s*\(/.test(source) && /\.prepare\s*\(/.test(source) && /\.play\s*\(/.test(source);
+  const mediaPlayerFlow = /MediaPlayer\s*\(/.test(source) &&
+    /\.setDataSource\s*\(/.test(source) && /\.prepare(?:Async)?\s*\(/.test(source) && /\.start\s*\(/.test(source);
+  requireEvidence(claimsMediaPlayback, 'media playback', media3Flow || mediaPlayerFlow, 'a configured and started Media3/ExoPlayer or Android MediaPlayer flow');
 
   const claimsExport = /\b(?:export|save|download|write)\b.{0,45}\b(?:file|audio|video|document|output|result|storage|mp3|pdf|csv|xlsx)\b|\b(?:file|audio|video|document|output|result|storage|mp3|pdf|csv|xlsx)\b.{0,45}\b(?:export|save|download)\b/.test(claims);
-  const exportEvidence =
-    /ContentResolver\s*\.\s*openOutputStream|\.openOutputStream\s*\(|FileOutputStream\s*\(|MediaStore\.[A-Za-z]+\.getContentUri|MediaStore\.[A-Za-z]+\.EXTERNAL_CONTENT_URI|DocumentFile\.[\s\S]{0,160}\.createFile\s*\(/.test(source);
-  requireEvidence(claimsExport, 'file export/save', exportEvidence, 'a file output stream, MediaStore insertion, or SAF document creation API');
+  const outputStreamFlow = /(?:ContentResolver\s*\.\s*openOutputStream|\.openOutputStream\s*\(|FileOutputStream\s*\()/.test(source) &&
+    /\.write\s*\(/.test(source);
+  const mediaStoreFlow = /MediaStore\.[A-Za-z]+\.(?:getContentUri|EXTERNAL_CONTENT_URI)/.test(source) &&
+    /\.insert\s*\(/.test(source) && /\.openOutputStream\s*\(/.test(source) && /\.write\s*\(/.test(source);
+  const documentFlow = /DocumentFile/.test(source) && /\.createFile\s*\(/.test(source) &&
+    /\.openOutputStream\s*\(/.test(source) && /\.write\s*\(/.test(source);
+  requireEvidence(claimsExport, 'file export/save', outputStreamFlow || mediaStoreFlow || documentFlow, 'an output stream that receives file bytes');
 
   const claimsDatabase = /\b(?:room\s+database|local\s+database|sqlite\s+database|database\s+(?:storage|persistence|crud|records))\b/.test(claims);
-  const databaseEvidence =
-    /@Database\s*\(|Room\.databaseBuilder\s*\(|SQLiteOpenHelper|SupportSQLiteOpenHelper|\bCREATE TABLE\b/i.test(source);
-  requireEvidence(claimsDatabase, 'database persistence', databaseEvidence, 'Room or SQLite database API');
+  const roomFlow = /Room\.databaseBuilder\s*\(/.test(source) &&
+    /\.(?:insert|upsert|update|delete|query|getAll|findById)\s*\(/.test(source);
+  const sqliteFlow = /SQLiteOpenHelper/.test(source) &&
+    /(?:writableDatabase|readableDatabase)/.test(source) &&
+    /\.(?:insert|update|delete|query|rawQuery)\s*\(/.test(source);
+  requireEvidence(claimsDatabase, 'database persistence', roomFlow || sqliteFlow, 'database initialization plus a DAO/SQLite data operation');
 
   return { valid: findings.length === 0, findings };
 }
