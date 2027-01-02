@@ -5,9 +5,14 @@ import { auditAndroidFeatureImplementation } from './androidFeatureImplementatio
 const spec = (features: string[]) => ({ features, toolsIncluded: [], screens: [], workflows: [] });
 const file = (content: string) => [{ path: 'app/src/main/java/com/example/MainActivity.kt', content }];
 
-test('accepts claimed SAF picker when picker is registered and launched', () => {
-  const result = auditAndroidFeatureImplementation(spec(['File picker and import documents']), file('registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri -> selected = uri }; picker.launch(arrayOf("*/*"))'));
+test('accepts claimed SAF picker when returned URI is consumed', () => {
+  const result = auditAndroidFeatureImplementation(spec(['File picker and import documents']), file('registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri -> contentResolver.openInputStream(uri) }; picker.launch(arrayOf("*/*"))'));
   assert.equal(result.valid, true);
+});
+
+test('blocks picker registration and launch when returned URI is ignored', () => {
+  const result = auditAndroidFeatureImplementation(spec(['File picker and import documents']), file('registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri -> selected = uri }; picker.launch(arrayOf("*/*"))'));
+  assert.equal(result.valid, false);
 });
 
 test('blocks claimed file picker without native picker evidence', () => {
